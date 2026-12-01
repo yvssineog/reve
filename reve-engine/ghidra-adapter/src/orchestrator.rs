@@ -9,7 +9,8 @@ use reve_model::Program;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    config::GhidraConfig, error::ParserError, export, headless::run_headless, job::JobDirectory,
+    CancellationToken, config::GhidraConfig, error::ParserError, export, headless::run_headless,
+    job::JobDirectory,
 };
 
 /// The exporter and schema that shape a saved analysis; editing either
@@ -52,6 +53,22 @@ impl GhidraAdapter {
     /// writes a protobuf message there. Rust decodes that message and saves a
     /// copy before the temporary directory is removed.
     pub fn analyze(&self, input: impl AsRef<Path>) -> Result<Program, ParserError> {
+        self.analyze_with_cancellation(input, &CancellationToken::new())
+    }
+
+    /// Analyze an input binary until completion or until `cancellation` is set.
+    ///
+    /// Cancellation terminates a running Ghidra process tree. The existing
+    /// [`Self::analyze`] method remains available for callers that do not need
+    /// to manage cancellation explicitly.
+    pub fn analyze_with_cancellation(
+        &self,
+        input: impl AsRef<Path>,
+        cancellation: &CancellationToken,
+    ) -> Result<Program, ParserError> {
+        if cancellation.is_cancelled() {
+            return Err(ParserError::Cancelled);
+        }
         self.config.validate()?;
 
         let input = input.as_ref();
@@ -68,6 +85,9 @@ impl GhidraAdapter {
             && saved.is_file()
         {
             if let Ok(program) = export::read_export(saved) {
+                if cancellation.is_cancelled() {
+                    return Err(ParserError::Cancelled);
+                }
                 return Ok(program);
             }
             let _ = fs::remove_file(saved);
@@ -78,13 +98,20 @@ impl GhidraAdapter {
 
         // `run_headless` returns only after Ghidra exits successfully. A
         // nonzero exit status and timeout are already represented as errors.
-        let _output = run_headless(&self.config, job.path(), &input, &export_path)?;
+        let _output = run_headless(&self.config, job.path(), &input, &export_path, cancellation)?;
+
+        if cancellation.is_cancelled() {
+            return Err(ParserError::Cancelled);
+        }
 
         if !export_path.is_file() {
             return Err(ParserError::ExportMissing(export_path));
         }
 
         let program = export::read_export(&export_path)?;
+        if cancellation.is_cancelled() {
+            return Err(ParserError::Cancelled);
+        }
         if let Some(saved) = &saved {
             // Saving is best-effort: a cache failure must not fail an
             // analysis that succeeded. The job directory's name is unique, so
@@ -331,8 +358,12 @@ mod tests {
             Err(ParserError::TimedOut(_))
         ));
 
-        let pid = fs::read_to_string(pid_file)
-            .expect("fake launcher started its child before the timeout");
+        assert_launcher_child_stopped(&pid_file);
+    }
+
+    #[cfg(unix)]
+    fn assert_launcher_child_stopped(pid_file: &Path) {
+        let pid = fs::read_to_string(pid_file).expect("fake launcher started its child");
         let ps = std::process::Command::new("ps")
             .args(["-o", "stat=", "-p", pid.trim()])
             .output()
@@ -344,6 +375,56 @@ mod tests {
             pid.trim(),
             state.trim()
         );
+    }
+
+    #[test]
+    fn analyze_with_cancellation_returns_before_launching_when_already_cancelled() {
+        let (_temp, config, input) = setup("write");
+        let launches = config.analyze_headless.with_file_name("launches");
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        assert!(matches!(
+            GhidraAdapter::new(config.clone()).analyze_with_cancellation(input, &cancellation),
+            Err(ParserError::Cancelled)
+        ));
+        assert!(!launches.exists(), "Ghidra was launched");
+        assert!(!config.projects_dir.exists());
+    }
+
+    #[test]
+    fn analyze_with_cancellation_stops_a_running_headless_and_cleans_up() {
+        let (_temp, config, input) = setup("timeout");
+        // The Unix fake writes the pid once its long-running child exists; Windows only logs.
+        let started = config.analyze_headless.with_file_name(if cfg!(unix) {
+            "launcher-child.pid"
+        } else {
+            "launches"
+        });
+        let timeout = Duration::from_secs(20);
+        let adapter = GhidraAdapter::new(config.clone().with_timeout(timeout));
+        let cancellation = CancellationToken::new();
+        let canceller = cancellation.clone();
+        let watched = started.clone();
+        std::thread::spawn(move || {
+            while !watched.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            canceller.cancel();
+        });
+
+        let began = std::time::Instant::now();
+        assert!(matches!(
+            adapter.analyze_with_cancellation(input, &cancellation),
+            Err(ParserError::Cancelled)
+        ));
+        assert!(
+            began.elapsed() < timeout / 2,
+            "cancellation waited for the timeout"
+        );
+        assert_projects_clean(&config);
+        #[cfg(unix)]
+        assert_launcher_child_stopped(&started);
     }
 
     #[test]
