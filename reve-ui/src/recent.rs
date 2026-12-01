@@ -1,12 +1,13 @@
 //! Persistent, app-wide list of recently selected binaries.
 
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
 
-use gpui_kit::Global;
+use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 
 const SETTINGS_VERSION: u32 = 1;
@@ -19,7 +20,7 @@ pub struct RecentFile {
     pub path: PathBuf,
     /// File name shown in the UI, falling back to the full path if needed.
     pub name: String,
-    /// Whether the binary is still present on disk.
+    /// Whether the binary was on disk at the last [`refresh`].
     pub available: bool,
 }
 
@@ -27,6 +28,8 @@ pub struct RecentFile {
 pub struct RecentStore {
     settings_path: Option<PathBuf>,
     paths: Vec<PathBuf>,
+    // The paths that weren't files at the last `refresh`, so rendering never waits on the disk.
+    missing: HashSet<PathBuf>,
 }
 
 impl Global for RecentStore {}
@@ -51,6 +54,7 @@ impl RecentStore {
         Self {
             settings_path,
             paths: normalize_paths(paths),
+            missing: HashSet::new(),
         }
     }
 
@@ -64,7 +68,7 @@ impl RecentStore {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string()),
-                available: path.is_file(),
+                available: !self.missing.contains(path),
             })
             .collect()
     }
@@ -120,6 +124,22 @@ impl RecentStore {
             .map(|_| ())
             .map_err(|error| error.error)
     }
+}
+
+/// Rechecks which recent files exist on the background executor, then updates the list.
+pub fn refresh(cx: &mut App) {
+    let paths = cx.global::<RecentStore>().paths.clone();
+    let missing = cx.background_executor().spawn(async move {
+        paths
+            .into_iter()
+            .filter(|path| !path.is_file())
+            .collect::<HashSet<_>>()
+    });
+    cx.spawn(async move |cx| {
+        let missing = missing.await;
+        cx.update_global(|store: &mut RecentStore, _| store.missing = missing);
+    })
+    .detach();
 }
 
 #[derive(Serialize)]
@@ -184,7 +204,9 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use super::{MAX_RECENT_FILES, RecentStore};
+    use gpui_kit::TestAppContext;
+
+    use super::{MAX_RECENT_FILES, RecentStore, refresh};
 
     // A file in `dir`, by the canonical path the store records.
     fn binary(dir: &Path, name: &str) -> PathBuf {
@@ -278,5 +300,31 @@ mod tests {
             "a goes, and b, its target, stays"
         );
         assert_eq!(paths(&RecentStore::load(Some(settings))), [b]);
+    }
+
+    #[test]
+    fn entries_show_availability_from_the_last_background_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (binary(dir.path(), "a"), binary(dir.path(), "b"));
+        let mut store = RecentStore::load(None);
+        store.record(&a).unwrap();
+        store.record(&b).unwrap();
+        let mut cx = TestAppContext::single();
+        cx.set_global(store);
+        let available = |cx: &TestAppContext| {
+            cx.read_global(|store: &RecentStore, _| {
+                store
+                    .entries()
+                    .into_iter()
+                    .map(|file| file.available)
+                    .collect::<Vec<_>>()
+            })
+        };
+        fs::remove_file(&a).unwrap();
+
+        assert_eq!(available(&cx), [true, true], "entries never read the disk");
+        cx.update(refresh);
+        cx.run_until_parked();
+        assert_eq!(available(&cx), [true, false], "b is there, a is gone");
     }
 }

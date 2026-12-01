@@ -17,6 +17,10 @@ tempfile = "3"
 reve-ghidra-adapter = { path = "../reve-engine/ghidra-adapter" }
 reve-model = { path = "../reve-engine/model" }
 
+[dev-dependencies]
+# TestAppContext, re-exported through gpui-kit once this feature is on.
+gpui-test-support = { package = "gpui-pre", version = "=0.3.10", features = ["test-support"] }
+
 [build-dependencies]
 embed-resource = "3.0"
 

@@ -188,6 +188,13 @@ impl Reve {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let recent_files = cx.observe_global::<RecentStore>(|_, cx| cx.notify());
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                recent::refresh(cx);
+            }
+        })
+        .detach();
+        recent::refresh(cx);
         let mut this = Self {
             focus,
             header: cx.new(|_| Header {
@@ -345,6 +352,7 @@ impl Reve {
                 "recent binary is no longer available: {}",
                 action.path.display()
             );
+            recent::refresh(cx);
             return;
         }
         if action.in_new_window {
@@ -385,6 +393,7 @@ impl Reve {
         if let Err(error) = cx.global_mut::<RecentStore>().record(&binary) {
             eprintln!("could not save recent binary {}: {error}", binary.display());
         }
+        recent::refresh(cx);
         self.cancel_analysis();
         self.analysis_generation = self.analysis_generation.wrapping_add(1);
         let generation = self.analysis_generation;
