@@ -35,3 +35,20 @@ impl Default for CancellationToken {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::CancellationToken;
+
+    #[test]
+    fn clones_observe_one_cancellation() {
+        let token = CancellationToken::default();
+        let clone = token.clone();
+        assert!(!token.is_cancelled());
+
+        clone.cancel();
+
+        assert!(token.is_cancelled());
+        assert!(clone.is_cancelled());
+    }
+}
