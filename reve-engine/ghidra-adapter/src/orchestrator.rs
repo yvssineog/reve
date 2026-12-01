@@ -358,8 +358,12 @@ mod tests {
             Err(ParserError::TimedOut(_))
         ));
 
-        let pid = fs::read_to_string(pid_file)
-            .expect("fake launcher started its child before the timeout");
+        assert_launcher_child_stopped(&pid_file);
+    }
+
+    #[cfg(unix)]
+    fn assert_launcher_child_stopped(pid_file: &Path) {
+        let pid = fs::read_to_string(pid_file).expect("fake launcher started its child");
         let ps = std::process::Command::new("ps")
             .args(["-o", "stat=", "-p", pid.trim()])
             .output()
@@ -371,6 +375,56 @@ mod tests {
             pid.trim(),
             state.trim()
         );
+    }
+
+    #[test]
+    fn analyze_with_cancellation_returns_before_launching_when_already_cancelled() {
+        let (_temp, config, input) = setup("write");
+        let launches = config.analyze_headless.with_file_name("launches");
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        assert!(matches!(
+            GhidraAdapter::new(config.clone()).analyze_with_cancellation(input, &cancellation),
+            Err(ParserError::Cancelled)
+        ));
+        assert!(!launches.exists(), "Ghidra was launched");
+        assert!(!config.projects_dir.exists());
+    }
+
+    #[test]
+    fn analyze_with_cancellation_stops_a_running_headless_and_cleans_up() {
+        let (_temp, config, input) = setup("timeout");
+        // The Unix fake writes the pid once its long-running child exists; Windows only logs.
+        let started = config.analyze_headless.with_file_name(if cfg!(unix) {
+            "launcher-child.pid"
+        } else {
+            "launches"
+        });
+        let timeout = Duration::from_secs(20);
+        let adapter = GhidraAdapter::new(config.clone().with_timeout(timeout));
+        let cancellation = CancellationToken::new();
+        let canceller = cancellation.clone();
+        let watched = started.clone();
+        std::thread::spawn(move || {
+            while !watched.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            canceller.cancel();
+        });
+
+        let began = std::time::Instant::now();
+        assert!(matches!(
+            adapter.analyze_with_cancellation(input, &cancellation),
+            Err(ParserError::Cancelled)
+        ));
+        assert!(
+            began.elapsed() < timeout / 2,
+            "cancellation waited for the timeout"
+        );
+        assert_projects_clean(&config);
+        #[cfg(unix)]
+        assert_launcher_child_stopped(&started);
     }
 
     #[test]
