@@ -83,11 +83,10 @@ impl RecentStore {
         self.persist()
     }
 
-    /// Remove a path from the list, including entries whose file is missing.
-    pub fn remove(&mut self, selected_path: impl AsRef<Path>) -> io::Result<()> {
-        let selected_path = selected_path.as_ref();
-        let path = fs::canonicalize(selected_path).unwrap_or_else(|_| selected_path.to_path_buf());
-        self.paths.retain(|existing| !same_path(existing, &path));
+    /// Remove `stored_path`, a path from [`Self::entries`], whatever is at it on disk now.
+    pub fn remove(&mut self, stored_path: &Path) -> io::Result<()> {
+        self.paths
+            .retain(|existing| !same_path(existing, stored_path));
         self.persist()
     }
 
