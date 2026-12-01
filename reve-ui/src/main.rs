@@ -867,7 +867,7 @@ fn main() {
         gpui_kit::init(cx);
         panes::listing::init(cx);
         menu::init(cx);
-        cx.set_global(RecentStore::load());
+        cx.set_global(RecentStore::load(recent::settings_path()));
 
         // Dark is warm greys from oklch(0.203 0.0032 17.4) up, not the kit's near-black.
         ThemeRegistry::global_mut(cx)
