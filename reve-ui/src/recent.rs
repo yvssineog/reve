@@ -302,14 +302,13 @@ mod tests {
         assert_eq!(paths(&RecentStore::load(Some(settings))), [b]);
     }
 
-    #[test]
-    fn entries_show_availability_from_the_last_background_check() {
+    #[gpui::test]
+    fn entries_show_availability_from_the_last_background_check(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (binary(dir.path(), "a"), binary(dir.path(), "b"));
         let mut store = RecentStore::load(None);
         store.record(&a).unwrap();
         store.record(&b).unwrap();
-        let mut cx = TestAppContext::single();
         cx.set_global(store);
         let available = |cx: &TestAppContext| {
             cx.read_global(|store: &RecentStore, _| {
@@ -322,9 +321,9 @@ mod tests {
         };
         fs::remove_file(&a).unwrap();
 
-        assert_eq!(available(&cx), [true, true], "entries never read the disk");
+        assert_eq!(available(cx), [true, true], "entries never read the disk");
         cx.update(refresh);
         cx.run_until_parked();
-        assert_eq!(available(&cx), [true, false], "b is there, a is gone");
+        assert_eq!(available(cx), [true, false], "b is there, a is gone");
     }
 }

@@ -8,7 +8,10 @@ use crate::Reve;
 /// Opens a fully initialized rêve window, optionally starting with a binary.
 /// Both the initial window and later windows use this path so they share the
 /// same bounds, title bar, appearance observer, and root view setup.
-pub fn open(cx: &mut App, initial_binary: Option<PathBuf>) -> gpui_kit::Result<()> {
+pub fn open(
+    cx: &mut App,
+    initial_binary: Option<PathBuf>,
+) -> gpui_kit::Result<(AnyWindowHandle, Entity<Reve>)> {
     gpui_kit::open_window(options(cx), cx, |window, cx| {
         // Name shown in the operating system's window list until a file is loaded.
         window.set_window_title("rêve");
@@ -20,7 +23,6 @@ pub fn open(cx: &mut App, initial_binary: Option<PathBuf>) -> gpui_kit::Result<(
 
         cx.new(|cx| Reve::new(window, cx, initial_binary))
     })
-    .map(|_| ())
 }
 
 /// Standard bounds and hidden title-bar options shared by every rêve window.

@@ -870,6 +870,23 @@ fn key(keys: &str, action: impl Action, cx: &App) -> KeyBinding {
     KeyBinding::load(keys, Box::new(action), None, false, None, cx).unwrap()
 }
 
+fn bind_keys(cx: &mut App) {
+    let keys = [
+        key("secondary-q", Quit, cx),
+        key("secondary-o", OpenBinary, cx),
+        key("secondary-w", CloseWindow, cx),
+        key("secondary-b", ToggleSidebar, cx),
+        key("secondary-j", ToggleBottom, cx),
+        key("secondary-alt-p", ToggleFrameStats, cx),
+        key("secondary-[", GoBack, cx),
+        key("secondary-]", GoForward, cx),
+        key("secondary-k", ShowCommands, cx),
+        KeyBinding::new("i", OpenBinary, Some(empty::CONTEXT)),
+        KeyBinding::new("g", GoTo, Some(WORKSPACE)),
+    ];
+    cx.bind_keys(keys);
+}
+
 fn main() {
     gpui_kit::application().with_assets(AppAssets).run(|cx| {
         // Set up gpui-kit (theme, components). Must run first.
@@ -887,21 +904,7 @@ fn main() {
         // Start in the system's light or dark mode.
         Theme::sync_system_appearance(None, cx);
 
-        // Keyboard shortcuts.
-        let keys = [
-            key("secondary-q", Quit, cx),
-            key("secondary-o", OpenBinary, cx),
-            key("secondary-w", CloseWindow, cx),
-            key("secondary-b", ToggleSidebar, cx),
-            key("secondary-j", ToggleBottom, cx),
-            key("secondary-alt-p", ToggleFrameStats, cx),
-            key("secondary-[", GoBack, cx),
-            key("secondary-]", GoForward, cx),
-            key("secondary-k", ShowCommands, cx),
-            KeyBinding::new("i", OpenBinary, Some(empty::CONTEXT)),
-            KeyBinding::new("g", GoTo, Some(WORKSPACE)),
-        ];
-        cx.bind_keys(keys);
+        bind_keys(cx);
 
         // Quit from the shortcut or the app menu.
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -937,4 +940,166 @@ fn main() {
         // Bring the app to the front.
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, TestAppContext, Window,
+    };
+    use reve_model::{Address, Function, Instruction, Program};
+
+    use super::{CloseBinary, Listing, RecentStore, Reve, Screen, bind_keys, menu, panes, window};
+
+    type ReveWindow = (AnyWindowHandle, Entity<Reve>);
+
+    // One function of two instructions, so going from one to the other is a jump Back returns from.
+    fn program() -> Program {
+        let nop = |address| Instruction {
+            address: Address(address),
+            size: 4,
+            mnemonic: "nop".into(),
+            operands: String::new(),
+            bytes: vec![0; 4],
+        };
+        Program {
+            name: "demo".into(),
+            format: "ELF".into(),
+            architecture: "AARCH64:LE:64:v8A".into(),
+            address_size_bits: 64,
+            functions: vec![Function {
+                name: "main".into(),
+                entry: Address(0x1000),
+                size: 8,
+                instructions: vec![nop(0x1000), nop(0x1004)],
+                decompilation: None,
+            }],
+        }
+    }
+
+    // A rêve window as `main` opens it, with the app's shortcuts and an in-memory recent list.
+    fn launch(cx: &mut TestAppContext) -> ReveWindow {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            panes::listing::init(cx);
+            menu::init(cx);
+            bind_keys(cx);
+            cx.set_global(RecentStore::load(None));
+            window::open(cx, None).unwrap()
+        })
+    }
+
+    fn update<R>(
+        cx: &mut TestAppContext,
+        (window, reve): &ReveWindow,
+        f: impl FnOnce(&mut Reve, &mut Window, &mut Context<Reve>) -> R,
+    ) -> R {
+        cx.update_window(*window, |_, window, cx| {
+            reve.update(cx, |reve, cx| f(reve, window, cx))
+        })
+        .unwrap()
+    }
+
+    // Opens `binary` and cancels its analysis at once, so Ghidra never runs; `finish_analysis`
+    // stands in for its result.
+    fn open(cx: &mut TestAppContext, app: &ReveWindow, binary: &str) {
+        update(cx, app, |reve, window, cx| {
+            reve.open(binary.into(), window, cx);
+            reve.cancel_analysis();
+        });
+    }
+
+    fn finish_analysis(cx: &mut TestAppContext, app: &ReveWindow) -> Entity<Listing> {
+        update(cx, app, |reve, window, cx| {
+            let generation = reve.analysis_generation;
+            reve.analyzed(generation, "demo".into(), Ok(program()), window, cx);
+            reve.listing().expect("the analysis shows a listing")
+        })
+    }
+
+    // Whether Back and Forward are lit.
+    fn history(cx: &TestAppContext, (_, reve): &ReveWindow) -> (bool, bool) {
+        cx.read(|cx| {
+            let header = reve.read(cx).header.read(cx);
+            (header.back, header.forward)
+        })
+    }
+
+    #[gpui::test]
+    fn replacing_or_closing_a_binary_cancels_its_analysis(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        let analyze = |cx: &mut TestAppContext, binary: &str| {
+            update(cx, &app, |reve, window, cx| {
+                reve.open(binary.into(), window, cx);
+                reve.analysis_cancellation.clone().unwrap()
+            })
+        };
+
+        let first = analyze(cx, "first");
+        let second = analyze(cx, "second");
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
+
+        cx.dispatch_action(app.0, CloseBinary);
+        assert!(second.is_cancelled());
+    }
+
+    #[gpui::test]
+    fn replacing_a_binary_focuses_the_window_and_clears_back_and_forward(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        open(cx, &app, "first");
+        let listing = finish_analysis(cx, &app);
+        update(cx, &app, |_, window, cx| {
+            assert!(listing.focus_handle(cx).is_focused(window));
+            listing.update(cx, |listing, cx| listing.go_to(Address(0x1004), cx));
+        });
+        assert_eq!(history(cx, &app), (true, false), "the jump lights Back");
+
+        open(cx, &app, "second");
+        update(cx, &app, |reve, window, _| {
+            assert!(
+                reve.focus.is_focused(window),
+                "the dropped listing's focus moves to the window"
+            );
+        });
+        assert_eq!(history(cx, &app), (false, false), "while analyzing");
+        cx.simulate_keystrokes(app.0, "secondary-b");
+        assert!(
+            cx.read(|cx| !app.1.read(cx).header.read(cx).sidebar_open),
+            "shortcuts reach the window without a click"
+        );
+
+        let listing = finish_analysis(cx, &app);
+        update(cx, &app, |_, window, cx| {
+            assert!(
+                listing.focus_handle(cx).is_focused(window),
+                "the new listing takes focus"
+            );
+        });
+        assert_eq!(history(cx, &app), (false, false), "after analyzing");
+    }
+
+    #[gpui::test]
+    fn closing_a_binary_focuses_the_window(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        open(cx, &app, "first");
+        let listing = finish_analysis(cx, &app);
+        update(cx, &app, |_, window, cx| {
+            assert!(listing.focus_handle(cx).is_focused(window));
+        });
+
+        cx.dispatch_action(app.0, CloseBinary);
+        update(cx, &app, |reve, window, _| {
+            assert!(matches!(reve.screen, Screen::Empty(_)));
+            assert!(
+                reve.focus.is_focused(window),
+                "the dropped listing's focus moves to the window"
+            );
+        });
+        cx.simulate_keystrokes(app.0, "secondary-o");
+        assert!(
+            cx.did_prompt_for_paths(),
+            "shortcuts reach the window without a click"
+        );
+    }
 }
