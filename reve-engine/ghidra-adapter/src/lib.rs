@@ -42,7 +42,7 @@ pub use cancellation::CancellationToken;
 pub use config::GhidraConfig;
 pub use error::ParserError;
 pub use orchestrator::GhidraAdapter;
-pub use session::{EditError, GhidraSession};
+pub use session::{EditError, GhidraSession, Stopper};
 
 #[cfg(test)]
 mod test_support;

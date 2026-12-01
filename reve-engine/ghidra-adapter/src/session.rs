@@ -12,6 +12,7 @@ use std::{
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{self, Child, ExitStatus, Stdio},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -50,11 +51,41 @@ const LOG_TAIL: usize = 40;
 /// dropped or closed. Every edit is saved to the project before it returns.
 #[derive(Debug)]
 pub struct GhidraSession {
-    stream: TcpStream,
-    // Taken when the session ends.
-    child: Option<Child>,
+    // Shared with the session's stoppers.
+    connection: Arc<Connection>,
     // The saved export each edit is written into, when saved analyses are on.
     saved: Option<PathBuf>,
+}
+
+/// The connection to Ghidra, and Ghidra itself.
+#[derive(Debug)]
+struct Connection {
+    stream: TcpStream,
+    // Taken when the session ends.
+    child: Mutex<Option<Child>>,
+}
+
+impl Connection {
+    fn child(&self) -> MutexGuard<'_, Option<Child>> {
+        self.child.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Ends a session from any thread, even while the session waits on an edit.
+#[derive(Clone, Debug)]
+pub struct Stopper(Arc<Connection>);
+
+impl Stopper {
+    /// Kill Ghidra and close the connection, so an edit waiting on it fails
+    /// with [`EditError::Lost`] at once.
+    pub fn stop(&self) {
+        // Killed first: once the connection closes, the edit returns and the
+        // session's owner may close it, taking the child before it is killed.
+        if let Some(child) = self.0.child().as_mut() {
+            headless::terminate_process_tree(child);
+        }
+        let _ = self.0.stream.shutdown(Shutdown::Both);
+    }
 }
 
 /// Why an edit wasn't made.
@@ -123,10 +154,10 @@ impl GhidraSession {
             match listener.accept() {
                 // Anything else that connects is dropped without a word.
                 Ok((stream, _)) => {
-                    if let Ok(stream) = greeted(stream, &token) {
+                    if let Ok(stream) = greeted(stream, &token, config.timeout) {
+                        let child = Mutex::new(Some(child));
                         return Ok(Self {
-                            stream,
-                            child: Some(child),
+                            connection: Arc::new(Connection { stream, child }),
                             saved,
                         });
                     }
@@ -165,22 +196,30 @@ impl GhidraSession {
     /// analysis exports the project again instead of loading a program without it.
     pub fn edit(&mut self, edit: &Edit) -> Result<Changes, EditError> {
         let program = self.saved.as_deref().and_then(take_saved);
-        self.stream
+        let mut stream = &self.connection.stream;
+        stream
             .write_all(&edit_into_wire(edit).encode_length_delimited_to_vec())
             .map_err(EditError::Lost)?;
-        let changes: wire::Changes = read_delimited(&mut self.stream).map_err(EditError::Lost)?;
+        let changes: wire::Changes = read_delimited(&mut stream).map_err(EditError::Lost)?;
         if let (Some(saved), Some(program)) = (&self.saved, program) {
             let _ = save_changes(saved, program, &changes);
         }
         changes_into_model(changes).map_err(EditError::Refused)
     }
 
+    /// What stops this session from another thread, such as one that closed
+    /// the binary while this session waits on Ghidra.
+    pub fn stopper(&self) -> Stopper {
+        Stopper(Arc::clone(&self.connection))
+    }
+
     /// End the session and wait for Ghidra to exit, killing it if it takes
     /// longer than half a minute.
-    pub fn close(mut self) -> io::Result<ExitStatus> {
-        let _ = self.stream.shutdown(Shutdown::Both);
+    pub fn close(self) -> io::Result<ExitStatus> {
+        let _ = self.connection.stream.shutdown(Shutdown::Both);
         let child = self
-            .child
+            .connection
+            .child()
             .take()
             .expect("only close and drop take the child");
         wait(child)
@@ -191,8 +230,8 @@ impl Drop for GhidraSession {
     /// Closing the connection ends `Serve.java`, and Ghidra exits. The wait for
     /// that happens on its own thread, so dropping a session never blocks.
     fn drop(&mut self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
-        if let Some(child) = self.child.take() {
+        let _ = self.connection.stream.shutdown(Shutdown::Both);
+        if let Some(child) = self.connection.child().take() {
             thread::spawn(move || wait(child));
         }
     }
@@ -260,8 +299,9 @@ fn save_changes(
     saved
 }
 
-/// `stream` once it has sent `token` and a newline, ready for edits.
-fn greeted(stream: TcpStream, token: &str) -> io::Result<TcpStream> {
+/// `stream` once it has sent `token` and a newline, ready for edits that each
+/// get `timeout`.
+fn greeted(stream: TcpStream, token: &str, timeout: Duration) -> io::Result<TcpStream> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(GREETING))?;
     let mut greeting = vec![0; token.len() + 1];
@@ -272,7 +312,9 @@ fn greeted(stream: TcpStream, token: &str) -> io::Result<TcpStream> {
             "wrong token",
         ));
     }
-    stream.set_read_timeout(None)?;
+    // An edit gets as long as a whole analysis: a rename decompiles at most
+    // every function again, which an analysis does after analyzing the binary.
+    stream.set_read_timeout(Some(timeout))?;
     stream.set_nodelay(true)?;
     Ok(stream)
 }
@@ -542,6 +584,75 @@ mod tests {
             "the next analysis exports the project again"
         );
         session.close().unwrap();
+    }
+
+    #[test]
+    fn stopping_a_session_kills_a_ghidra_stuck_on_an_edit() {
+        let (temp, config, project) = setup("serve");
+        let received = temp.path().join("received");
+        let ghidra = thread::spawn({
+            let (directory, received) = (temp.path().to_path_buf(), received.clone());
+            move || {
+                let (mut stream, _) = connect(&directory);
+                read_delimited::<wire::Edit>(&mut stream).unwrap();
+                fs::write(received, "").unwrap();
+                read_delimited::<wire::Edit>(&mut stream).is_err()
+            }
+        });
+
+        let mut session =
+            GhidraSession::start(&config, &project, None, &CancellationToken::new()).unwrap();
+        let stopper = session.stopper();
+        thread::spawn(move || {
+            while !received.exists() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            stopper.stop();
+        });
+        let lost = session.edit(&Edit::Bookmark {
+            address: Address(0x1000),
+            on: true,
+        });
+        let started_at = Instant::now();
+        let status = session.close().unwrap();
+
+        assert!(matches!(lost, Err(EditError::Lost(_))), "{lost:?}");
+        assert!(ghidra.join().unwrap(), "rêve hangs up");
+        assert!(
+            !status.success() && started_at.elapsed() < EXIT_GRACE,
+            "Ghidra is killed rather than left to exit ({status})"
+        );
+    }
+
+    #[test]
+    fn an_edit_ghidra_never_answers_times_out() {
+        let (temp, config, project) = setup("serve");
+        let config = config.with_timeout(Duration::from_secs(3));
+        let ghidra = thread::spawn({
+            let directory = temp.path().to_path_buf();
+            move || {
+                let (mut stream, _) = connect(&directory);
+                read_delimited::<wire::Edit>(&mut stream).unwrap();
+                let hung_up = read_delimited::<wire::Edit>(&mut stream).is_err();
+                fs::write(directory.join("stop"), "").unwrap();
+                hung_up
+            }
+        });
+
+        let mut session =
+            GhidraSession::start(&config, &project, None, &CancellationToken::new()).unwrap();
+        let lost = session.edit(&Edit::Bookmark {
+            address: Address(0x1000),
+            on: true,
+        });
+        session.close().unwrap();
+
+        assert!(
+            matches!(&lost, Err(EditError::Lost(error))
+                if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)),
+            "{lost:?}"
+        );
+        assert!(ghidra.join().unwrap(), "rêve hangs up");
     }
 
     #[test]
