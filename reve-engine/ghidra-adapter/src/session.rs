@@ -340,34 +340,40 @@ mod tests {
         (temp, config, project)
     }
 
-    /// Plays `Serve.java` for the fake launcher in `directory`, after a
-    /// stranger without the token tries first: connects with the launch's port
-    /// and token, answers each edit with the next of `answers`, then stops the
-    /// launcher once rêve hangs up. Returns the edits it read.
+    /// Connects as `Serve.java` for the fake launcher in `directory`, after a
+    /// stranger without the token tries first, with the launch's port and token.
+    fn connect(directory: &Path) -> TcpStream {
+        let args = loop {
+            let args = fs::read_to_string(directory.join("args")).unwrap_or_default();
+            let args: Vec<String> = args.lines().map(str::to_owned).collect();
+            if args.last().is_some_and(|token| token.len() == 32) {
+                break args;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let (port, token) = (
+            args[args.len() - 2].parse::<u16>().unwrap(),
+            &args[args.len() - 1],
+        );
+
+        let mut stranger = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        stranger
+            .write_all(format!("{}\n", "0".repeat(32)).as_bytes())
+            .unwrap();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        stream.write_all(format!("{token}\n").as_bytes()).unwrap();
+        stream
+    }
+
+    /// Plays `Serve.java` for the fake launcher in `directory`: answers each
+    /// edit with the next of `answers`, then stops the launcher once rêve
+    /// hangs up. Returns the edits it read.
     fn serve(
         directory: PathBuf,
         answers: Vec<wire::Changes>,
     ) -> thread::JoinHandle<Vec<wire::Edit>> {
         thread::spawn(move || {
-            let args = loop {
-                let args = fs::read_to_string(directory.join("args")).unwrap_or_default();
-                let args: Vec<String> = args.lines().map(str::to_owned).collect();
-                if args.last().is_some_and(|token| token.len() == 32) {
-                    break args;
-                }
-                thread::sleep(Duration::from_millis(20));
-            };
-            let (port, token) = (
-                args[args.len() - 2].parse::<u16>().unwrap(),
-                &args[args.len() - 1],
-            );
-
-            let mut stranger = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-            stranger
-                .write_all(format!("{}\n", "0".repeat(32)).as_bytes())
-                .unwrap();
-            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-            stream.write_all(format!("{token}\n").as_bytes()).unwrap();
+            let mut stream = connect(&directory);
             let mut edits = Vec::new();
             for answer in answers {
                 edits.push(read_delimited(&mut stream).unwrap());
@@ -461,6 +467,46 @@ mod tests {
                 "Serve.java"
             ]
         );
+    }
+
+    #[test]
+    fn no_saved_export_outlives_an_edit_ghidra_never_answered() {
+        let (temp, config, project) = setup("serve");
+        let saved = temp.path().join("saved.pb");
+        fs::write(&saved, wire::Program::default().encode_to_vec()).unwrap();
+        let ghidra = thread::spawn({
+            let (directory, saved) = (temp.path().to_path_buf(), saved.clone());
+            move || {
+                let mut stream = connect(&directory);
+                read_delimited::<wire::Edit>(&mut stream).unwrap();
+                let loadable = saved.exists();
+                fs::write(directory.join("stop"), "").unwrap();
+                loadable
+            }
+        });
+
+        let mut session = GhidraSession::start(
+            &config,
+            &project,
+            Some(saved.clone()),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let lost = session.edit(&Edit::Bookmark {
+            address: Address(0x1000),
+            on: true,
+        });
+
+        assert!(matches!(lost, Err(EditError::Lost(_))), "{lost:?}");
+        assert!(
+            !ghidra.join().unwrap(),
+            "a quit while Ghidra makes an edit leaves the saved export to load without it"
+        );
+        assert!(
+            !saved.exists(),
+            "the next analysis exports the project again"
+        );
+        session.close().unwrap();
     }
 
     #[test]
