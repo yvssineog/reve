@@ -414,6 +414,27 @@ mod tests {
     }
 
     #[test]
+    fn session_opens_the_project_of_the_bytes_analyzed() {
+        let (_temp, config, input) = setup("write");
+        GhidraAdapter::new(config.clone()).analyze(&input).unwrap();
+        fs::write(&input, b"edited fake ELF input").unwrap();
+        let support = config.analyze_headless.parent().unwrap();
+        let config = GhidraConfig {
+            analyze_headless: fake_headless(support, "fake session", "fail").unwrap(),
+            ..config
+        };
+
+        let error = GhidraAdapter::new(config)
+            .session(&input, &CancellationToken::new())
+            .unwrap_err();
+
+        assert!(
+            matches!(error, ParserError::GhidraFailed { .. }),
+            "Ghidra should start on the project of the program on screen: {error:?}"
+        );
+    }
+
+    #[test]
     fn analyze_rejects_missing_input_before_creating_a_job() {
         let (_temp, config, _input) = setup("write");
         let adapter = GhidraAdapter::new(config.clone());
