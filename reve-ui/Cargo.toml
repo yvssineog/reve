@@ -18,8 +18,9 @@ reve-ghidra-adapter = { path = "../reve-engine/ghidra-adapter" }
 reve-model = { path = "../reve-engine/model" }
 
 [dev-dependencies]
-# gpui-kit's GPUI with its test support: TestAppContext and #[gpui::test].
-gpui = { package = "gpui-pre", version = "=0.3.10", features = ["test-support"] }
+# gpui-kit's GPUI with its test support: TestAppContext and #[gpui::test]. The bare 0.3
+# requirement resolves to the exact version gpui-kit pins.
+gpui = { package = "gpui-pre", version = "0.3", features = ["test-support"] }
 
 [build-dependencies]
 embed-resource = "3.0"
