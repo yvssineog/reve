@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 use reve_ghidra_adapter::{
-    CancellationToken, EditError, GhidraAdapter, GhidraConfig, GhidraSession, ParserError,
+    CancellationToken, EditError, GhidraAdapter, GhidraConfig, GhidraSession, ParserError, Stopper,
 };
 use reve_model::{Address, Changes, Edit, Program};
 
@@ -13,7 +13,19 @@ use crate::panes::listing::Listing;
 pub struct Ghidra {
     // Out on a background thread while it makes an edit; gone when it never started or was lost.
     session: Option<GhidraSession>,
+    // Stops the session while it is out making an edit.
+    stopper: Option<Stopper>,
     status: Status,
+}
+
+// Closing the binary or its window drops this. An idle session closes on its own as it drops,
+// but one out making an edit would wait on Ghidra for as long as Ghidra takes.
+impl Drop for Ghidra {
+    fn drop(&mut self) {
+        if let Some(stopper) = &self.stopper {
+            stopper.stop();
+        }
+    }
 }
 
 // What Ghidra is doing, as the footer says it.
@@ -44,6 +56,7 @@ impl Ghidra {
             .detach();
             Self {
                 session: None,
+                stopper: None,
                 status: Status::Starting,
             }
         })
@@ -95,7 +108,10 @@ impl Ghidra {
             });
         };
         self.status = Status::Editing(doing(&edit));
+        self.stopper = Some(session.stopper());
         cx.notify();
+        // Weak, so closing the binary drops the listing and this, which stops Ghidra.
+        let listing = listing.downgrade();
         let made = cx.background_spawn(async move {
             let changes = session.edit(&edit);
             (session, edit, changes)
@@ -118,17 +134,22 @@ impl Ghidra {
         session: GhidraSession,
         edit: &Edit,
         changes: Result<Changes, EditError>,
-        listing: &Entity<Listing>,
+        listing: &WeakEntity<Listing>,
         cx: &mut Context<Self>,
     ) {
+        self.stopper = None;
         self.status = match changes {
             Ok(changes) => {
                 self.session = Some(session);
-                Status::Edited(listing.update(cx, |listing, cx| {
-                    let said = said(edit, &changes, listing.program());
-                    listing.apply(&changes, cx);
-                    said
-                }))
+                Status::Edited(
+                    listing
+                        .update(cx, |listing, cx| {
+                            let said = said(edit, &changes, listing.program());
+                            listing.apply(&changes, cx);
+                            said
+                        })
+                        .unwrap_or_default(),
+                )
             }
             Err(EditError::Refused(why)) => {
                 self.session = Some(session);
