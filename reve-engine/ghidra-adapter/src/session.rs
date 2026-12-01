@@ -359,8 +359,9 @@ mod tests {
     }
 
     /// Connects as `Serve.java` for the fake launcher in `directory`, after a
-    /// stranger without the token tries first, with the launch's port and token.
-    fn connect(directory: &Path) -> TcpStream {
+    /// stranger without the token tries first, with the launch's port and
+    /// token. Returns the connection and the token.
+    fn connect(directory: &Path) -> (TcpStream, String) {
         let args = loop {
             let args = fs::read_to_string(directory.join("args")).unwrap_or_default();
             let args: Vec<String> = args.lines().map(str::to_owned).collect();
@@ -380,18 +381,18 @@ mod tests {
             .unwrap();
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         stream.write_all(format!("{token}\n").as_bytes()).unwrap();
-        stream
+        (stream, token.clone())
     }
 
     /// Plays `Serve.java` for the fake launcher in `directory`: answers each
     /// edit with the next of `answers`, then stops the launcher once rêve
-    /// hangs up. Returns the edits it read.
+    /// hangs up. Returns the edits it read and the token it sent.
     fn serve(
         directory: PathBuf,
         answers: Vec<wire::Changes>,
-    ) -> thread::JoinHandle<Vec<wire::Edit>> {
+    ) -> thread::JoinHandle<(Vec<wire::Edit>, String)> {
         thread::spawn(move || {
-            let mut stream = connect(&directory);
+            let (mut stream, token) = connect(&directory);
             let mut edits = Vec::new();
             for answer in answers {
                 edits.push(read_delimited(&mut stream).unwrap());
@@ -404,7 +405,7 @@ mod tests {
                 "rêve hangs up when the session closes"
             );
             fs::write(directory.join("stop"), "").unwrap();
-            edits
+            (edits, token)
         })
     }
 
@@ -465,7 +466,7 @@ mod tests {
             "{refused:?}"
         );
         assert!(status.success(), "Ghidra exits once the session closes");
-        let edits = ghidra.join().unwrap();
+        let (edits, token) = ghidra.join().unwrap();
         assert_eq!(edits[0], edit_into_wire(&rename));
         assert_eq!(
             crate::export::read_export(&saved).unwrap().functions[0].name,
@@ -485,6 +486,10 @@ mod tests {
                 "Serve.java"
             ]
         );
+        assert!(
+            !args.contains(&token.as_str()),
+            "any local user can read Ghidra's arguments, and connect first with the token"
+        );
     }
 
     #[test]
@@ -495,7 +500,7 @@ mod tests {
         let ghidra = thread::spawn({
             let (directory, saved) = (temp.path().to_path_buf(), saved.clone());
             move || {
-                let mut stream = connect(&directory);
+                let (mut stream, _) = connect(&directory);
                 read_delimited::<wire::Edit>(&mut stream).unwrap();
                 let loadable = saved.exists();
                 fs::write(directory.join("stop"), "").unwrap();
@@ -525,6 +530,16 @@ mod tests {
             "the next analysis exports the project again"
         );
         session.close().unwrap();
+    }
+
+    #[test]
+    fn read_delimited_refuses_a_length_no_reply_has() {
+        let mut prefix = Vec::new();
+        prost::encoding::encode_varint(u64::MAX, &mut prefix);
+
+        let error = read_delimited::<wire::Changes>(&mut prefix.as_slice()).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
     }
 
     #[test]
