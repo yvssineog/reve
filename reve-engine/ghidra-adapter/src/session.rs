@@ -238,11 +238,18 @@ fn save_changes(
             _ => {}
         }
     }
+    // Synced before the rename, like a fresh export, since an empty file decodes as an empty program.
     let temporary = path.with_extension(format!("{}.edit", process::id()));
-    fs::write(&temporary, program.encode_to_vec())?;
-    fs::rename(&temporary, path).inspect_err(|_| {
+    let saved = File::create(&temporary)
+        .and_then(|mut file| {
+            file.write_all(&program.encode_to_vec())?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temporary, path));
+    if saved.is_err() {
         let _ = fs::remove_file(&temporary);
-    })
+    }
+    saved
 }
 
 /// `stream` once it has sent `token` and a newline, ready for edits.
