@@ -88,10 +88,10 @@ impl GhidraAdapter {
             fs::canonicalize(input).map_err(|_| ParserError::InputNotFound(input.to_path_buf()))?;
         let digest = digest(&input).map_err(|_| ParserError::InputNotFound(input.clone()))?;
         let project = self.project(&digest);
-        let analyzed = analyzed(&project);
+        let kept = analyzed(&project);
         let saved = self.saved_export(&input, &digest);
         // A saved export without its project would leave nothing to edit.
-        if analyzed
+        if kept
             && let Some(saved) = &saved
             && saved.is_file()
         {
@@ -106,7 +106,7 @@ impl GhidraAdapter {
 
         let job = JobDirectory::create(&self.config.projects_dir)?;
         let export_path = job.export_path();
-        let (location, source) = if analyzed {
+        let (location, source) = if kept {
             (project.as_path(), Source::Saved)
         } else {
             (job.path(), Source::Import(&input))
@@ -138,8 +138,9 @@ impl GhidraAdapter {
             }
         }
         // Best-effort like the saved export: the next analysis imports again
-        // when the project couldn't move.
-        if !analyzed && keep_project(job.path(), &project).is_err() {
+        // when the project couldn't move. A complete project there is another
+        // analysis's, maybe with the user's edits, so this one's copy goes instead.
+        if !kept && keep_project(job.path(), &project).is_err() && !analyzed(&project) {
             let _ = fs::remove_dir_all(&project);
         }
         Ok(program)
