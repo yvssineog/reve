@@ -253,7 +253,7 @@ mod tests {
         export::ExportError,
         test_support::{TempDirectory, fake_headless},
     };
-    use std::{fs, path::PathBuf, time::Duration};
+    use std::{fs, path::PathBuf, thread, time::Duration};
 
     fn setup(mode: &str) -> (TempDirectory, GhidraConfig, PathBuf) {
         let temp = TempDirectory::new(&format!("orchestrator-{mode}")).unwrap();
@@ -312,6 +312,38 @@ mod tests {
             .map(|entry| entry.unwrap().path())
             .collect::<Vec<_>>();
         assert_eq!(entries, [project], "the job directory is removed");
+    }
+
+    #[test]
+    fn analyze_leaves_a_project_another_analysis_kept_first() {
+        let (_temp, config, input) = setup("hold");
+        let launcher = config.analyze_headless.parent().unwrap().to_path_buf();
+        let project = config
+            .projects_dir
+            .join(format!("{:x}", digest(&input).unwrap()));
+        let analysis = thread::spawn({
+            let adapter = GhidraAdapter::new(config.clone());
+            let input = input.clone();
+            move || adapter.analyze(input)
+        });
+        while !launcher.join("launches").exists() {
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        // Another window's analysis of the same binary finished first, and the user edited it.
+        let edits = project.join("ReveAnalysis.rep").join("edits");
+        fs::create_dir_all(edits.parent().unwrap()).unwrap();
+        fs::write(&edits, "renamed main").unwrap();
+        fs::write(project.join("ReveAnalysis.gpr"), "").unwrap();
+        fs::write(launcher.join("stop"), "").unwrap();
+
+        assert_eq!(analysis.join().unwrap().unwrap().name, "demo");
+        assert!(edits.is_file(), "the other analysis's project was deleted");
+        let entries = fs::read_dir(&config.projects_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, [project], "this analysis's copy is removed");
     }
 
     #[test]

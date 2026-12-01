@@ -65,9 +65,10 @@ pub(crate) fn fake_jdk(directory: &Path) -> io::Result<PathBuf> {
 
 /// Create a fake `analyzeHeadless` launcher for an end-to-end adapter test.
 ///
-/// The `mode` is one of `write`, `missing`, `invalid`, `fail`, `timeout`, or
-/// `serve`. `serve` writes its arguments to `args` beside the script, one per
-/// line, then runs until a `stop` file appears there.
+/// The `mode` is one of `write`, `hold`, `missing`, `invalid`, `fail`,
+/// `timeout`, or `serve`. `hold` waits for a `stop` file beside the script,
+/// then writes like `write`. `serve` writes its arguments to `args` beside the
+/// script, one per line, then runs until a `stop` file appears there.
 /// Every launch appends its third argument, `-import` or `-process`, as a line
 /// to `launches` beside the script. An import creates the project's files in
 /// the project location, its first argument, as Ghidra does.
@@ -76,6 +77,9 @@ pub(crate) fn fake_headless(directory: &Path, name: &str, mode: &str) -> io::Res
         let body = match mode {
             "write" => {
                 "powershell.exe -NoProfile -NonInteractive -Command \"[IO.File]::WriteAllBytes('%last%', [Convert]::FromBase64String('CgRkZW1v'))\"\r\necho fake stdout\r\necho fake stderr 1>&2\r\nexit /b 0\r\n"
+            }
+            "hold" => {
+                "powershell.exe -NoProfile -NonInteractive -Command \"while (!(Test-Path '%~dp0stop')) { Start-Sleep -Milliseconds 100 }\"\r\npowershell.exe -NoProfile -NonInteractive -Command \"[IO.File]::WriteAllBytes('%last%', [Convert]::FromBase64String('CgRkZW1v'))\"\r\nexit /b 0\r\n"
             }
             "missing" => "echo fake stdout\r\nexit /b 0\r\n",
             "invalid" => {
@@ -107,6 +111,9 @@ pub(crate) fn fake_headless(directory: &Path, name: &str, mode: &str) -> io::Res
         let body = match mode {
             "write" => {
                 "last=\"\"\nfor arg in \"$@\"; do last=\"$arg\"; done\nprintf '\\012\\004\\144\\145\\155\\157' > \"$last\"\necho fake stdout\necho fake stderr >&2\n"
+            }
+            "hold" => {
+                "while [ ! -e \"$(dirname \"$0\")/stop\" ]; do sleep 0.1; done\nlast=\"\"\nfor arg in \"$@\"; do last=\"$arg\"; done\nprintf '\\012\\004\\144\\145\\155\\157' > \"$last\"\n"
             }
             "missing" => "echo fake stdout\necho fake stderr >&2\n",
             "invalid" => {
