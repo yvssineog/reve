@@ -1,5 +1,6 @@
 // Keep the program open and make rêve's edits to it, one at a time, over the connection rêve
-// listens on. Usage: Serve.java <port> <token>
+// listens on. Usage: Serve.java <port>, with the token rêve expects first in REVE_SESSION_TOKEN,
+// since other users can read a process's arguments but not its environment.
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Bookmark;
 import ghidra.program.model.listing.BookmarkManager;
@@ -28,8 +29,9 @@ public class Serve extends Export {
 	@Override
 	public void run() throws Exception {
 		String[] args = getScriptArgs();
-		if (args.length != 2) {
-			throw new IllegalArgumentException("Usage: Serve.java <port> <token>");
+		String token = System.getenv("REVE_SESSION_TOKEN");
+		if (args.length != 1 || token == null) {
+			throw new IllegalArgumentException("Usage: REVE_SESSION_TOKEN=<token> Serve.java <port>");
 		}
 		// Headless runs a script in one transaction, which keeps the program from saving until the
 		// script ends. Each edit takes its own transaction and saves instead.
@@ -38,7 +40,7 @@ public class Serve extends Export {
 			socket.setTcpNoDelay(true);
 			InputStream in = new BufferedInputStream(socket.getInputStream());
 			OutputStream out = new BufferedOutputStream(socket.getOutputStream());
-			out.write((args[1] + "\n").getBytes(StandardCharsets.UTF_8));
+			out.write((token + "\n").getBytes(StandardCharsets.UTF_8));
 			out.flush();
 			// rêve closing the connection ends the script, and Ghidra exits.
 			for (Engine.Edit edit; (edit = Engine.Edit.parseDelimitedFrom(in)) != null; ) {

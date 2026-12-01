@@ -29,6 +29,14 @@ use crate::{
 };
 
 const SERVE_SCRIPT: &str = "Serve.java";
+/// Where `Serve.java` finds the token. Other users can read a process's
+/// arguments, but not its environment.
+const TOKEN_VARIABLE: &str = "REVE_SESSION_TOKEN";
+/// The longest reply rêve reads, so a bad length can't abort it on allocation.
+/// A rename's reply holds the C of the functions showing the name, part of what
+/// a whole export holds, and the largest export seen so far is 16.7 MB: this
+/// leaves 60 times that.
+const MAX_MESSAGE: u64 = 1 << 30;
 /// Ghidra's output for the session, beside the project it opens.
 const LOG: &str = "session.log";
 /// How long Ghidra gets to exit once the session ends, before it is killed.
@@ -103,10 +111,10 @@ impl GhidraSession {
             OsStr::new("-postScript"),
             OsStr::new(SERVE_SCRIPT),
             OsStr::new(&port),
-            OsStr::new(&token),
         ];
         let mut command = headless::make_command(&config.analyze_headless, &args);
         headless::configure_java_environment(&mut command, &config.java_home)?;
+        command.env(TOKEN_VARIABLE, &token);
         command.stdin(Stdio::null()).stdout(output).stderr(log);
         let mut child = command.spawn().map_err(ParserError::ProcessStart)?;
 
@@ -306,6 +314,12 @@ fn read_delimited<M: Message + Default>(reader: &mut impl Read) -> io::Result<M>
         reader.read_exact(&mut byte)?;
         length |= u64::from(byte[0] & 0x7f) << shift;
         if byte[0] & 0x80 == 0 {
+            if length > MAX_MESSAGE {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("a {length}-byte message is longer than any reply"),
+                ));
+            }
             let mut message = vec![0; length as usize];
             reader.read_exact(&mut message)?;
             return M::decode(message.as_slice())
@@ -362,18 +376,16 @@ mod tests {
     /// stranger without the token tries first, with the launch's port and
     /// token. Returns the connection and the token.
     fn connect(directory: &Path) -> (TcpStream, String) {
-        let args = loop {
-            let args = fs::read_to_string(directory.join("args")).unwrap_or_default();
-            let args: Vec<String> = args.lines().map(str::to_owned).collect();
-            if args.last().is_some_and(|token| token.len() == 32) {
-                break args;
+        // The launcher writes its arguments, then the token.
+        let token = loop {
+            let token = fs::read_to_string(directory.join("token")).unwrap_or_default();
+            if token.trim().len() == 32 {
+                break token.trim().to_owned();
             }
             thread::sleep(Duration::from_millis(20));
         };
-        let (port, token) = (
-            args[args.len() - 2].parse::<u16>().unwrap(),
-            &args[args.len() - 1],
-        );
+        let args = fs::read_to_string(directory.join("args")).unwrap();
+        let port = args.lines().last().unwrap().parse::<u16>().unwrap();
 
         let mut stranger = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         stranger
@@ -381,7 +393,7 @@ mod tests {
             .unwrap();
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         stream.write_all(format!("{token}\n").as_bytes()).unwrap();
-        (stream, token.clone())
+        (stream, token)
     }
 
     /// Plays `Serve.java` for the fake launcher in `directory`: answers each

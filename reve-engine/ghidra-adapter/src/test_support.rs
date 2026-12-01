@@ -68,7 +68,8 @@ pub(crate) fn fake_jdk(directory: &Path) -> io::Result<PathBuf> {
 /// The `mode` is one of `write`, `hold`, `missing`, `invalid`, `fail`,
 /// `timeout`, or `serve`. `hold` waits for a `stop` file beside the script,
 /// then writes like `write`. `serve` writes its arguments to `args` beside the
-/// script, one per line, then runs until a `stop` file appears there.
+/// script, one per line, and `REVE_SESSION_TOKEN` to `token`, then runs until a
+/// `stop` file appears there.
 /// Every launch appends its third argument, `-import` or `-process`, as a line
 /// to `launches` beside the script. An import creates the project's files in
 /// the project location, its first argument, as Ghidra does.
@@ -90,7 +91,7 @@ pub(crate) fn fake_headless(directory: &Path, name: &str, mode: &str) -> io::Res
                 "powershell.exe -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 10\"\r\nexit /b 0\r\n"
             }
             "serve" => {
-                "(for %%a in (%*) do @echo %%~a)>\"%~dp0args\"\r\npowershell.exe -NoProfile -NonInteractive -Command \"while (!(Test-Path '%~dp0stop')) { Start-Sleep -Milliseconds 100 }\"\r\nexit /b 0\r\n"
+                "(for %%a in (%*) do @echo %%~a)>\"%~dp0args\"\r\n(echo %REVE_SESSION_TOKEN%)>\"%~dp0token\"\r\npowershell.exe -NoProfile -NonInteractive -Command \"while (!(Test-Path '%~dp0stop')) { Start-Sleep -Milliseconds 100 }\"\r\nexit /b 0\r\n"
             }
             _ => {
                 return Err(io::Error::new(
@@ -124,7 +125,7 @@ pub(crate) fn fake_headless(directory: &Path, name: &str, mode: &str) -> io::Res
             // `exec`, and record its pid so a test can check it was killed.
             "timeout" => "sleep 30 &\necho $! > \"$(dirname \"$0\")/launcher-child.pid\"\nwait\n",
             "serve" => {
-                "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\nwhile [ ! -e \"$(dirname \"$0\")/stop\" ]; do sleep 0.1; done\n"
+                "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\nprintf '%s\\n' \"$REVE_SESSION_TOKEN\" > \"$(dirname \"$0\")/token\"\nwhile [ ! -e \"$(dirname \"$0\")/stop\" ]; do sleep 0.1; done\n"
             }
             _ => {
                 return Err(io::Error::new(
