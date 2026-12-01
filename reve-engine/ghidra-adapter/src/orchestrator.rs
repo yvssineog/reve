@@ -1,7 +1,8 @@
 //! High-level operation that runs Ghidra and returns the shared Rust model.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -109,8 +110,17 @@ impl GhidraAdapter {
         let install = launcher.parent()?.parent()?;
         let version = ghidra_version(install)?;
         let extension = fs::read(install.join(EXTENSION_JAR)).ok()?;
+        let mut file = fs::File::open(input).ok()?;
         let mut binary = Sha256::new();
-        io::copy(&mut fs::File::open(input).ok()?, &mut binary).ok()?;
+        let mut buffer = [0; 64 * 1024];
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => binary.update(&buffer[..read]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
         let key = Sha256::new()
             .chain_update(Sha256::digest(input.file_name()?.as_encoded_bytes()))
             .chain_update(binary.finalize())
@@ -120,8 +130,13 @@ impl GhidraAdapter {
             .chain_update(Sha256::digest(extension))
             .chain_update(version)
             .finalize();
-        Some(cache_dir.join(format!("{key:x}.pb")))
+        Some(cache_dir.join(format!("{}.pb", hex(&key))))
     }
+}
+
+/// Lowercase hex with two digits per byte, the form sha2 0.10 gave saved exports.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// `application.version` of the Ghidra install at `install`.
@@ -357,5 +372,13 @@ mod tests {
             adapter.analyze(input),
             Err(ParserError::Configuration(ConfigError::HeadlessNotFound(_)))
         ));
+    }
+
+    #[test]
+    fn saved_export_names_keep_the_lowercase_hex_of_the_digest() {
+        assert_eq!(
+            hex(&Sha256::digest(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }
