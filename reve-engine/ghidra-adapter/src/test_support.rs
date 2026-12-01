@@ -97,8 +97,10 @@ pub(crate) fn fake_headless(directory: &Path, name: &str, mode: &str) -> io::Res
         };
         (
             "bat",
+            // A plain `shift` would move each argument into %0, so `%~dp0` would stop naming the
+            // script's directory.
             format!(
-                "@echo off\r\necho %~3>>\"%~dp0launches\"\r\nif \"%~3\"==\"-import\" (mkdir \"%~1\\ReveAnalysis.rep\" & type nul > \"%~1\\ReveAnalysis.gpr\")\r\n:args\r\nif not \"%~1\"==\"\" (set \"last=%~1\" & shift & goto args)\r\n{body}"
+                "@echo off\r\necho %~3>>\"%~dp0launches\"\r\nif \"%~3\"==\"-import\" (mkdir \"%~1\\ReveAnalysis.rep\" & type nul > \"%~1\\ReveAnalysis.gpr\")\r\n:args\r\nif not \"%~1\"==\"\" (set \"last=%~1\" & shift /1 & goto args)\r\n{body}"
             ),
         )
     } else {
