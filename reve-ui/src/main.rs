@@ -394,9 +394,6 @@ impl Reve {
             eprintln!("could not save recent binary {}: {error}", binary.display());
         }
         recent::refresh(cx);
-        self.cancel_analysis();
-        self.analysis_generation = self.analysis_generation.wrapping_add(1);
-        let generation = self.analysis_generation;
         let name = SharedString::from(
             binary
                 .file_name()
@@ -404,15 +401,31 @@ impl Reve {
                 .unwrap_or_else(|| binary.display().to_string()),
         );
         window.set_window_title(name.as_ref());
-        let path = binary.clone();
-        let cancellation = CancellationToken::new();
-        self.analysis_cancellation = Some(cancellation.clone());
-        self.screen = Screen::Open(Workspace {
-            path,
+        let workspace = Workspace {
+            path: binary.clone(),
             name: name.clone(),
             analysis: Analysis::Analyzing,
-        });
+        };
+        self.show(Screen::Open(workspace), window, cx);
+        let cancellation = CancellationToken::new();
+        self.analysis_cancellation = Some(cancellation.clone());
+        let generation = self.analysis_generation;
         Self::analyze(binary, name, generation, cancellation, window, cx);
+    }
+
+    // Replaces the screen, stopping the analysis for the old one. Any listing goes with it,
+    // focus included, so the main view takes focus to keep the window's shortcuts working,
+    // and Back and Forward go dark until a new listing has history.
+    fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_analysis();
+        self.analysis_generation = self.analysis_generation.wrapping_add(1);
+        self.screen = screen;
+        window.focus(&self.focus, cx);
+        self.header.update(cx, |header, cx| {
+            header.back = false;
+            header.forward = false;
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -448,18 +461,13 @@ impl Reve {
     // Drops this window's binary panes and returns it to the home screen.
     fn close_binary(&mut self, _: &CloseBinary, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(&self.screen, Screen::Open(_)) {
-            self.cancel_analysis();
-            self.analysis_generation = self.analysis_generation.wrapping_add(1);
             window.set_window_title("rêve");
-            self.screen = Screen::Empty(cx.new(Logo::new));
+            self.show(Screen::Empty(cx.new(Logo::new)), window, cx);
             self.header.update(cx, |header, cx| {
                 header.sidebar_open = true;
                 header.bottom_open = true;
-                header.back = false;
-                header.forward = false;
                 cx.notify();
             });
-            cx.notify();
         }
     }
 
