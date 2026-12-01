@@ -41,12 +41,22 @@ pub enum Status {
 }
 
 impl Ghidra {
-    // Opens the binary's project in Ghidra off the main thread. Cancelling stops it, and Ghidra
-    // closes again if the entity is gone by the time it opens.
-    pub fn start(binary: PathBuf, cancellation: CancellationToken, cx: &mut App) -> Entity<Self> {
+    // Opens the project of the binary's bytes that hash to `sha256`, the program on screen, in
+    // Ghidra off the main thread. Cancelling stops it, and Ghidra closes again if the entity is
+    // gone by the time it opens.
+    pub fn start(
+        binary: PathBuf,
+        sha256: [u8; 32],
+        cancellation: CancellationToken,
+        cx: &mut App,
+    ) -> Entity<Self> {
         cx.new(|cx| {
             let session = cx.background_spawn(async move {
-                GhidraAdapter::new(GhidraConfig::from_environment()).session(binary, &cancellation)
+                GhidraAdapter::new(GhidraConfig::from_environment()).session(
+                    binary,
+                    &sha256,
+                    &cancellation,
+                )
             });
             cx.spawn(async move |this, cx| {
                 let session = session.await;
@@ -242,6 +252,7 @@ mod tests {
             address_size_bits: 64,
             functions: vec![function("main", 0x1000), function("FUN_00001010", 0x1010)],
             bookmarks: Vec::new(),
+            sha256: [0; 32],
         };
         let change = |name: &str, entry| FunctionChange {
             entry: Address(entry),

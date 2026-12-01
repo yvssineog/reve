@@ -69,6 +69,7 @@ pub fn into_model(message: wire::Program) -> Program {
             .map(function_into_model)
             .collect(),
         bookmarks: message.bookmarks.into_iter().map(Address).collect(),
+        sha256: [0; 32],
     }
 }
 

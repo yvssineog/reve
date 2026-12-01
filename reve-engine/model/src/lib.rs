@@ -22,6 +22,9 @@ pub struct Program {
     pub functions: Vec<Function>,
     /// The user's bookmarks, ascending.
     pub bookmarks: Vec<Address>,
+    /// SHA-256 of the binary's bytes Ghidra analyzed, which names the Ghidra
+    /// project its edits go to. Zero until the analysis that read them sets it.
+    pub sha256: [u8; 32],
 }
 
 /// A function recognized by the analysis engine.
@@ -212,6 +215,7 @@ mod tests {
             address_size_bits: 64,
             functions: vec![function("FUN_1000", 0x1000), function("FUN_2000", 0x2000)],
             bookmarks: vec![Address(0x1000)],
+            sha256: [0; 32],
         };
         let decompilation = Decompilation {
             status: DecompilationStatus::Succeeded,

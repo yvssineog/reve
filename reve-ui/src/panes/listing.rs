@@ -783,6 +783,7 @@ mod tests {
                 function("leaf", 0x1020, &[("ret", "")]),
             ],
             bookmarks: Vec::new(),
+            sha256: [0; 32],
         }
     }
 

@@ -674,7 +674,7 @@ impl Reve {
             Ok(program) => {
                 let cancellation = CancellationToken::new();
                 self.analysis_cancellation = Some(cancellation.clone());
-                let ghidra = Ghidra::start(path, cancellation, cx);
+                let ghidra = Ghidra::start(path, program.sha256, cancellation, cx);
                 let listing = cx.new(|cx| Listing::new(program, ghidra.clone(), cx));
                 let symbols = cx.new(|cx| Symbols::new(listing.clone(), cx));
                 let decompile = cx.new(|cx| Decompile::new(listing.clone(), cx));

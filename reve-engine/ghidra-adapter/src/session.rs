@@ -776,7 +776,7 @@ mod tests {
         fs::write(&input, b"fake ELF input").unwrap();
 
         let error = GhidraAdapter::new(config)
-            .session(&input, &CancellationToken::new())
+            .session(&input, &[0; 32], &CancellationToken::new())
             .unwrap_err();
 
         assert!(matches!(error, ParserError::NotAnalyzed(_)), "{error:?}");
@@ -821,7 +821,9 @@ mod tests {
             .expect("some function has a caller");
         let at = callee.instructions[0].address;
 
-        let mut session = adapter.session(&input, &CancellationToken::new()).unwrap();
+        let mut session = adapter
+            .session(&input, &program.sha256, &CancellationToken::new())
+            .unwrap();
         let renamed = session
             .edit(&Edit::Rename {
                 entry: callee.entry,

@@ -99,7 +99,10 @@ impl GhidraAdapter {
                 if cancellation.is_cancelled() {
                     return Err(ParserError::Cancelled);
                 }
-                return Ok(program);
+                return Ok(Program {
+                    sha256: digest.into(),
+                    ..program
+                });
             }
             let _ = fs::remove_file(saved);
         }
@@ -143,23 +146,29 @@ impl GhidraAdapter {
         if !kept && keep_project(job.path(), &project).is_err() && !analyzed(&project) {
             let _ = fs::remove_dir_all(&project);
         }
-        Ok(program)
+        Ok(Program {
+            sha256: digest.into(),
+            ..program
+        })
     }
 
-    /// Start Ghidra on the project an analysis of `input` kept, to edit it.
+    /// Start Ghidra on the project the analysis of `input` kept, to edit it.
     ///
-    /// Returns once Ghidra is ready for edits, which takes seconds, or fails
-    /// with [`ParserError::NotAnalyzed`] when no analysis kept a project.
+    /// `sha256` is the [`Program::sha256`] that analysis returned, so edits go
+    /// to the program it showed even if the file has changed since. Returns once
+    /// Ghidra is ready for edits, which takes seconds, or fails with
+    /// [`ParserError::NotAnalyzed`] when no analysis kept a project.
     pub fn session(
         &self,
         input: impl AsRef<Path>,
+        sha256: &[u8; 32],
         cancellation: &CancellationToken,
     ) -> Result<GhidraSession, ParserError> {
         self.config.validate()?;
         let input = input.as_ref();
         let input =
             fs::canonicalize(input).map_err(|_| ParserError::InputNotFound(input.to_path_buf()))?;
-        let digest = digest(&input).map_err(|_| ParserError::InputNotFound(input.clone()))?;
+        let digest = Digest::from(*sha256);
         let project = self.project(&digest);
         if !analyzed(&project) {
             return Err(ParserError::NotAnalyzed(input));
@@ -416,7 +425,7 @@ mod tests {
     #[test]
     fn session_opens_the_project_of_the_bytes_analyzed() {
         let (_temp, config, input) = setup("write");
-        GhidraAdapter::new(config.clone()).analyze(&input).unwrap();
+        let program = GhidraAdapter::new(config.clone()).analyze(&input).unwrap();
         fs::write(&input, b"edited fake ELF input").unwrap();
         let support = config.analyze_headless.parent().unwrap();
         let config = GhidraConfig {
@@ -425,7 +434,7 @@ mod tests {
         };
 
         let error = GhidraAdapter::new(config)
-            .session(&input, &CancellationToken::new())
+            .session(&input, &program.sha256, &CancellationToken::new())
             .unwrap_err();
 
         assert!(
