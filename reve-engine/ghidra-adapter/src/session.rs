@@ -151,18 +151,18 @@ impl GhidraSession {
     }
 
     /// Ask Ghidra to make `edit`, and return what changed once Ghidra has saved it.
+    ///
+    /// Ghidra saves the project before it answers, so the saved export is
+    /// removed until it holds the edit too: if rêve stops in between, the next
+    /// analysis exports the project again instead of loading a program without it.
     pub fn edit(&mut self, edit: &Edit) -> Result<Changes, EditError> {
+        let program = self.saved.as_deref().and_then(take_saved);
         self.stream
             .write_all(&edit_into_wire(edit).encode_length_delimited_to_vec())
             .map_err(EditError::Lost)?;
         let changes: wire::Changes = read_delimited(&mut self.stream).map_err(EditError::Lost)?;
-        if changes.error.is_none()
-            && let Some(saved) = &self.saved
-            && save_changes(saved, &changes).is_err()
-        {
-            // A saved export without the edit would load a stale program; without it, the next
-            // analysis exports the project again.
-            let _ = fs::remove_file(saved);
+        if let (Some(saved), Some(program)) = (&self.saved, program) {
+            let _ = save_changes(saved, program, &changes);
         }
         changes_into_model(changes).map_err(EditError::Refused)
     }
@@ -190,11 +190,22 @@ impl Drop for GhidraSession {
     }
 }
 
-/// Write what an edit changed into the saved export at `path`.
+/// The saved export at `path`, removed so no analysis loads it.
+fn take_saved(path: &Path) -> Option<wire::Program> {
+    let program = fs::read(path)
+        .ok()
+        .and_then(|bytes| wire::Program::decode(bytes.as_slice()).ok());
+    let _ = fs::remove_file(path);
+    program
+}
+
+/// Save `program`, the saved export before an edit, at `path` with what the edit changed.
 // ponytail: rewrites the whole export per edit; keep a log of edits beside it if that gets slow.
-fn save_changes(path: &Path, changes: &wire::Changes) -> io::Result<()> {
-    let mut program = wire::Program::decode(fs::read(path)?.as_slice())
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+fn save_changes(
+    path: &Path,
+    mut program: wire::Program,
+    changes: &wire::Changes,
+) -> io::Result<()> {
     for change in &changes.functions {
         if let Ok(ix) = program
             .functions
@@ -535,7 +546,6 @@ mod tests {
             bookmarks: vec![0x1000],
             ..wire::Program::default()
         };
-        fs::write(&saved, program.encode_to_vec()).unwrap();
         let decompilation = wire::Decompilation {
             signature: "void parse(void)".into(),
             ..wire::Decompilation::default()
@@ -543,6 +553,7 @@ mod tests {
 
         save_changes(
             &saved,
+            program,
             &wire::Changes {
                 functions: vec![wire::Function {
                     name: "parse".into(),
