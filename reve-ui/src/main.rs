@@ -998,7 +998,15 @@ fn main() {
             key("secondary-[", GoBack, cx),
             key("secondary-]", GoForward, cx),
             key("secondary-k", ShowCommands, cx),
-            key("secondary-d", ToggleBookmark, cx),
+            KeyBinding::load(
+                "secondary-d",
+                Box::new(ToggleBookmark),
+                Some(KeyBindingContextPredicate::parse(LETTERS).unwrap().into()),
+                false,
+                None,
+                cx,
+            )
+            .unwrap(),
             KeyBinding::new("i", OpenBinary, Some(empty::CONTEXT)),
             KeyBinding::new("g", GoTo, Some(LETTERS)),
             KeyBinding::new("l", RenameFunction, Some(LETTERS)),
