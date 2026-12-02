@@ -1,7 +1,8 @@
 //! High-level operation that runs Ghidra and returns the shared Rust model.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -179,7 +180,7 @@ impl GhidraAdapter {
 
     /// The directory of the Ghidra project for the binary whose bytes hash to `digest`.
     fn project(&self, digest: &Digest) -> PathBuf {
-        self.config.projects_dir.join(format!("{digest:x}"))
+        self.config.projects_dir.join(hex(digest))
     }
 
     /// Where the saved export for `input` lives, keyed by the binary's name
@@ -203,7 +204,7 @@ impl GhidraAdapter {
             .chain_update(Sha256::digest(extension))
             .chain_update(version)
             .finalize();
-        Some(cache_dir.join(format!("{key:x}.pb")))
+        Some(cache_dir.join(format!("{}.pb", hex(&key))))
     }
 }
 
@@ -212,9 +213,22 @@ type Digest = sha2::digest::Output<Sha256>;
 
 /// The SHA-256 of the file at `path`.
 fn digest(path: &Path) -> io::Result<Digest> {
+    let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
-    io::copy(&mut fs::File::open(path)?, &mut hasher)?;
-    Ok(hasher.finalize())
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(hasher.finalize()),
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Lowercase hex with two digits per byte, the form sha2 0.10 gave project and export names.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Whether `project` holds a complete Ghidra project.
@@ -312,9 +326,7 @@ mod tests {
 
         assert_eq!(program.name, "demo");
         assert!(program.functions.is_empty());
-        let project = config
-            .projects_dir
-            .join(format!("{:x}", digest(&input).unwrap()));
+        let project = config.projects_dir.join(hex(&digest(&input).unwrap()));
         assert!(project.join("ReveAnalysis.gpr").is_file());
         assert!(project.join("ReveAnalysis.rep").is_dir());
         let entries = fs::read_dir(&config.projects_dir)
@@ -328,9 +340,7 @@ mod tests {
     fn analyze_leaves_a_project_another_analysis_kept_first() {
         let (_temp, config, input) = setup("hold");
         let launcher = config.analyze_headless.parent().unwrap().to_path_buf();
-        let project = config
-            .projects_dir
-            .join(format!("{:x}", digest(&input).unwrap()));
+        let project = config.projects_dir.join(hex(&digest(&input).unwrap()));
         let analysis = thread::spawn({
             let adapter = GhidraAdapter::new(config.clone());
             let input = input.clone();
@@ -617,5 +627,13 @@ mod tests {
             adapter.analyze(input),
             Err(ParserError::Configuration(ConfigError::HeadlessNotFound(_)))
         ));
+    }
+
+    #[test]
+    fn saved_names_keep_the_lowercase_hex_of_the_digest() {
+        assert_eq!(
+            hex(&Sha256::digest(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }
