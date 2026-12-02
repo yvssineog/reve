@@ -144,6 +144,8 @@ mod tests {
                     decompilation: None,
                 })
                 .collect(),
+            bookmarks: Vec::new(),
+            sha256: [0; 32],
         };
         let mut summary = Vec::new();
 
@@ -207,6 +209,8 @@ mod tests {
                 ),
                 function("absent", None),
             ],
+            bookmarks: Vec::new(),
+            sha256: [0; 32],
         };
         let mut summary = Vec::new();
 
