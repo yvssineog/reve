@@ -6,11 +6,16 @@ use std::{
 };
 
 use reve_model::Program;
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 
 use crate::{
-    CancellationToken, config::GhidraConfig, error::ParserError, export, headless::run_headless,
+    CancellationToken,
+    config::GhidraConfig,
+    error::ParserError,
+    export,
+    headless::{PROJECT_NAME, Source, run_headless},
     job::JobDirectory,
+    session::GhidraSession,
 };
 
 /// The exporter and schema that shape a saved analysis; editing either
@@ -48,10 +53,11 @@ impl GhidraAdapter {
     /// Analyze an input binary and return the shared `reve_model::Program`.
     ///
     /// A binary analyzed before loads from its saved export without running
-    /// Ghidra. Otherwise the analysis uses a unique temporary Ghidra project
-    /// directory. Ghidra imports and analyzes the input, then `Export.java`
-    /// writes a protobuf message there. Rust decodes that message and saves a
-    /// copy before the temporary directory is removed.
+    /// Ghidra. Otherwise Ghidra exports the binary's project, kept in the
+    /// projects directory under the hash of its bytes, without analyzing it
+    /// again. A binary with no project yet is imported and analyzed in a unique
+    /// temporary directory, whose project then moves into place. Rust decodes
+    /// the export and saves a copy before the temporary directory is removed.
     pub fn analyze(&self, input: impl AsRef<Path>) -> Result<Program, ParserError> {
         self.analyze_with_cancellation(input, &CancellationToken::new())
     }
@@ -80,25 +86,38 @@ impl GhidraAdapter {
 
         let input =
             fs::canonicalize(input).map_err(|_| ParserError::InputNotFound(input.to_path_buf()))?;
-        let saved = self.saved_export(&input);
-        if let Some(saved) = &saved
+        let digest = digest(&input).map_err(|_| ParserError::InputNotFound(input.clone()))?;
+        let project = self.project(&digest);
+        let kept = analyzed(&project);
+        let saved = self.saved_export(&input, &digest);
+        // A saved export without its project would leave nothing to edit.
+        if kept
+            && let Some(saved) = &saved
             && saved.is_file()
         {
             if let Ok(program) = export::read_export(saved) {
                 if cancellation.is_cancelled() {
                     return Err(ParserError::Cancelled);
                 }
-                return Ok(program);
+                return Ok(Program {
+                    sha256: digest.into(),
+                    ..program
+                });
             }
             let _ = fs::remove_file(saved);
         }
 
         let job = JobDirectory::create(&self.config.projects_dir)?;
         let export_path = job.export_path();
+        let (location, source) = if kept {
+            (project.as_path(), Source::Saved)
+        } else {
+            (job.path(), Source::Import(&input))
+        };
 
         // `run_headless` returns only after Ghidra exits successfully. A
         // nonzero exit status and timeout are already represented as errors.
-        let _output = run_headless(&self.config, job.path(), &input, &export_path, cancellation)?;
+        let _output = run_headless(&self.config, location, source, &export_path, cancellation)?;
 
         if cancellation.is_cancelled() {
             return Err(ParserError::Cancelled);
@@ -121,7 +140,46 @@ impl GhidraAdapter {
                 let _ = fs::remove_file(&temporary);
             }
         }
-        Ok(program)
+        // Best-effort like the saved export: the next analysis imports again
+        // when the project couldn't move. A complete project there is another
+        // analysis's, maybe with the user's edits, so this one's copy goes instead.
+        if !kept && keep_project(job.path(), &project).is_err() && !analyzed(&project) {
+            let _ = fs::remove_dir_all(&project);
+        }
+        Ok(Program {
+            sha256: digest.into(),
+            ..program
+        })
+    }
+
+    /// Start Ghidra on the project the analysis of `input` kept, to edit it.
+    ///
+    /// `sha256` is the [`Program::sha256`] that analysis returned, so edits go
+    /// to the program it showed even if the file has changed since. Returns once
+    /// Ghidra is ready for edits, which takes seconds, or fails with
+    /// [`ParserError::NotAnalyzed`] when no analysis kept a project.
+    pub fn session(
+        &self,
+        input: impl AsRef<Path>,
+        sha256: &[u8; 32],
+        cancellation: &CancellationToken,
+    ) -> Result<GhidraSession, ParserError> {
+        self.config.validate()?;
+        let input = input.as_ref();
+        let input =
+            fs::canonicalize(input).map_err(|_| ParserError::InputNotFound(input.to_path_buf()))?;
+        let digest = Digest::from(*sha256);
+        let project = self.project(&digest);
+        if !analyzed(&project) {
+            return Err(ParserError::NotAnalyzed(input));
+        }
+        let saved = self.saved_export(&input, &digest);
+        GhidraSession::start(&self.config, &project, saved, cancellation)
+    }
+
+    /// The directory of the Ghidra project for the binary whose bytes hash to `digest`.
+    fn project(&self, digest: &Digest) -> PathBuf {
+        self.config.projects_dir.join(format!("{digest:x}"))
     }
 
     /// Where the saved export for `input` lives, keyed by the binary's name
@@ -130,17 +188,15 @@ impl GhidraAdapter {
     /// saved analyses are disabled, the input can't be read, or the version or
     /// extension can't be found, since a Ghidra upgrade or extension rebuild
     /// would then load stale entries.
-    fn saved_export(&self, input: &Path) -> Option<PathBuf> {
+    fn saved_export(&self, input: &Path, digest: &Digest) -> Option<PathBuf> {
         let cache_dir = self.config.cache_dir.as_ref()?;
         let launcher = fs::canonicalize(&self.config.analyze_headless).ok()?;
         let install = launcher.parent()?.parent()?;
         let version = ghidra_version(install)?;
         let extension = fs::read(install.join(EXTENSION_JAR)).ok()?;
-        let mut binary = Sha256::new();
-        io::copy(&mut fs::File::open(input).ok()?, &mut binary).ok()?;
         let key = Sha256::new()
             .chain_update(Sha256::digest(input.file_name()?.as_encoded_bytes()))
-            .chain_update(binary.finalize())
+            .chain_update(digest)
             .chain_update(Sha256::digest(EXPORT_SCRIPT))
             .chain_update(Sha256::digest(DECOMPILER_POOL))
             .chain_update(Sha256::digest(SCHEMA))
@@ -149,6 +205,31 @@ impl GhidraAdapter {
             .finalize();
         Some(cache_dir.join(format!("{key:x}.pb")))
     }
+}
+
+/// A SHA-256 of a binary's bytes.
+type Digest = sha2::digest::Output<Sha256>;
+
+/// The SHA-256 of the file at `path`.
+fn digest(path: &Path) -> io::Result<Digest> {
+    let mut hasher = Sha256::new();
+    io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+    Ok(hasher.finalize())
+}
+
+/// Whether `project` holds a complete Ghidra project.
+fn analyzed(project: &Path) -> bool {
+    project.join(format!("{PROJECT_NAME}.gpr")).is_file()
+}
+
+/// Move the project Ghidra created in `job` to `project`. The `.gpr` file
+/// moves last, so a project directory holding one is complete.
+fn keep_project(job: &Path, project: &Path) -> io::Result<()> {
+    fs::create_dir_all(project)?;
+    for entry in [format!("{PROJECT_NAME}.rep"), format!("{PROJECT_NAME}.gpr")] {
+        fs::rename(job.join(&entry), project.join(&entry))?;
+    }
+    Ok(())
 }
 
 /// `application.version` of the Ghidra install at `install`.
@@ -182,7 +263,7 @@ mod tests {
         export::ExportError,
         test_support::{TempDirectory, fake_headless},
     };
-    use std::{fs, path::PathBuf, time::Duration};
+    use std::{fs, path::PathBuf, thread, time::Duration};
 
     fn setup(mode: &str) -> (TempDirectory, GhidraConfig, PathBuf) {
         let temp = TempDirectory::new(&format!("orchestrator-{mode}")).unwrap();
@@ -223,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn analyze_runs_headless_decodes_program_and_cleans_up() {
+    fn analyze_keeps_the_ghidra_project_and_removes_the_rest() {
         let (_temp, config, input) = setup("write");
         let adapter = GhidraAdapter::new(config.clone());
 
@@ -231,7 +312,66 @@ mod tests {
 
         assert_eq!(program.name, "demo");
         assert!(program.functions.is_empty());
-        assert_projects_clean(&config);
+        let project = config
+            .projects_dir
+            .join(format!("{:x}", digest(&input).unwrap()));
+        assert!(project.join("ReveAnalysis.gpr").is_file());
+        assert!(project.join("ReveAnalysis.rep").is_dir());
+        let entries = fs::read_dir(&config.projects_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, [project], "the job directory is removed");
+    }
+
+    #[test]
+    fn analyze_leaves_a_project_another_analysis_kept_first() {
+        let (_temp, config, input) = setup("hold");
+        let launcher = config.analyze_headless.parent().unwrap().to_path_buf();
+        let project = config
+            .projects_dir
+            .join(format!("{:x}", digest(&input).unwrap()));
+        let analysis = thread::spawn({
+            let adapter = GhidraAdapter::new(config.clone());
+            let input = input.clone();
+            move || adapter.analyze(input)
+        });
+        while !launcher.join("launches").exists() {
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        // Another window's analysis of the same binary finished first, and the user edited it.
+        let edits = project.join("ReveAnalysis.rep").join("edits");
+        fs::create_dir_all(edits.parent().unwrap()).unwrap();
+        fs::write(&edits, "renamed main").unwrap();
+        fs::write(project.join("ReveAnalysis.gpr"), "").unwrap();
+        fs::write(launcher.join("stop"), "").unwrap();
+
+        assert_eq!(analysis.join().unwrap().unwrap().name, "demo");
+        assert!(edits.is_file(), "the other analysis's project was deleted");
+        let entries = fs::read_dir(&config.projects_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, [project], "this analysis's copy is removed");
+    }
+
+    #[test]
+    fn analyze_exports_the_kept_project_without_importing_again() {
+        let (_temp, config, input) = setup("write");
+        let launches_log = config.analyze_headless.with_file_name("launches");
+        let cache = config.cache_dir.clone().unwrap();
+        let adapter = GhidraAdapter::new(config);
+
+        adapter.analyze(&input).unwrap();
+        fs::remove_dir_all(cache).unwrap();
+        adapter.analyze(&input).unwrap();
+
+        let launches = fs::read_to_string(launches_log).unwrap();
+        assert_eq!(
+            launches.lines().collect::<Vec<_>>(),
+            ["-import", "-process"]
+        );
     }
 
     #[test]
@@ -262,6 +402,45 @@ mod tests {
         fs::write(extension, b"rebuilt fake extension").unwrap();
         adapter.analyze(&input).unwrap();
         assert_eq!(launches(), 3, "rebuilt extension should run Ghidra again");
+    }
+
+    #[test]
+    fn analyze_imports_again_when_the_saved_export_has_no_project() {
+        let (_temp, config, input) = setup("write");
+        let launches_log = config.analyze_headless.with_file_name("launches");
+        let adapter = GhidraAdapter::new(config.clone());
+
+        adapter.analyze(&input).unwrap();
+        fs::remove_dir_all(&config.projects_dir).unwrap();
+        adapter.analyze(&input).unwrap();
+
+        let launches = fs::read_to_string(launches_log).unwrap();
+        assert_eq!(
+            launches.lines().collect::<Vec<_>>(),
+            ["-import", "-import"],
+            "a session needs the project, so the saved export alone isn't enough"
+        );
+    }
+
+    #[test]
+    fn session_opens_the_project_of_the_bytes_analyzed() {
+        let (_temp, config, input) = setup("write");
+        let program = GhidraAdapter::new(config.clone()).analyze(&input).unwrap();
+        fs::write(&input, b"edited fake ELF input").unwrap();
+        let support = config.analyze_headless.parent().unwrap();
+        let config = GhidraConfig {
+            analyze_headless: fake_headless(support, "fake session", "fail").unwrap(),
+            ..config
+        };
+
+        let error = GhidraAdapter::new(config)
+            .session(&input, &program.sha256, &CancellationToken::new())
+            .unwrap_err();
+
+        assert!(
+            matches!(error, ParserError::GhidraFailed { .. }),
+            "Ghidra should start on the project of the program on screen: {error:?}"
+        );
     }
 
     #[test]
