@@ -397,3 +397,39 @@
   }
 }
 
+/* A feature: a thin icon over a label and a muted line, centered as in the reference. */
+.feature {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  font-size: var(--text-feature);
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  & > svg {
+    width: clamp(2.75rem, 2rem + 1.6vw, 4.25rem);
+    height: auto;
+    margin-bottom: 0.75rem;
+    color: var(--ink);
+  }
+  & h3 {
+    font-weight: 400;
+  }
+  & p {
+    max-width: 15em;
+    color: var(--ink-muted);
+    text-wrap: balance;
+  }
+  & kbd {
+    vertical-align: 0.1em;
+  }
+}
+@media (width < 30rem) {
+  .feature {
+    font-size: calc(var(--text-lede) * 0.84);
+    & > svg {
+      width: 2.5rem;
+      margin-bottom: 0.6rem;
+    }
+  }
+}
