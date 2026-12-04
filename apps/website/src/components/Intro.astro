@@ -1,0 +1,30 @@
+---
+import { Image } from "astro:assets";
+import windowShot from "@reve/brand/window.webp";
+import { Card } from "@/components/ui/card";
+---
+
+<!-- The statement, over the real app seen close up at an angle. -->
+<Card className="min-h-(--card-h) bg-tile-deep max-lg:min-h-[44rem]">
+  <div class="relative z-10 max-w-[36rem] px-(--inset) pt-[4.25rem] max-lg:pt-10" data-reveal>
+    <div class="lede">
+      <h2>rêve is an open-source app for reverse engineering.</h2>{" "}
+      It runs Ghidra 12.2 headless and shows what it finds in a native desktop app built
+      with GPUI, in Rust: the listing, the decompiled C, every symbol and every function,
+      side by side.
+    </div>
+    <p class="lede mt-[1.1rem]">Initial target: Linux ELF x86-64. Windows PE support may follow.</p>
+  </div>
+  <div
+    class="pointer-events-none absolute inset-0 overflow-clip [mask-image:radial-gradient(70%_62%_at_58%_78%,black_40%,transparent_95%)] [perspective:1800px]"
+    aria-hidden="true"
+  >
+    <Image
+      src={windowShot}
+      alt=""
+      widths={[1440, 2160, 2880]}
+      sizes="150vw"
+      class="absolute top-[40%] left-[2%] w-[150%] max-w-none origin-top-left [transform:rotateX(42deg)_rotateZ(-24deg)] max-lg:top-[46%] max-lg:left-[-30%] max-lg:w-[260%]"
+    />
+  </div>
+</Card>
