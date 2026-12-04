@@ -1,0 +1,51 @@
+---
+import logo from "@reve/brand/reve.svg?url";
+import { GithubLogoIcon } from "@phosphor-icons/react";
+import { cn } from "@/lib/utils";
+import { buttonVariants } from "@/components/ui/button";
+import { CopyButton } from "@/components/CopyButton";
+import { Kbd } from "@/components/ui/kbd";
+import { readme, repo } from "@/lib/links";
+
+// The README's steps, in order.
+const commands = [
+  `git clone ${repo}`,
+  "cd reve",
+  "python3 scripts/bootstrap.py",
+  "cargo run -p reve-desktop",
+];
+---
+
+<section id="build" class="scroll-mt-16 px-(--inset) py-[clamp(3.5rem,6vw,5.4rem)]">
+  <div class="grid items-center gap-x-[1.4rem] gap-y-6 lg:grid-cols-[auto_1fr_auto]" data-reveal>
+    <img src={logo} alt="" width="77" height="77" class="size-[60px] drop-shadow-[0_6px_14px_oklch(0_0_0/0.3)] lg:size-[77px]" />
+    <h2 class="text-cta">Build rêve from source</h2>
+    <div class="flex flex-wrap gap-[0.65rem]">
+      <a href={readme} class={buttonVariants({ variant: "secondary", size: "xl" })}>README</a>
+      <a href={repo} class={cn(buttonVariants({ size: "xl" }), "pl-[0.3em] hover:opacity-100")}>
+        <span class="relative grid size-[1.2em] place-items-center">
+          <span class="absolute inset-0 scale-50 rounded-full bg-page opacity-0 transition-[scale,opacity] duration-[320ms] ease-drawer group-hover/button:scale-100 group-hover/button:opacity-100 motion-reduce:transition-none"></span>
+          <GithubLogoIcon weight="fill" aria-hidden className="relative size-[0.8em] transition-colors duration-200 group-hover/button:text-lavender" />
+        </span>
+        <span class="transition-transform duration-[320ms] ease-drawer group-hover/button:translate-x-[0.12em] motion-reduce:transition-none">GitHub</span>
+      </a>
+    </div>
+  </div>
+
+  <div class="mt-12 grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:pl-[calc(77px+1.4rem)]">
+    <div class="relative rounded-lg border border-transparent [background:linear-gradient(var(--tile-raised),var(--tile-raised))_padding-box,linear-gradient(var(--rule),oklch(0.93_0.003_17.4/0.05))_border-box]">
+      <pre class="overflow-x-auto py-[0.9rem] pr-14 pl-4 font-mono text-code"><code>{commands.map((command) => <span class="block"><span class="text-ink-faint select-none">$ </span>{command}</span>)}</code></pre>
+      <div class="absolute top-1.5 right-1.5">
+        <CopyButton client:visible text={commands.join("\n")} />
+      </div>
+    </div>
+    <div class="max-w-[30rem] text-item text-ink-muted">
+      <p>
+        Needs Python 3.9 or newer. <code class="font-mono text-[0.88em] text-ink">bootstrap.py</code> downloads Ghidra 12.2
+        and Temurin JDK 25, checks their SHA-256 checksums and extracts them under
+        <code class="font-mono text-[0.88em] text-ink">.tools/</code>. No system-wide Java is needed.
+      </p>
+      <p class="mt-3">Then press <Kbd className="align-[0.1em]">I</Kbd> on the empty screen to pick a binary.</p>
+    </div>
+  </div>
+</section>
