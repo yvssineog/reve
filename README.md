@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="apps/desktop/assets/reve.svg" width="96" alt="">
+  <img src="brand/reve.svg" width="96" alt="">
 </p>
 
 <h1 align="center">rêve</h1>
@@ -9,7 +9,7 @@
 <p align="center">Open-source reverse engineering application.</p>
 
 <p align="center">
-  <img src=".github/screenshot.webp" alt="rêve with main open in the Symbol Tree, Listing, Decompile and Functions panes">
+  <img src="brand/screenshot.webp" alt="rêve with main open in the Symbol Tree, Listing, Decompile and Functions panes">
 </p>
 
 - `engine/model/`: shared engine models.

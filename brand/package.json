@@ -1,0 +1,7 @@
+{
+  "name": "@reve/brand",
+  "private": true,
+  "exports": {
+    "./*": "./*"
+  }
+}
