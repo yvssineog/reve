@@ -15,6 +15,8 @@
 - `engine/model/`: shared engine models.
 - `engine/ghidra-adapter/`: runs headless Ghidra and decodes its export into those models.
 - `apps/desktop/`: GPUI application.
+- `apps/website/`: the showcase site at reve.elazdi.com (Astro, shadcn/ui on Base UI).
+- `brand/`: the logo and product shots the app and the website share.
 
 Initial target: Linux ELF x86-64. Windows PE support may follow.
 
@@ -62,6 +64,17 @@ Ghidra makes every edit and saves it in the binary's Ghidra project, so edits ar
 - `L` renames the function the cursor's instruction calls, or else the function the cursor is in. Ghidra then decompiles every function that shows the name again, and the footer counts them. An empty name gives back Ghidra's `FUN_<address>` name. If Ghidra refuses a name, the dialog says why.
 - `;` opens a field on the cursor's instruction for its end-of-line comment. `enter` saves it, `esc` leaves it as it was, and an empty field removes it.
 - `⌘D` bookmarks the cursor's instruction, or removes its bookmark.
+
+## Run the website
+
+The website uses [Bun](https://bun.sh):
+
+```sh
+bun install
+cd apps/website && bun run dev
+```
+
+Nx sits on top of Cargo and Bun. `bunx nx affected -t lint test build` checks only the projects a change touches. Cargo commands work without it.
 
 ## TODO
 
