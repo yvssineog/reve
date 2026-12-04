@@ -60,7 +60,8 @@ PHASES = [
     ("startup", None),
     ("import", "IMPORTING: "),
     ("analysis", "ANALYZING all memory and code"),
-    ("export", "Execute script: "),
+    # BenchExport by name: a -preScript also logs "Execute script: ".
+    ("export", "Execute script: BenchExport.java"),
     ("save_exit", "EXPORT_OK: "),
 ]
 ANALYZER_TIME = re.compile(r"^ {4}(\S.*?)\s+(\d+\.\d{3}) secs$")
