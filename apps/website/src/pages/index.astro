@@ -3,6 +3,7 @@ import Layout from "@/layouts/Layout.astro";
 import SiteHeader from "@/components/SiteHeader.astro";
 import Hero from "@/components/Hero.astro";
 import Intro from "@/components/Intro.astro";
+import { InStep } from "@/components/InStep";
 
 const title = "rêve: Reverse Engineering Visual Environment";
 const description =
@@ -15,6 +16,9 @@ const description =
     <Hero />
     <div class="relative z-10 flex flex-col gap-(--gap-tile) bg-page px-(--gap-tile) pb-(--gap-tile)">
       <Intro />
+      <section id="panes" class="scroll-mt-16">
+        <InStep client:visible />
+      </section>
     </div>
   </main>
 </Layout>
