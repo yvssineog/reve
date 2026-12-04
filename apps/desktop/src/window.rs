@@ -28,7 +28,7 @@ pub fn open(
 /// Standard bounds and hidden title-bar options shared by every rêve window.
 fn options(cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::centered(size(px(1440.), px(900.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
         window_min_size: Some(size(px(1024.), px(600.))),
         titlebar: Some(TitlebarOptions {
             traffic_light_position: Some(point(px(16.), px(15.))),
