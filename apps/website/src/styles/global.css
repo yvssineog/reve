@@ -172,7 +172,7 @@
   --text-title: calc(var(--text-lede) * 1.3);
   --text-title--line-height: 1.15;
   --text-title--letter-spacing: -0.02em;
-  --text-display: clamp(2.125rem, 1.5rem + 0.9vw, 3rem);
+  --text-display: clamp(2.125rem, 1.6rem + 0.5vw, 3rem);
   --text-display--line-height: 1.06;
   --text-display--letter-spacing: -0.035em;
   --text-cta: clamp(1.75rem, 1.5rem + 0.7vw, 2.5rem);
@@ -294,3 +294,53 @@
     transition: opacity 0.3s ease;
   }
 }
+
+/*
+ * The hero's backdrop: the logo's lavender and indigo at dusk, with two soft plumes
+ * drifting through it, after the smoke the desktop app runs through its mark.
+ */
+@utility dusk {
+  isolation: isolate;
+  background:
+    radial-gradient(110% 80% at 15% 0%, oklch(0.7 0.11 284 / 0.75), transparent 60%),
+    radial-gradient(90% 70% at 100% 100%, oklch(0.36 0.12 300 / 0.9), transparent 65%),
+    linear-gradient(165deg, oklch(0.55 0.135 279), oklch(0.4 0.12 286) 50%, oklch(0.24 0.07 292));
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    border-radius: 50%;
+    filter: blur(60px);
+    pointer-events: none;
+  }
+  &::before {
+    inset: -20% 35% 30% -15%;
+    background: radial-gradient(closest-side, oklch(0.88 0.051 286.6 / 0.55), transparent);
+    animation: drift-a 26s ease-in-out infinite alternate;
+  }
+  &::after {
+    inset: 40% -20% -25% 30%;
+    background: radial-gradient(closest-side, oklch(0.593 0.162 280.7 / 0.7), transparent);
+    animation: drift-b 32s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes drift-a {
+  to {
+    transform: translate(18%, 12%) scale(1.15);
+  }
+}
+@keyframes drift-b {
+  to {
+    transform: translate(-16%, -10%) scale(0.9);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dusk::before,
+  .dusk::after {
+    animation: none;
+  }
+}
+

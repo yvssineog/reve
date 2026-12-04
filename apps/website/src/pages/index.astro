@@ -1,4 +1,18 @@
 ---
-import "@/styles/global.css";
+import Layout from "@/layouts/Layout.astro";
+import SiteHeader from "@/components/SiteHeader.astro";
+import Hero from "@/components/Hero.astro";
+
+const title = "rêve: Reverse Engineering Visual Environment";
+const description =
+  "rêve is an open-source reverse engineering app. It runs Ghidra 12.2 headless and shows the listing, the decompiled C, every symbol and every function in a native GPUI desktop app.";
 ---
-<html lang="en"><head><meta charset="utf-8" /><title>rêve</title></head><body><h1>rêve</h1></body></html>
+
+<Layout title={title} description={description}>
+  <SiteHeader />
+  <main>
+    <Hero />
+    <div class="relative z-10 flex flex-col gap-(--gap-tile) bg-page px-(--gap-tile) pb-(--gap-tile)">
+    </div>
+  </main>
+</Layout>
