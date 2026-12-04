@@ -258,7 +258,7 @@ export function InStep() {
           narrow the list.
         </p>
         <div className="mt-8 flex flex-wrap gap-2">
-          <a href={readme} className={buttonVariants({ variant: "secondary", size: "lg" })}>
+          <a href={readme} className={cn(buttonVariants({ variant: "secondary", size: "lg" }), "pr-[0.9em]")}>
             README
             <ArrowRightIcon aria-hidden className="size-[0.9em]" />
           </a>

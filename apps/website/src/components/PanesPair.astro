@@ -5,10 +5,10 @@ import { functions, symbols } from "@/lib/program";
 ---
 
 <!-- Symbol Tree and Functions, rebuilt from the screenshot at close-up size. -->
-<div class="grid gap-(--gap-tile) lg:grid-cols-2">
+<div class="grid grid-cols-[minmax(0,1fr)] gap-(--gap-tile) lg:grid-cols-2">
   <Card className="lg:min-h-(--card-h)">
     <div class="grid flex-1 place-items-center px-(--inset) pt-(--inset) pb-10" aria-hidden="true">
-      <div class="w-full max-w-[22rem] overflow-clip rounded-xl bg-tile-raised text-[15px] window-shadow">
+      <div class="w-full max-w-[23rem] overflow-clip rounded-[12px] bg-tile-raised text-[15px] window-shadow">
         <div class="flex h-10 items-center gap-2 px-4 text-[13px]">
           <TreeStructureIcon weight="duotone" className="size-4 text-syn-symbol" />
           Symbol Tree
@@ -43,7 +43,7 @@ import { functions, symbols } from "@/lib/program";
 
   <Card className="lg:min-h-(--card-h)">
     <div class="grid flex-1 place-items-center py-(--inset) pb-10 pl-(--inset) max-lg:pr-0" aria-hidden="true">
-      <div class="w-full overflow-clip rounded-xl bg-tile text-[13px] window-shadow lg:rounded-r-none">
+      <div class="w-full overflow-clip rounded-[12px] bg-tile text-[14px] window-shadow lg:rounded-r-none">
         <div class="flex h-10 items-center gap-2 px-4">
           <FunctionIcon weight="duotone" className="size-4 text-syn-symbol" />
           Functions
@@ -59,7 +59,7 @@ import { functions, symbols } from "@/lib/program";
               functions.map((fn) => (
                 <li
                   class:list={[
-                    "grid grid-cols-[17rem_6.5rem_1fr] px-4 leading-[30px] whitespace-pre max-sm:grid-cols-[13rem_6rem_1fr]",
+                    "grid grid-cols-[17rem_6.5rem_1fr] px-4 leading-[34px] whitespace-pre max-sm:grid-cols-[13rem_6rem_1fr]",
                     fn.name === "main" && "bg-syn-cursor",
                   ]}
                 >

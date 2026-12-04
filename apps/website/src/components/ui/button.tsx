@@ -16,10 +16,10 @@ const buttonVariants = cva(
         link: "text-ink underline decoration-ink/35 underline-offset-[0.18em] hover:decoration-ink",
       },
       size: {
-        default: "h-[30px] gap-1.5 px-4 text-caption",
+        default: "h-[30px] gap-1.5 px-4 text-caption before:absolute before:inset-x-0 before:-inset-y-[5px] before:content-['']",
         lg: "h-10 gap-[0.35em] px-[1.05em] text-item",
         xl: "h-[1.6em] gap-[0.4em] px-[0.8em] text-[clamp(1.1875rem,1.05rem+0.3vw,1.375rem)] tracking-[-0.027em]",
-        icon: "size-8 [&_svg:not([class*='size-'])]:size-4",
+        icon: "size-8 before:absolute before:-inset-1 before:content-[''] [&_svg:not([class*='size-'])]:size-4",
       },
     },
     defaultVariants: {

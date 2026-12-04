@@ -14,7 +14,7 @@ const stages = [
 ];
 ---
 
-<div class="grid gap-(--gap-tile) lg:grid-cols-2">
+<div class="grid grid-cols-[minmax(0,1fr)] gap-(--gap-tile) lg:grid-cols-2">
   <Card className="lg:min-h-(--card-h)">
     <div class="paper grid flex-1 place-items-center px-(--inset) py-16" aria-hidden="true">
       <ol class="flex w-full max-w-[17rem] flex-col items-stretch">
@@ -22,8 +22,8 @@ const stages = [
           stages.map((stage, i) => (
             <li class="flex flex-col items-center">
               {i > 0 && <span class="h-9 w-px bg-[linear-gradient(var(--rule),oklch(0.93_0.003_17.4/0.3))]" />}
-              <div class="flex w-full items-center gap-3 rounded-[11px] bg-tile-raised px-3 py-2.5 shadow-[0_0_0_0.5px_oklch(0.93_0.003_17.4/0.16),0_1px_2px_oklch(0_0_0/0.06),0_4px_12px_-6px_oklch(0_0_0/0.3)]">
-                <span class="grid size-8 place-items-center rounded-lg bg-[oklch(0.93_0.003_17.4/0.06)]">
+              <div class="flex w-full items-center gap-3 rounded-[14px] bg-tile-raised py-1.5 pr-3 pl-1.5 shadow-[0_0_0_0.5px_oklch(0.93_0.003_17.4/0.16),0_1px_2px_oklch(0_0_0/0.06),0_4px_12px_-6px_oklch(0_0_0/0.3)]">
+                <span class="grid size-9 shrink-0 place-items-center rounded-[8px] bg-[oklch(0.93_0.003_17.4/0.06)]">
                   <stage.icon weight="duotone" className="size-[18px] text-lavender" />
                 </span>
                 <span class="flex min-w-0 flex-col">

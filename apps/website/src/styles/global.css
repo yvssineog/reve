@@ -255,6 +255,8 @@
 
 /* A window: the app's own frame, a hairline and a soft drop. */
 @utility window-shadow {
+  outline: 1px solid oklch(1 0 0 / 0.1);
+  outline-offset: -1px;
   box-shadow:
     0 0 0 0.5px oklch(0 0 0 / 0.85),
     inset 0 0.5px 0 oklch(1 0 0 / 0.12),

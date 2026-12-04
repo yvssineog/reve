@@ -17,7 +17,7 @@ const commands = [
 ---
 
 <section id="build" class="scroll-mt-16 px-(--inset) py-[clamp(3.5rem,6vw,5.4rem)]">
-  <div class="grid items-center gap-x-[1.4rem] gap-y-6 lg:grid-cols-[auto_1fr_auto]" data-reveal>
+  <div class="grid grid-cols-[minmax(0,1fr)] items-center gap-x-[1.4rem] gap-y-6 lg:grid-cols-[auto_1fr_auto]" data-reveal>
     <img src={logo} alt="" width="77" height="77" class="size-[60px] drop-shadow-[0_6px_14px_oklch(0_0_0/0.3)] lg:size-[77px]" />
     <h2 class="text-cta">Build rêve from source</h2>
     <div class="flex flex-wrap gap-[0.65rem]">
@@ -32,10 +32,10 @@ const commands = [
     </div>
   </div>
 
-  <div class="mt-12 grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:pl-[calc(77px+1.4rem)]">
-    <div class="relative rounded-lg border border-transparent [background:linear-gradient(var(--tile-raised),var(--tile-raised))_padding-box,linear-gradient(var(--rule),oklch(0.93_0.003_17.4/0.05))_border-box]">
+  <div class="mt-12 grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:pl-[calc(77px+1.4rem)]">
+    <div class="relative rounded-[10px] border border-transparent [background:linear-gradient(var(--tile-raised),var(--tile-raised))_padding-box,linear-gradient(var(--rule),oklch(0.93_0.003_17.4/0.05))_border-box]">
       <pre class="overflow-x-auto py-[0.9rem] pr-14 pl-4 font-mono text-code"><code>{commands.map((command) => <span class="block"><span class="text-ink-faint select-none">$ </span>{command}</span>)}</code></pre>
-      <div class="absolute top-1.5 right-1.5">
+      <div class="absolute top-1/2 right-2 -translate-y-1/2">
         <CopyButton client:visible text={commands.join("\n")} />
       </div>
     </div>

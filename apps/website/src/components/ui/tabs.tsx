@@ -27,7 +27,7 @@ function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
     <TabsPrimitive.Tab
       data-slot="tabs-trigger"
       className={cn(
-        "inline-flex h-[33px] cursor-pointer items-center justify-center gap-1.5 rounded-full bg-secondary px-[0.8rem] text-caption whitespace-nowrap text-ink-2 outline-none transition-[background-color,color,scale] duration-150 ease-out hover:bg-[oklch(0.93_0.003_17.4/0.09)] active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-active:bg-ink data-active:text-page [&_svg]:pointer-events-none [&_svg]:size-4",
+        "relative inline-flex h-[33px] cursor-pointer before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] items-center justify-center gap-1.5 rounded-full bg-secondary px-[0.8rem] text-caption whitespace-nowrap text-ink-2 outline-none transition-[background-color,color,scale] duration-150 ease-out hover:not-data-active:bg-[oklch(0.93_0.003_17.4/0.09)] active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-active:bg-ink data-active:text-page [&_svg]:pointer-events-none [&_svg]:size-4",
         className
       )}
       {...props}
