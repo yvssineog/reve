@@ -1,0 +1,27 @@
+import {
+  NavigationMenu,
+  NavigationMenuItem,
+  NavigationMenuLink,
+  NavigationMenuList,
+} from "@/components/ui/navigation-menu"
+
+const links = [
+  { href: "#panes", label: "Panes" },
+  { href: "#features", label: "Features" },
+  { href: "#build", label: "Build" },
+]
+
+// Rendered to static HTML: plain links need no script.
+export function SiteNav() {
+  return (
+    <NavigationMenu className="max-sm:hidden">
+      <NavigationMenuList className="gap-7">
+        {links.map((link) => (
+          <NavigationMenuItem key={link.href}>
+            <NavigationMenuLink href={link.href}>{link.label}</NavigationMenuLink>
+          </NavigationMenuItem>
+        ))}
+      </NavigationMenuList>
+    </NavigationMenu>
+  )
+}

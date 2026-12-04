@@ -1,0 +1,25 @@
+---
+import logo from "@reve/brand/reve.svg?url";
+import { GithubLogoIcon } from "@phosphor-icons/react";
+import { buttonVariants } from "@/components/ui/button";
+import { SiteNav } from "@/components/SiteNav";
+import { repo } from "@/lib/links";
+
+---
+
+<header
+  data-header
+  class="fixed inset-x-0 top-0 z-50 flex -translate-y-[calc(100%+2px)] items-center justify-between gap-4 px-[calc(var(--gap-tile)+var(--inset))] py-[0.7rem] transition-transform duration-[320ms] ease-drawer pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-page/86 before:shadow-[0_0.5px_0_var(--rule)] before:backdrop-blur-[20px] before:backdrop-saturate-[1.4] [&.shown]:pointer-events-auto [&.shown]:translate-y-0 motion-reduce:transition-none"
+>
+  <a href="#top" class="flex items-center gap-[0.6rem] rounded-md text-[1.3125rem] font-light tracking-[-0.01em]">
+    <img src={logo} alt="" width="30" height="30" class="size-[30px]" />
+    rêve
+  </a>
+  <div class="flex items-center gap-7">
+    <SiteNav />
+    <a href={repo} class={buttonVariants()}>
+      <GithubLogoIcon weight="fill" aria-hidden className="size-4" />
+      GitHub
+    </a>
+  </div>
+</header>

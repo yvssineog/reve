@@ -1,0 +1,34 @@
+---
+import Layout from "@/layouts/Layout.astro";
+import SiteHeader from "@/components/SiteHeader.astro";
+import Hero from "@/components/Hero.astro";
+import Intro from "@/components/Intro.astro";
+import { InStep } from "@/components/InStep";
+import PanesPair from "@/components/PanesPair.astro";
+import EnginePair from "@/components/EnginePair.astro";
+import Features from "@/components/Features.astro";
+import BuildCta from "@/components/BuildCta.astro";
+import SiteFooter from "@/components/SiteFooter.astro";
+
+const title = "rêve: Reverse Engineering Visual Environment";
+const description =
+  "rêve is an open-source reverse engineering app. It runs Ghidra 12.2 headless and shows the listing, the decompiled C, every symbol and every function in a native GPUI desktop app.";
+---
+
+<Layout title={title} description={description}>
+  <SiteHeader />
+  <main>
+    <Hero />
+    <div class="relative z-10 flex flex-col gap-(--gap-tile) bg-page px-(--gap-tile) pb-(--gap-tile)">
+      <Intro />
+      <section id="panes" class="scroll-mt-16">
+        <InStep client:visible />
+      </section>
+      <PanesPair />
+      <EnginePair />
+      <Features />
+      <BuildCta />
+    </div>
+  </main>
+  <SiteFooter />
+</Layout>

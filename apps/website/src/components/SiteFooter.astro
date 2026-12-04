@@ -1,0 +1,23 @@
+---
+import logo from "@reve/brand/reve.svg?url";
+import { Separator } from "@/components/ui/separator";
+import { license, readme, repo } from "@/lib/links";
+
+const links = [
+  { href: repo, label: "GitHub" },
+  { href: readme, label: "README" },
+  { href: license, label: "MIT License" },
+];
+---
+
+<footer class="px-[calc(var(--gap-tile)+var(--inset))] pt-6 pb-14">
+  <nav class="flex flex-wrap items-center gap-x-5 gap-y-3 font-mono text-caption font-light" aria-label="Footer">
+    <a href="#top" class="mr-2 flex items-center gap-2 font-sans text-[1.0625rem] font-light max-lg:basis-full">
+      <img src={logo} alt="" width="22" height="22" class="size-[22px]" />
+      rêve
+    </a>
+    <Separator className="flex-1 max-lg:hidden" />
+    {links.map((link) => <a href={link.href} class="relative transition-opacity duration-150 before:absolute before:-inset-x-1.5 before:-inset-y-3 before:content-[''] hover:opacity-70">{link.label}</a>)}
+    <span class="text-ink-muted">© 2026</span>
+  </nav>
+</footer>

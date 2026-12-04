@@ -1,0 +1,17 @@
+{
+  "name": "reve-ghidra-adapter",
+  "projectType": "library",
+  "tags": ["rust"],
+  "targets": {
+    "lint": { "executor": "@monodon/rust:lint" },
+    "test": { "executor": "@monodon/rust:test" },
+    "test-java": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "cwd": "{projectRoot}/ghidra-extension",
+        "command": "javac -d ../../../dist/decompiler-pool ghidra_scripts/DecompilerPool.java developer_scripts/DecompilerPoolTest.java && java -cp ../../../dist/decompiler-pool DecompilerPoolTest"
+      }
+    }
+  }
+}

@@ -1,0 +1,61 @@
+---
+import {
+  BracketsCurlyIcon,
+  CircleHalfIcon,
+  ClockCounterClockwiseIcon,
+  CommandIcon,
+  CpuIcon,
+  FunctionIcon,
+  MagnifyingGlassIcon,
+  TreeStructureIcon,
+} from "@phosphor-icons/react";
+import { Card } from "@/components/ui/card";
+import { Kbd } from "@/components/ui/kbd";
+---
+
+<!-- Thin Phosphor icons at the reference's 1px weight; the panes keep the app's own icons. -->
+<Card className="px-(--inset) py-[clamp(3.5rem,6vw,5.4rem)]">
+  <h2 class="sr-only">Features</h2>
+  <ul id="features" class="mx-auto grid max-w-[76rem] scroll-mt-24 grid-cols-2 gap-x-[clamp(1rem,3vw,2.7rem)] gap-y-[clamp(2.5rem,7vw,6.3rem)] lg:grid-cols-4">
+    <li class="feature">
+      <CpuIcon weight="thin" aria-hidden />
+      <h3>Listing</h3>
+      <p>Every instruction with its address, bytes and operands.</p>
+    </li>
+    <li class="feature">
+      <BracketsCurlyIcon weight="thin" aria-hidden />
+      <h3>Decompile</h3>
+      <p>Ghidra’s C, colored by its syntax classes.</p>
+    </li>
+    <li class="feature">
+      <TreeStructureIcon weight="thin" aria-hidden />
+      <h3>Symbol Tree</h3>
+      <p>Every function by name.</p>
+    </li>
+    <li class="feature">
+      <FunctionIcon weight="thin" aria-hidden />
+      <h3>Functions</h3>
+      <p>Address, signature and size, in address order.</p>
+    </li>
+    <li class="feature">
+      <MagnifyingGlassIcon weight="thin" aria-hidden />
+      <h3>Go To</h3>
+      <p><Kbd>G</Kbd> goes to an address or a function by name.</p>
+    </li>
+    <li class="feature">
+      <ClockCounterClockwiseIcon weight="thin" aria-hidden />
+      <h3>Back and forward</h3>
+      <p><Kbd>⌘[</Kbd> and <Kbd>⌘]</Kbd> walk through your jumps.</p>
+    </li>
+    <li class="feature">
+      <CommandIcon weight="thin" aria-hidden />
+      <h3>Every command</h3>
+      <p><Kbd>⌘K</Kbd> lists them all, with their shortcuts.</p>
+    </li>
+    <li class="feature">
+      <CircleHalfIcon weight="thin" aria-hidden />
+      <h3>Light and dark</h3>
+      <p>Each hue keeps one meaning in both themes.</p>
+    </li>
+  </ul>
+</Card>

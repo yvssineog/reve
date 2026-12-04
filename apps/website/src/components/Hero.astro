@@ -1,0 +1,53 @@
+---
+import { Image } from "astro:assets";
+import logo from "@reve/brand/reve.svg?url";
+import windowShot from "@reve/brand/window.webp";
+import { GithubLogoIcon } from "@phosphor-icons/react";
+import { cn } from "@/lib/utils";
+import { buttonVariants } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { repo } from "@/lib/links";
+
+const facts = ["Linux ELF x86-64", "Ghidra 12.2", "MIT license"];
+---
+
+<section
+  id="top"
+  class="grid gap-(--gap-tile) p-(--gap-tile) lg:sticky lg:top-0 lg:h-svh lg:min-h-[36rem] lg:grid-cols-[minmax(22rem,2fr)_5fr]"
+>
+  <Card className="justify-end px-(--inset) pt-16 pb-10 max-lg:pt-10 lg:pb-16 lg:pl-[65px] lg:pr-6">
+    <div data-reveal>
+      <img src={logo} alt="" width="64" height="64" class="size-16" />
+      <h1 class="mt-[2.4rem] max-w-[12.5em] text-display font-normal">
+        <span class="block">rêve</span>
+        <span class="block text-ink-muted">Reverse Engineering Visual Environment</span>
+      </h1>
+      <div class="mt-7 flex flex-wrap items-center gap-[0.65rem]">
+        <a href={repo} class={cn(buttonVariants({ size: "xl" }), "pl-[0.3em] hover:opacity-100")}>
+          <span class="relative grid size-[1.2em] place-items-center">
+            <span class="absolute inset-0 scale-50 rounded-full bg-page opacity-0 transition-[scale,opacity] duration-[320ms] ease-drawer group-hover/button:scale-100 group-hover/button:opacity-100 motion-reduce:transition-none"></span>
+            <GithubLogoIcon weight="fill" aria-hidden className="relative size-[0.8em] transition-colors duration-200 group-hover/button:text-lavender" />
+          </span>
+          <span class="transition-transform duration-[320ms] ease-drawer group-hover/button:translate-x-[0.12em] motion-reduce:transition-none">GitHub</span>
+        </a>
+        <a href="#build" class={buttonVariants({ variant: "secondary", size: "xl" })}>Build steps</a>
+      </div>
+      <ul class="mt-8 flex flex-wrap gap-x-5 gap-y-2 text-caption text-ink-2">
+        {facts.map((fact) => <li>{fact}</li>)}
+      </ul>
+    </div>
+  </Card>
+
+  <Card className="dusk min-h-[29rem] max-lg:aspect-[4/5] max-lg:min-h-0 sm:max-lg:aspect-[16/11]">
+    <Image
+      src={windowShot}
+      alt="rêve with main open in the Symbol Tree, Listing, Decompile and Functions panes"
+      widths={[960, 1440, 1920, 2880]}
+      sizes="(min-width: 64rem) 66vw, 170vw"
+      loading="eager"
+      fetchpriority="high"
+      class="window-shadow absolute top-1/2 left-[6%] w-[100%] max-w-none -translate-y-1/2 rounded-[1.458%/2.333%] max-sm:top-8 max-sm:left-6 max-sm:w-[170%] max-sm:translate-y-0"
+    />
+  </Card>
+</section>
+<div data-hero-end aria-hidden="true"></div>

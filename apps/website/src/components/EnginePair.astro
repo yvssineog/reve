@@ -1,0 +1,72 @@
+---
+import logo from "@reve/brand/reve.svg?url";
+import { AppWindowIcon, CpuIcon, CubeIcon, FileCodeIcon } from "@phosphor-icons/react";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { repo } from "@/lib/links";
+
+// The pipeline as the README lays out the repository.
+const stages = [
+  { icon: CpuIcon, title: "Ghidra 12.2", path: "analyzeHeadless" },
+  { icon: FileCodeIcon, title: "Decodes its export", path: "engine/ghidra-adapter" },
+  { icon: CubeIcon, title: "Shared engine models", path: "engine/model" },
+  { icon: AppWindowIcon, title: "GPUI application", path: "apps/desktop" },
+];
+---
+
+<div class="grid grid-cols-[minmax(0,1fr)] gap-(--gap-tile) lg:grid-cols-2">
+  <Card className="lg:min-h-(--card-h)">
+    <div class="paper grid flex-1 place-items-center px-(--inset) py-16" aria-hidden="true">
+      <ol class="flex w-full max-w-[17rem] flex-col items-stretch">
+        {
+          stages.map((stage, i) => (
+            <li class="flex flex-col items-center">
+              {i > 0 && <span class="h-9 w-px bg-[linear-gradient(var(--rule),oklch(0.93_0.003_17.4/0.3))]" />}
+              <div class="flex w-full items-center gap-3 rounded-[14px] bg-tile-raised py-1.5 pr-3 pl-1.5 shadow-[0_0_0_0.5px_oklch(0.93_0.003_17.4/0.16),0_1px_2px_oklch(0_0_0/0.06),0_4px_12px_-6px_oklch(0_0_0/0.3)]">
+                <span class="grid size-9 shrink-0 place-items-center rounded-[8px] bg-[oklch(0.93_0.003_17.4/0.06)]">
+                  <stage.icon weight="duotone" className="size-[18px] text-lavender" />
+                </span>
+                <span class="flex min-w-0 flex-col">
+                  <span class="text-[13px] font-semibold text-ink">{stage.title}</span>
+                  <span class="truncate font-mono text-[11.5px] text-ink-muted">{stage.path}</span>
+                </span>
+              </div>
+            </li>
+          ))
+        }
+      </ol>
+    </div>
+    <div class="px-(--inset) pb-(--inset)">
+      <div class="lede max-w-[34rem]" data-reveal>
+        <div>
+          <h2>Ghidra does the analysis.</h2>{" "}
+          <code class="font-mono text-[0.9em]">engine/ghidra-adapter</code> runs Ghidra headless and decodes its export into
+          the shared models the desktop app draws.
+        </div>
+      </div>
+      <dl class="mt-7 grid grid-cols-[auto_1fr] items-center gap-x-5 gap-y-3 text-caption">
+        <dt class="text-ink-muted">Target</dt>
+        <dd><Badge>Linux ELF x86-64</Badge></dd>
+        <dt class="text-ink-muted">May follow</dt>
+        <dd><Badge variant="outline">Windows PE</Badge></dd>
+      </dl>
+    </div>
+  </Card>
+
+  <Card className="group/open lg:min-h-(--card-h)">
+    <div class="grid flex-1 place-items-center px-(--inset) py-16" aria-hidden="true">
+      <div class="mark relative aspect-square w-[min(19rem,62%)]">
+        <span class="mark-shadow absolute inset-x-[12%] bottom-[-6%] h-[14%] rounded-[50%] bg-black/50 blur-xl"></span>
+        <img src={logo} alt="" width="304" height="304" class="mark-lift relative size-full" />
+        <span class="mark-smoke absolute inset-0" style={`--logo: url(${logo})`}><span></span></span>
+      </div>
+    </div>
+    <div class="lede max-w-[34rem] px-(--inset) pb-(--inset)" data-reveal>
+      <div>
+        <h2>Open source, MIT licensed.</h2>{" "}
+        Written by Yassine and Ali El Azdi. Read the code and build it yourself from{" "}
+        <a class="text-ink underline decoration-ink/35 decoration-1 underline-offset-[0.18em] transition-[text-decoration-color] duration-150 hover:decoration-ink" href={repo}>GitHub</a>.
+      </div>
+    </div>
+  </Card>
+</div>

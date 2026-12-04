@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="reve-ui/assets/reve.svg" width="96" alt="">
+  <img src="brand/reve.svg" width="96" alt="">
 </p>
 
 <h1 align="center">rêve</h1>
@@ -9,12 +9,14 @@
 <p align="center">Open-source reverse engineering application.</p>
 
 <p align="center">
-  <img src=".github/screenshot.webp" alt="rêve with main open in the Symbol Tree, Listing, Decompile and Functions panes">
+  <img src="brand/screenshot.webp" alt="rêve with main open in the Symbol Tree, Listing, Decompile and Functions panes">
 </p>
 
-- `reve-engine/model/`: shared engine models.
-- `reve-engine/ghidra-adapter/`: runs headless Ghidra and decodes its export into those models.
-- `reve-ui/`: GPUI application.
+- `engine/model/`: shared engine models.
+- `engine/ghidra-adapter/`: runs headless Ghidra and decodes its export into those models.
+- `apps/desktop/`: GPUI application.
+- `apps/website/`: the showcase site at reve.elazdi.com (Astro, shadcn/ui on Base UI).
+- `brand/`: the logo and product shots the app and the website share.
 
 Initial target: Linux ELF x86-64. Windows PE support may follow.
 
@@ -39,7 +41,7 @@ The bundled JDK is under `.tools/java/temurin-25/`. The parser can use these pat
 
 ## Run the UI
 
-Run `cargo run -p reve-ui` to start the GPUI application. Opening a binary analyzes it with the bundled Ghidra, so run `scripts/bootstrap.py` first.
+Run `cargo run -p reve-desktop` to start the GPUI application. Opening a binary analyzes it with the bundled Ghidra, so run `scripts/bootstrap.py` first.
 
 Press `I` on the empty screen to pick a binary. Once Ghidra finishes, the workspace shows:
 
@@ -62,6 +64,17 @@ Ghidra makes every edit and saves it in the binary's Ghidra project, so edits ar
 - `L` renames the function the cursor's instruction calls, or else the function the cursor is in. Ghidra then decompiles every function that shows the name again, and the footer counts them. An empty name gives back Ghidra's `FUN_<address>` name. If Ghidra refuses a name, the dialog says why.
 - `;` opens a field on the cursor's instruction for its end-of-line comment. `enter` saves it, `esc` leaves it as it was, and an empty field removes it.
 - `⌘D` bookmarks the cursor's instruction, or removes its bookmark.
+
+## Run the website
+
+The website uses [Bun](https://bun.sh):
+
+```sh
+bun install
+cd apps/website && bun run dev
+```
+
+Nx sits on top of Cargo and Bun. `bunx nx affected -t lint test build` checks only the projects a change touches. Cargo commands work without it.
 
 ## TODO
 
