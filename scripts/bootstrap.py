@@ -106,5 +106,5 @@ properties.write_text(re.sub(r"(?m)^JAVA_HOME_OVERRIDE=.*$", lambda _: override,
 if (OS, ARCH) not in {("linux", "x64"), ("windows", "x64")} and not any(GHIDRA.glob("Ghidra/Features/Decompiler/build/os/*/decompile")):
     gradle(GHIDRA / "support" / "gradle", "buildNatives")
 
-gradle(ROOT / "reve-engine" / "ghidra-adapter" / "ghidra-extension", "installExtension")
+gradle(ROOT / "engine" / "ghidra-adapter" / "ghidra-extension", "installExtension")
 print(f"Ready: {GHIDRA / 'support' / f'analyzeHeadless{BAT}'}")

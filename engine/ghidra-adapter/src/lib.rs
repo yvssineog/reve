@@ -3,7 +3,7 @@
 //! These wire types are kept separate from `reve-model`; the adapter will
 //! convert between them when it reads Ghidra's exported analysis result.
 
-/// Types generated from `reve.engine.v1` in `reve-engine/proto/engine.proto`.
+/// Types generated from `reve.engine.v1` in `engine/proto/engine.proto`.
 pub mod proto {
     pub mod reve {
         pub mod engine {

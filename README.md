@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="reve-ui/assets/reve.svg" width="96" alt="">
+  <img src="apps/desktop/assets/reve.svg" width="96" alt="">
 </p>
 
 <h1 align="center">rêve</h1>
@@ -12,9 +12,9 @@
   <img src=".github/screenshot.webp" alt="rêve with main open in the Symbol Tree, Listing, Decompile and Functions panes">
 </p>
 
-- `reve-engine/model/`: shared engine models.
-- `reve-engine/ghidra-adapter/`: runs headless Ghidra and decodes its export into those models.
-- `reve-ui/`: GPUI application.
+- `engine/model/`: shared engine models.
+- `engine/ghidra-adapter/`: runs headless Ghidra and decodes its export into those models.
+- `apps/desktop/`: GPUI application.
 
 Initial target: Linux ELF x86-64. Windows PE support may follow.
 
@@ -39,7 +39,7 @@ The bundled JDK is under `.tools/java/temurin-25/`. The parser can use these pat
 
 ## Run the UI
 
-Run `cargo run -p reve-ui` to start the GPUI application. Opening a binary analyzes it with the bundled Ghidra, so run `scripts/bootstrap.py` first.
+Run `cargo run -p reve-desktop` to start the GPUI application. Opening a binary analyzes it with the bundled Ghidra, so run `scripts/bootstrap.py` first.
 
 Press `I` on the empty screen to pick a binary. Once Ghidra finishes, the workspace shows:
 
