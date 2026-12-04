@@ -4,6 +4,7 @@ import SiteHeader from "@/components/SiteHeader.astro";
 import Hero from "@/components/Hero.astro";
 import Intro from "@/components/Intro.astro";
 import { InStep } from "@/components/InStep";
+import PanesPair from "@/components/PanesPair.astro";
 
 const title = "rêve: Reverse Engineering Visual Environment";
 const description =
@@ -19,6 +20,7 @@ const description =
       <section id="panes" class="scroll-mt-16">
         <InStep client:visible />
       </section>
+      <PanesPair />
     </div>
   </main>
 </Layout>

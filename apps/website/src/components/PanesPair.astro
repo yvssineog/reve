@@ -1,0 +1,84 @@
+---
+import { FunctionIcon, TreeStructureIcon } from "@phosphor-icons/react";
+import { Card } from "@/components/ui/card";
+import { functions, symbols } from "@/lib/program";
+---
+
+<!-- Symbol Tree and Functions, rebuilt from the screenshot at close-up size. -->
+<div class="grid gap-(--gap-tile) lg:grid-cols-2">
+  <Card className="lg:min-h-(--card-h)">
+    <div class="grid flex-1 place-items-center px-(--inset) pt-(--inset) pb-10" aria-hidden="true">
+      <div class="w-full max-w-[22rem] overflow-clip rounded-xl bg-tile-raised text-[15px] window-shadow">
+        <div class="flex h-10 items-center gap-2 px-4 text-[13px]">
+          <TreeStructureIcon weight="duotone" className="size-4 text-syn-symbol" />
+          Symbol Tree
+          <span class="text-syn-fg-3">decompile</span>
+        </div>
+        <ul class="pb-2 [mask-image:linear-gradient(to_bottom,transparent,black_30%)]">
+          {
+            symbols.map((symbol) => (
+              <li
+                class:list={[
+                  "grid grid-cols-[1rem_minmax(0,1fr)_5.2ch] items-center gap-3 px-4 leading-[30px]",
+                  symbol.name === "main" && "bg-syn-cursor",
+                ]}
+              >
+                <FunctionIcon weight="duotone" className="size-4 text-syn-symbol" />
+                <span class="truncate text-syn-fg">{symbol.name}</span>
+                <span class="overflow-hidden font-mono text-[13px] text-syn-fg-3">{symbol.address}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+    </div>
+    <div class="lede max-w-[34rem] px-(--inset) pb-(--inset)" data-reveal>
+      <div>
+        <h2>Every function, by name.</h2>{" "}
+        Symbol Tree lists them all. The ones nobody has named yet, <code class="font-mono text-[0.9em]">FUN_&lt;address&gt;</code>,
+        stay muted, so the color shows how far analysis has come.
+      </div>
+    </div>
+  </Card>
+
+  <Card className="lg:min-h-(--card-h)">
+    <div class="grid flex-1 place-items-center py-(--inset) pb-10 pl-(--inset) max-lg:pr-0" aria-hidden="true">
+      <div class="w-full overflow-clip rounded-xl bg-tile text-[13px] window-shadow lg:rounded-r-none">
+        <div class="flex h-10 items-center gap-2 px-4">
+          <FunctionIcon weight="duotone" className="size-4 text-syn-symbol" />
+          Functions
+        </div>
+        <div class="[mask-image:linear-gradient(90deg,black_70%,transparent)]">
+          <div class="grid grid-cols-[17rem_6.5rem_1fr] border-b border-syn-hairline px-4 pb-2 text-syn-fg-3 max-sm:grid-cols-[13rem_6rem_1fr]">
+            <span>Name</span>
+            <span>Location</span>
+            <span>Signature</span>
+          </div>
+          <ul class="py-1.5 font-mono">
+            {
+              functions.map((fn) => (
+                <li
+                  class:list={[
+                    "grid grid-cols-[17rem_6.5rem_1fr] px-4 leading-[30px] whitespace-pre max-sm:grid-cols-[13rem_6rem_1fr]",
+                    fn.name === "main" && "bg-syn-cursor",
+                  ]}
+                >
+                  <span class="truncate pr-4 text-syn-symbol">{fn.name}</span>
+                  <span class="text-syn-fg-3">{fn.location}</span>
+                  <span class="text-syn-fg">{fn.signature}</span>
+                </li>
+              ))
+            }
+          </ul>
+        </div>
+      </div>
+    </div>
+    <div class="lede max-w-[34rem] px-(--inset) pb-(--inset)" data-reveal>
+      <div>
+        <h2>Every function, in address order.</h2>{" "}
+        Functions shows each one’s address, decompiled signature and size. Pressing a function
+        in either pane takes every pane to it.
+      </div>
+    </div>
+  </Card>
+</div>
