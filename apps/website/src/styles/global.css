@@ -344,3 +344,56 @@
   }
 }
 
+/*
+ * The mark on the open-source tile, with plumes drifting through its shape the way the
+ * desktop app's empty screen runs smoke through it. It rises a little on hover.
+ */
+.mark-smoke {
+  mask: var(--logo) center / contain no-repeat;
+  overflow: hidden;
+  opacity: 0.85;
+  & > span {
+    position: absolute;
+    inset: -50%;
+    background:
+      radial-gradient(22% 22% at 38% 40%, oklch(0.593 0.162 280.7 / 0.7), transparent 70%),
+      radial-gradient(24% 24% at 62% 58%, oklch(0.964 0.012 291.3 / 0.75), transparent 70%),
+      radial-gradient(18% 18% at 56% 36%, oklch(0.784 0.127 298.4 / 0.6), transparent 70%);
+    animation: smoke 22s ease-in-out infinite alternate;
+  }
+}
+@keyframes smoke {
+  to {
+    transform: translate(14%, -10%) rotate(40deg);
+  }
+}
+.mark-lift,
+.mark-shadow {
+  transition:
+    translate 0.5s var(--ease-drawer),
+    scale 0.5s var(--ease-drawer),
+    opacity 0.5s var(--ease-drawer);
+}
+.mark-smoke {
+  transition: translate 0.5s var(--ease-drawer);
+}
+@media (hover: hover) and (pointer: fine) {
+  .group\/open:hover :is(.mark-lift, .mark-smoke) {
+    translate: 0 -10px;
+  }
+  .group\/open:hover .mark-shadow {
+    scale: 1.08;
+    opacity: 0.6;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mark-smoke > span {
+    animation: none;
+  }
+  .mark-lift,
+  .mark-shadow,
+  .mark-smoke {
+    transition: none;
+  }
+}
+
