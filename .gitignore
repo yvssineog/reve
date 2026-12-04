@@ -4,3 +4,6 @@ target/
 .DS_Store
 .vscode/
 .metals/
+node_modules/
+.nx/
+dist/

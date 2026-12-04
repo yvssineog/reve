@@ -1,0 +1,12 @@
+{
+  "name": "reve-desktop",
+  "projectType": "application",
+  "tags": ["rust"],
+  "implicitDependencies": ["@reve/brand"],
+  "targets": {
+    "build": { "executor": "@monodon/rust:build" },
+    "lint": { "executor": "@monodon/rust:lint" },
+    "test": { "executor": "@monodon/rust:test" },
+    "run": { "executor": "@monodon/rust:run", "continuous": true }
+  }
+}

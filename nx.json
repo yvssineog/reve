@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/nx/schemas/nx-schema.json",
+  "defaultBase": "main",
+  "plugins": ["@monodon/rust"],
+  "namedInputs": {
+    "default": ["{projectRoot}/**/*"],
+    "rust": [
+      "default",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/rust-toolchain.toml"
+    ]
+  },
+  "targetDefaults": {
+    "@monodon/rust:build": { "inputs": ["rust", "^rust"] },
+    "@monodon/rust:test": { "cache": true, "inputs": ["rust", "^rust"] },
+    "@monodon/rust:lint": {
+      "cache": true,
+      "inputs": ["rust", "^rust"],
+      "options": { "all-targets": true, "args": ["-D", "warnings"] }
+    }
+  }
+}

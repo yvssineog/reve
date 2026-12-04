@@ -1,0 +1,10 @@
+{
+  "name": "reve",
+  "private": true,
+  "packageManager": "bun@1.4.5",
+  "workspaces": ["apps/*", "brand"],
+  "devDependencies": {
+    "@monodon/rust": "^3.0.0",
+    "nx": "^23.3.3"
+  }
+}
