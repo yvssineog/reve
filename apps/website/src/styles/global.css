@@ -1,0 +1,296 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * rêve tokens. Surfaces are the desktop app's warm neutrals (apps/desktop/assets/themes/dark.json),
+ * the accent is the logo (brand/reve.svg), and the syntax hues are apps/desktop/src/palette.rs.
+ * Sizes, rhythm and motion follow the reference's measured scale.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --page: oklch(0.165 0.003 17.4);
+  --tile: oklch(0.203 0.003 17.4); /* #181616, the app's background */
+  --tile-raised: oklch(0.233 0.003 17.4); /* #1f1d1d, title and status bars */
+  --tile-deep: oklch(0.135 0.003 17.4);
+  --popover-bg: oklch(0.254 0.003 17.4); /* #242222 */
+  --muted-bg: oklch(0.284 0.004 17.4); /* #2c2929 */
+  --input-bg: oklch(0.319 0.003 17.4); /* #343232 */
+
+  /* Ink */
+  --ink: oklch(0.93 0.003 17.4);
+  --ink-2: oklch(0.93 0.003 17.4 / 0.6);
+  --ink-muted: oklch(0.64 0.004 17.4);
+  --ink-faint: oklch(0.52 0.004 17.4);
+  --rule: oklch(0.93 0.003 17.4 / 0.12);
+  --hairline: oklch(1 0 0 / 0.07);
+
+  /* Brand */
+  --lavender: oklch(0.882 0.051 286.6); /* logo body #D5D4F9 */
+  --indigo: oklch(0.593 0.162 280.7); /* logo line #6F6EDB */
+  --belly: oklch(0.964 0.012 291.3); /* logo belly #F3F2FB */
+
+  /* Syntax, from palette.rs (dark) */
+  --syn-fg: oklch(1 0 0 / 0.9);
+  --syn-fg-3: oklch(1 0 0 / 0.46);
+  --syn-fg-4: oklch(1 0 0 / 0.3);
+  --syn-hairline: oklch(1 0 0 / 0.07);
+  --syn-cursor: oklch(0.682 0.178 246.6 / 0.2);
+  --syn-mnemonic: oklch(0.768 0.121 254.1);
+  --syn-symbol: oklch(0.784 0.127 298.4);
+  --syn-string: oklch(0.794 0.15 149);
+  --syn-number: oklch(0.802 0.108 224.6);
+  --syn-comment: oklch(0.826 0.098 86.3);
+  --syn-external: oklch(0.805 0.13 60);
+  --syn-surface: var(--tile);
+  --syn-bar: var(--tile-raised);
+  --syn-border: oklch(0.291 0.003 17.3); /* #2d2b2b */
+
+  /* Layout rhythm */
+  --gap-tile: 6px;
+  --inset: 65px;
+  --radius-tile: 14px;
+  --card-h: calc(100svh - 2 * var(--gap-tile));
+
+  /* Motion */
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-reveal: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* shadcn theme variables */
+  --background: var(--page);
+  --foreground: var(--ink);
+  --card: var(--tile);
+  --card-foreground: var(--ink);
+  --popover: var(--popover-bg);
+  --popover-foreground: var(--ink);
+  --primary: var(--lavender);
+  --primary-foreground: var(--page);
+  --secondary: oklch(0.93 0.003 17.4 / 0.05);
+  --secondary-foreground: var(--ink-2);
+  --muted: var(--muted-bg);
+  --muted-foreground: var(--ink-muted);
+  --accent: var(--muted-bg);
+  --accent-foreground: var(--ink);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: var(--rule);
+  --input: var(--input-bg);
+  --ring: var(--indigo);
+  --radius: 0.875rem;
+}
+
+/* The light pane in the demo: palette.rs keeps each hue and chroma and lowers the lightness. */
+.syntax-light {
+  --syn-fg: oklch(0 0 0 / 0.85);
+  --syn-fg-3: oklch(0 0 0 / 0.55);
+  --syn-fg-4: oklch(0 0 0 / 0.38);
+  --syn-hairline: oklch(0 0 0 / 0.08);
+  --syn-mnemonic: oklch(0.55 0.121 254.1);
+  --syn-symbol: oklch(0.56 0.127 298.4);
+  --syn-string: oklch(0.535 0.15 149);
+  --syn-number: oklch(0.545 0.108 224.6);
+  --syn-comment: oklch(0.55 0.098 86.3);
+  --syn-external: oklch(0.555 0.13 60);
+  --syn-surface: oklch(1 0 0);
+  --syn-bar: oklch(0.975 0.002 286);
+  --syn-border: oklch(0 0 0 / 0.1);
+}
+
+@media (width < 56rem) {
+  :root {
+    --inset: 1.5rem;
+  }
+}
+
+@theme inline {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --color-page: var(--page);
+  --color-tile: var(--tile);
+  --color-tile-raised: var(--tile-raised);
+  --color-tile-deep: var(--tile-deep);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-faint: var(--ink-faint);
+  --color-rule: var(--rule);
+  --color-lavender: var(--lavender);
+  --color-indigo: var(--indigo);
+  --color-belly: var(--belly);
+
+  --color-syn-fg: var(--syn-fg);
+  --color-syn-fg-3: var(--syn-fg-3);
+  --color-syn-fg-4: var(--syn-fg-4);
+  --color-syn-hairline: var(--syn-hairline);
+  --color-syn-cursor: var(--syn-cursor);
+  --color-syn-mnemonic: var(--syn-mnemonic);
+  --color-syn-symbol: var(--syn-symbol);
+  --color-syn-string: var(--syn-string);
+  --color-syn-number: var(--syn-number);
+  --color-syn-comment: var(--syn-comment);
+  --color-syn-external: var(--syn-external);
+  --color-syn-surface: var(--syn-surface);
+  --color-syn-bar: var(--syn-bar);
+  --color-syn-border: var(--syn-border);
+
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-tile: var(--radius-tile);
+
+  /* Type scale. `lede` is the reference's body size: 17.4px at 390, 21.2px at 1440. */
+  --text-lede: clamp(1.0625rem, 1rem + 0.36vw, 1.5rem);
+  --text-lede--line-height: 1.3;
+  --text-lede--letter-spacing: -0.01em;
+  --text-title: calc(var(--text-lede) * 1.3);
+  --text-title--line-height: 1.15;
+  --text-title--letter-spacing: -0.02em;
+  --text-display: clamp(2.125rem, 1.5rem + 0.9vw, 3rem);
+  --text-display--line-height: 1.06;
+  --text-display--letter-spacing: -0.035em;
+  --text-cta: clamp(1.75rem, 1.5rem + 0.7vw, 2.5rem);
+  --text-cta--line-height: 1.1;
+  --text-cta--letter-spacing: -0.035em;
+  --text-item: calc(var(--text-lede) * 0.82);
+  --text-item--line-height: 1.3;
+  --text-item--letter-spacing: -0.01em;
+  --text-feature: calc(var(--text-lede) * 0.9);
+  --text-feature--line-height: 1.3;
+  --text-feature--letter-spacing: -0.01em;
+  --text-caption: 0.875rem;
+  --text-caption--line-height: 1.25rem;
+  --text-caption--letter-spacing: -0.005em;
+  --text-code: 0.8125rem;
+  --text-code--line-height: 1.6;
+
+  --ease-drawer: var(--ease-drawer);
+  --ease-reveal: var(--ease-reveal);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply bg-page font-sans text-ink;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-page text-ink;
+  }
+  ::selection {
+    background: var(--lavender);
+    color: var(--page);
+  }
+  :focus-visible {
+    outline: 2px solid var(--indigo);
+    outline-offset: 2px;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+}
+
+/* A tile: the reference's rounded pane, laid edge to edge with a 6px gutter. */
+@utility tile {
+  border-radius: var(--radius-tile);
+  background: var(--tile);
+  overflow: clip;
+}
+
+/* The reference's two-tone paragraph: a white lead, then muted text. */
+@utility lede {
+  font-size: var(--text-lede);
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--ink-muted);
+  text-wrap: pretty;
+  & :is(h2, h3, b, strong) {
+    display: inline;
+    font: inherit;
+    color: var(--ink);
+  }
+}
+
+/* The reference's dotted canvas behind a demo. */
+@utility paper {
+  background:
+    radial-gradient(circle, oklch(0.93 0.003 17.4 / 0.12) 1px, transparent 1.3px) 0 0 / 18px 18px,
+    var(--tile);
+}
+
+/* A window: the app's own frame, a hairline and a soft drop. */
+@utility window-shadow {
+  box-shadow:
+    0 0 0 0.5px oklch(0 0 0 / 0.85),
+    inset 0 0.5px 0 oklch(1 0 0 / 0.12),
+    0 30px 44px -12px oklch(0 0 0 / 0.45),
+    0 12px 18px -8px oklch(0 0 0 / 0.3);
+}
+
+/*
+ * Reveal on scroll: lines rise 12px out of a 3px blur, 40ms apart.
+ * Only hidden once the script has marked the page, so nothing is lost without JS.
+ */
+.js [data-reveal] > * {
+  opacity: 0;
+  transform: translateY(12px);
+  filter: blur(3px);
+  transition:
+    opacity 0.6s var(--ease-reveal),
+    transform 0.6s var(--ease-reveal),
+    filter 0.6s var(--ease-reveal);
+  transition-delay: calc(var(--i, 0) * 40ms);
+}
+.js [data-reveal].is-shown > * {
+  opacity: 1;
+  transform: none;
+  filter: none;
+}
+[data-reveal] > :nth-child(2) { --i: 1; }
+[data-reveal] > :nth-child(3) { --i: 2; }
+[data-reveal] > :nth-child(4) { --i: 3; }
+[data-reveal] > :nth-child(5) { --i: 4; }
+[data-reveal] > :nth-child(6) { --i: 5; }
+
+@media (prefers-reduced-motion: reduce) {
+  .js [data-reveal] > * {
+    transform: none;
+    filter: none;
+    transition: opacity 0.3s ease;
+  }
+}
