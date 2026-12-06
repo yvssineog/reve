@@ -12,8 +12,8 @@
   <img src="brand/screenshot.webp" alt="rêve with main open in the Symbol Tree, Listing, Decompile and Functions panes">
 </p>
 
-- `engine/model/`: shared engine models.
-- `engine/ghidra-adapter/`: runs headless Ghidra and decodes its export into those models.
+- `apps/engine/model/`: shared engine models.
+- `apps/engine/ghidra-adapter/`: runs headless Ghidra and decodes its export into those models.
 - `apps/desktop/`: GPUI application.
 - `apps/website/`: the showcase site at reve.elazdi.com (Astro, shadcn/ui on Base UI).
 - `brand/`: the logo and product shots the app and the website share.

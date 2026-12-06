@@ -15,7 +15,7 @@ fn main() -> ExitCode {
     match run(std::env::args_os().skip(1)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("reve-parse: {error}");
+            eprintln!("parse: {error}");
             ExitCode::FAILURE
         }
     }
@@ -100,7 +100,7 @@ enum CliError {
 impl std::fmt::Display for CliError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Usage => write!(formatter, "usage: reve-parse <path-to-elf>"),
+            Self::Usage => write!(formatter, "usage: parse <path-to-elf>"),
         }
     }
 }

@@ -16,10 +16,8 @@ use crate::{CancellationToken, config::GhidraConfig, error::ParserError};
 pub(crate) const PROJECT_NAME: &str = "ReveAnalysis";
 const EXPORT_SCRIPT: &str = "Export.java";
 /// Searched before the installed extension, so `Export.java` edits apply without reinstalling it.
-pub(crate) const SCRIPTS_DIR: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/ghidra-extension/ghidra_scripts"
-);
+pub(crate) const SCRIPTS_DIR: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/extension/ghidra_scripts");
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Where the program Ghidra exports comes from.

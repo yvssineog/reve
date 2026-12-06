@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/desktop", "engine/model", "engine/ghidra-adapter"]
+members = ["apps/desktop", "apps/engine/model", "apps/engine/ghidra-adapter"]
 resolver = "3"
 
 [workspace.package]

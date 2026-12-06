@@ -793,7 +793,7 @@ mod tests {
         let cache = temp.path().join("cache");
         config.cache_dir = Some(cache.clone());
         let input = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../.tools/ghidra/ghidra_12.2_PUBLIC/GPL/DemanglerGnu/os/linux_x86_64/demangler_gnu_v2_41",
+            "../../../.tools/ghidra/ghidra_12.2_PUBLIC/GPL/DemanglerGnu/os/linux_x86_64/demangler_gnu_v2_41",
         );
         let adapter = GhidraAdapter::new(config);
         let program = adapter.analyze(&input).unwrap();

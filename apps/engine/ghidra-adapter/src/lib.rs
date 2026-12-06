@@ -3,7 +3,7 @@
 //! These wire types are kept separate from `reve-model`; the adapter will
 //! convert between them when it reads Ghidra's exported analysis result.
 
-/// Types generated from `reve.engine.v1` in `engine/proto/engine.proto`.
+/// Types generated from `reve.engine.v1` in `apps/engine/ghidra-adapter/proto/engine.proto`.
 pub mod proto {
     pub mod reve {
         pub mod engine {
@@ -27,7 +27,7 @@ pub mod error;
 pub mod export;
 
 /// High-level Ghidra analysis operation.
-pub mod orchestrator;
+pub mod adapter;
 
 /// A Ghidra process kept open on one binary's project, making the user's edits.
 pub mod session;
@@ -38,10 +38,10 @@ pub(crate) mod job;
 /// Launch and wait for Ghidra Headless.
 pub(crate) mod headless;
 
+pub use adapter::GhidraAdapter;
 pub use cancellation::CancellationToken;
 pub use config::GhidraConfig;
 pub use error::ParserError;
-pub use orchestrator::GhidraAdapter;
 pub use session::{EditError, GhidraSession, Stopper};
 
 #[cfg(test)]

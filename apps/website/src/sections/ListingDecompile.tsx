@@ -10,7 +10,7 @@ import {
   SidebarSimpleIcon,
   SunIcon,
 } from "@phosphor-icons/react"
-import { cn } from "cn"
+import { cn } from "@/lib/utils"
 import {
   Accordion,
   AccordionContent,
@@ -206,7 +206,7 @@ function DemoWindow({ cursor, moveTo, step, light }: PaneProps & { light: boolea
   )
 }
 
-export function InStep() {
+export function ListingDecompile() {
   const [cursor, setCursor] = useState("00423890")
   const [touring, setTouring] = useState(true)
   const root = useRef<HTMLDivElement>(null)

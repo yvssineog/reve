@@ -12,7 +12,7 @@ const links = [
 ]
 
 // Rendered to static HTML: plain links need no script.
-export function SiteNav() {
+export function Nav() {
   return (
     <NavigationMenu className="max-sm:hidden">
       <NavigationMenuList className="gap-7">

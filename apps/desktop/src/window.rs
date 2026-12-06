@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::*;
 
-use crate::Reve;
+use crate::reve::Reve;
 
 /// Opens a fully initialized rêve window, optionally starting with a binary.
 /// Both the initial window and later windows use this path so they share the

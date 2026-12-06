@@ -23,16 +23,13 @@ use crate::{
 /// changes every cache key, so old entries are never loaded.
 const EXPORT_SCRIPT: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/ghidra-extension/ghidra_scripts/Export.java"
+    "/extension/ghidra_scripts/Export.java"
 ));
 const DECOMPILER_POOL: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/ghidra-extension/ghidra_scripts/DecompilerPool.java"
+    "/extension/ghidra_scripts/DecompilerPool.java"
 ));
-const SCHEMA: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../proto/engine.proto"
-));
+const SCHEMA: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/proto/engine.proto"));
 /// The installed extension, relative to the Ghidra install. Ghidra writes the
 /// export with its protobuf classes, so a stale build changes the output too.
 const EXTENSION_JAR: &str = "Ghidra/Extensions/reve-ghidra-extension/lib/reve-ghidra-extension.jar";
@@ -280,7 +277,7 @@ mod tests {
     use std::{fs, path::PathBuf, thread, time::Duration};
 
     fn setup(mode: &str) -> (TempDirectory, GhidraConfig, PathBuf) {
-        let temp = TempDirectory::new(&format!("orchestrator-{mode}")).unwrap();
+        let temp = TempDirectory::new(&format!("adapter-{mode}")).unwrap();
         let install = temp.path().join("fake Ghidra");
         fs::create_dir_all(install.join("support")).unwrap();
         fs::create_dir_all(install.join(EXTENSION_JAR).parent().unwrap()).unwrap();

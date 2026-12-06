@@ -5,11 +5,11 @@ use std::{env, error::Error, fmt, path::PathBuf, time::Duration};
 /// Names of environment variables used by [`GhidraConfig::from_environment`].
 pub const GHIDRA_HEADLESS_ENV: &str = "GHIDRA_HEADLESS";
 pub const GHIDRA_PROJECTS_ENV: &str = "REVE_GHIDRA_PROJECTS";
-const BUNDLED_JDK_RELATIVE_PATH: &str = "../../.tools/java/temurin-25";
+const BUNDLED_JDK_RELATIVE_PATH: &str = "../../../.tools/java/temurin-25";
 const BUNDLED_HEADLESS_RELATIVE_PATH: &str = if cfg!(windows) {
-    "../../.tools/ghidra/ghidra_12.2_PUBLIC/support/analyzeHeadless.bat"
+    "../../../.tools/ghidra/ghidra_12.2_PUBLIC/support/analyzeHeadless.bat"
 } else {
-    "../../.tools/ghidra/ghidra_12.2_PUBLIC/support/analyzeHeadless"
+    "../../../.tools/ghidra/ghidra_12.2_PUBLIC/support/analyzeHeadless"
 };
 
 /// Paths and execution limits needed by the Ghidra adapter.
@@ -23,7 +23,7 @@ pub struct GhidraConfig {
     /// the hash of its bytes, beside the temporary directories of running
     /// analyses.
     ///
-    /// The orchestrator will create this directory if it does not exist.
+    /// The adapter creates this directory if it does not exist.
     pub projects_dir: PathBuf,
     /// Maximum time allowed for one Ghidra analysis.
     pub timeout: Duration,

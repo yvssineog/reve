@@ -2,7 +2,7 @@
 import logo from "@reve/brand/reve.svg?url";
 import { GithubLogoIcon } from "@phosphor-icons/react";
 import { buttonVariants } from "@/components/ui/button";
-import { SiteNav } from "@/components/SiteNav";
+import { Nav } from "@/components/Nav";
 import { repo } from "@/lib/links";
 
 ---
@@ -16,7 +16,7 @@ import { repo } from "@/lib/links";
     rêve
   </a>
   <div class="flex items-center gap-7">
-    <SiteNav />
+    <Nav />
     <a href={repo} class={buttonVariants()}>
       <GithubLogoIcon weight="fill" aria-hidden className="size-4" />
       GitHub
