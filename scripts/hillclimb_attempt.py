@@ -4,7 +4,8 @@
     python3 scripts/hillclimb_attempt.py ID [decompile=3 sleigh=1 demangler_gnu_v2_41=1] [KEY=VALUE ...]
 
 Arguments that name a benchmark binary set its run count; any other KEY=VALUE goes into the
-environment (GHIDRA_HEADLESS, GHIDRA_HEADLESS_JAVA_OPTIONS, GHIDRA_HEADLESS_MAXMEM). Runs land in
+environment (GHIDRA_HEADLESS, GHIDRA_HEADLESS_JAVA_OPTIONS, GHIDRA_HEADLESS_MAXMEM). REVE_GHIDRA_DIR
+picks the Ghidra install whose native binaries are the benchmark inputs; it defaults to .tools. Runs land in
 ~/.cache/reve-hillclimb/attempt-ID/. Every export goes through export_parity against the baseline
 exports; an export byte-identical to a baseline one is deleted after it passes, others are kept.
 Prints medians against baseline/summary.jsonl. `--report ID` reprints them without running.
@@ -27,9 +28,9 @@ import sys
 from pathlib import Path
 
 HILL = Path.home() / ".cache/reve-hillclimb"
-BENCH = Path(__file__).resolve().parent / "bench_analysis.py"
-GATE = Path("/tmp/reve-targets/reve-perf/debug/examples/export_parity")
-GHIDRA = Path("/tmp/reve-perf-tools/ghidra/ghidra_12.2_PUBLIC")
+ROOT = Path(__file__).resolve().parent.parent
+BENCH = ROOT / "scripts/bench_analysis.py"
+GHIDRA = Path(os.environ.get("REVE_GHIDRA_DIR") or ROOT / ".tools/ghidra/ghidra_12.2_PUBLIC")
 BINARIES = {
     "decompile": GHIDRA / "Ghidra/Features/Decompiler/os/linux_x86_64/decompile",
     "sleigh": GHIDRA / "Ghidra/Features/Decompiler/os/linux_x86_64/sleigh",
@@ -52,8 +53,20 @@ def baseline():
     return out
 
 
+def parity_executable():
+    """Build export_parity and return the path cargo reports, wherever its target directory is."""
+    build = subprocess.run(["cargo", "build", "-q", "-p", "reve-ghidra-adapter", "--example", "export_parity",
+                            "--message-format=json"], cwd=ROOT, capture_output=True, text=True, check=True)
+    for line in build.stdout.splitlines():
+        message = json.loads(line)
+        if message.get("reason") == "compiler-artifact" and message["target"]["name"] == "export_parity":
+            return message["executable"]
+    raise SystemExit("cargo built no export_parity executable")
+
+
 def gate(binary, directory, runs="runs"):
     """export_parity on each kept export of BINARY in directory/runs; returns (passed, failed) counts."""
+    executable = parity_executable()
     sha = lambda p: subprocess.run(["shasum", "-a", "256", p], capture_output=True, text=True).stdout.split()[0]
     references, seen = [], set()
     for pb in sorted((HILL / "baseline/runs").glob(f"{binary}-*.pb")):
@@ -67,7 +80,7 @@ def gate(binary, directory, runs="runs"):
         for pb in sorted((directory / runs).glob(f"{binary}-*.pb")):
             if f"== {pb.name} " in done:
                 continue
-            result = subprocess.run(["nice", "-n", "10", GATE, pb, *references], capture_output=True, text=True)
+            result = subprocess.run(["nice", "-n", "10", executable, pb, *references], capture_output=True, text=True)
             lines = result.stdout.splitlines()
             log.write(f"== {pb.name} exit={result.returncode}\n" + "\n".join(lines[:8] + lines[-1:]) + "\n")
             if result.returncode == 0:
