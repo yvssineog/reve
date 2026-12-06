@@ -15,6 +15,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # @monodon/rust 3.0 depends on @nx/devkit 22, whose peer range ends at nx 23.
+      - dependency-name: nx
+        update-types: ["version-update:semver-major"]
+      # astro check does not support TypeScript 7 yet.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       bun:
         patterns: ["*"]
