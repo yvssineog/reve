@@ -28,7 +28,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPTS = ROOT / "apps/engine/ghidra-adapter/ghidra-extension/ghidra_scripts"
+SCRIPTS = ROOT / "apps/engine/ghidra-adapter/extension/ghidra_scripts"
 HEADLESS = Path(os.environ.get("GHIDRA_HEADLESS") or ROOT / ".tools/ghidra/ghidra_12.2_PUBLIC/support/analyzeHeadless")
 JAVA_HOME = ROOT / ".tools/java/temurin-25"
 SAMPLE_SECONDS = 0.5

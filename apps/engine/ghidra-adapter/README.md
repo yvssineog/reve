@@ -2,7 +2,7 @@
 
 This directory contains the Rust protobuf adapter crate and the Ghidra extension
 that exports analysis results. Both sides generate their message types from the
-shared schema at `apps/engine/proto/engine.proto`.
+shared schema at `apps/engine/ghidra-adapter/proto/engine.proto`.
 
 ## Build the Ghidra extension
 
@@ -14,14 +14,14 @@ python scripts/bootstrap.py
 
 The script installs the pinned Ghidra and Temurin JDK under `.tools/` and runs
 the extension's `installExtension` Gradle task with them. Gradle generates Java
-sources from `apps/engine/proto/engine.proto`, compiles them into the extension
+sources from `apps/engine/ghidra-adapter/proto/engine.proto`, compiles them into the extension
 JAR, and packages `protobuf-java` beside that JAR so Ghidra's extension
 classloader can load it.
 
 The installable archive is written to:
 
 ```text
-apps/engine/ghidra-adapter/ghidra-extension/dist/
+apps/engine/ghidra-adapter/extension/dist/
 ```
 
 `installExtension` also unpacks the extension into the project-local Ghidra
@@ -67,7 +67,7 @@ and protobuf runtime can be loaded by Ghidra.
 
 ## Run the Rust parser demo
 
-The `reve-parse` binary runs the complete local flow: it invokes Ghidra,
+The `parse` example runs the complete local flow: it invokes Ghidra,
 decodes the protobuf export, and prints a short summary of the shared Rust
 `Program`. Run `python scripts/bootstrap.py` once first; it
 installs the extension into the local Ghidra distribution for headless use.
@@ -77,7 +77,7 @@ On Windows PowerShell:
 ```powershell
 $env:GHIDRA_HEADLESS = (Resolve-Path ".tools\ghidra\ghidra_12.2_PUBLIC\support\analyzeHeadless.bat").Path
 $env:REVE_GHIDRA_PROJECTS = (Join-Path $PWD "ghidra-projects")
-cargo run -p reve-ghidra-adapter --bin reve-parse -- "C:\path\to\input.elf"
+cargo run -p reve-ghidra-adapter --example parse -- "C:\path\to\input.elf"
 ```
 
 On Linux or macOS:
@@ -85,7 +85,7 @@ On Linux or macOS:
 ```sh
 export GHIDRA_HEADLESS="$PWD/.tools/ghidra/ghidra_12.2_PUBLIC/support/analyzeHeadless"
 export REVE_GHIDRA_PROJECTS="$PWD/ghidra-projects"
-cargo run -p reve-ghidra-adapter --bin reve-parse -- /path/to/input.elf
+cargo run -p reve-ghidra-adapter --example parse -- /path/to/input.elf
 ```
 
 `GHIDRA_HEADLESS` is optional and defaults to the project-local launcher under
@@ -133,7 +133,7 @@ minute.
 ## Test the exporter
 
 `developer_scripts/` isn't packaged into the extension. Run these commands from
-`ghidra-extension/`, with a JDK on your `PATH`.
+`extension/`, with a JDK on your `PATH`.
 
 `DecompilerPoolTest` needs no Ghidra, and CI runs it:
 

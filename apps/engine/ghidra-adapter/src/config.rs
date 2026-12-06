@@ -23,7 +23,7 @@ pub struct GhidraConfig {
     /// the hash of its bytes, beside the temporary directories of running
     /// analyses.
     ///
-    /// The orchestrator will create this directory if it does not exist.
+    /// The adapter creates this directory if it does not exist.
     pub projects_dir: PathBuf,
     /// Maximum time allowed for one Ghidra analysis.
     pub timeout: Duration,
