@@ -1,14 +1,14 @@
 ---
 import Layout from "@/layouts/Layout.astro";
-import SiteHeader from "@/components/SiteHeader.astro";
-import Hero from "@/components/Hero.astro";
-import Intro from "@/components/Intro.astro";
-import { InStep } from "@/components/InStep";
-import PanesPair from "@/components/PanesPair.astro";
-import EnginePair from "@/components/EnginePair.astro";
-import Features from "@/components/Features.astro";
-import BuildCta from "@/components/BuildCta.astro";
-import SiteFooter from "@/components/SiteFooter.astro";
+import Header from "@/sections/Header.astro";
+import Hero from "@/sections/Hero.astro";
+import About from "@/sections/About.astro";
+import { ListingDecompile } from "@/sections/ListingDecompile";
+import Symbols from "@/sections/Symbols.astro";
+import Engine from "@/sections/Engine.astro";
+import Features from "@/sections/Features.astro";
+import Build from "@/sections/Build.astro";
+import Footer from "@/sections/Footer.astro";
 
 const title = "rêve: Reverse Engineering Visual Environment";
 const description =
@@ -16,19 +16,19 @@ const description =
 ---
 
 <Layout title={title} description={description}>
-  <SiteHeader />
+  <Header />
   <main>
     <Hero />
     <div class="relative z-10 flex flex-col gap-(--gap-tile) bg-page px-(--gap-tile) pb-(--gap-tile)">
-      <Intro />
+      <About />
       <section id="panes" class="scroll-mt-16">
-        <InStep client:visible />
+        <ListingDecompile client:visible />
       </section>
-      <PanesPair />
-      <EnginePair />
+      <Symbols />
+      <Engine />
       <Features />
-      <BuildCta />
+      <Build />
     </div>
   </main>
-  <SiteFooter />
+  <Footer />
 </Layout>
