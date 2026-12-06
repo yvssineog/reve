@@ -8,8 +8,8 @@ import { repo } from "@/lib/links";
 // The pipeline as the README lays out the repository.
 const stages = [
   { icon: CpuIcon, title: "Ghidra 12.2", path: "analyzeHeadless" },
-  { icon: FileCodeIcon, title: "Decodes its export", path: "engine/ghidra-adapter" },
-  { icon: CubeIcon, title: "Shared engine models", path: "engine/model" },
+  { icon: FileCodeIcon, title: "Decodes its export", path: "apps/engine/ghidra-adapter" },
+  { icon: CubeIcon, title: "Shared engine models", path: "apps/engine/model" },
   { icon: AppWindowIcon, title: "GPUI application", path: "apps/desktop" },
 ];
 ---
@@ -40,7 +40,7 @@ const stages = [
       <div class="lede max-w-[34rem]" data-reveal>
         <div>
           <h2>Ghidra does the analysis.</h2>{" "}
-          <code class="font-mono text-[0.9em]">engine/ghidra-adapter</code> runs Ghidra headless and decodes its export into
+          <code class="font-mono text-[0.9em]">apps/engine/ghidra-adapter</code> runs Ghidra headless and decodes its export into
           the shared models the desktop app draws.
         </div>
       </div>

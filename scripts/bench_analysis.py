@@ -2,7 +2,7 @@
 """Time rêve's Ghidra analysis of a binary: one JSON line per run, then a summary line.
 
 Each run does what GhidraAdapter::analyze does for a binary with no saved project or
-export (engine/ghidra-adapter/src/headless.rs): analyzeHeadless on a fresh project,
+export (apps/engine/ghidra-adapter/src/headless.rs): analyzeHeadless on a fresh project,
 -import, then the -postScript Export.java. Export.java runs through BenchExport, a
 subclass that only prints how long decompilation took, so the export is Export.java's.
 
@@ -28,7 +28,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPTS = ROOT / "engine/ghidra-adapter/ghidra-extension/ghidra_scripts"
+SCRIPTS = ROOT / "apps/engine/ghidra-adapter/ghidra-extension/ghidra_scripts"
 HEADLESS = Path(os.environ.get("GHIDRA_HEADLESS") or ROOT / ".tools/ghidra/ghidra_12.2_PUBLIC/support/analyzeHeadless")
 JAVA_HOME = ROOT / ".tools/java/temurin-25"
 SAMPLE_SECONDS = 0.5

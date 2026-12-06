@@ -2,7 +2,7 @@
 
 This directory contains the Rust protobuf adapter crate and the Ghidra extension
 that exports analysis results. Both sides generate their message types from the
-shared schema at `engine/proto/engine.proto`.
+shared schema at `apps/engine/proto/engine.proto`.
 
 ## Build the Ghidra extension
 
@@ -14,14 +14,14 @@ python scripts/bootstrap.py
 
 The script installs the pinned Ghidra and Temurin JDK under `.tools/` and runs
 the extension's `installExtension` Gradle task with them. Gradle generates Java
-sources from `engine/proto/engine.proto`, compiles them into the extension
+sources from `apps/engine/proto/engine.proto`, compiles them into the extension
 JAR, and packages `protobuf-java` beside that JAR so Ghidra's extension
 classloader can load it.
 
 The installable archive is written to:
 
 ```text
-engine/ghidra-adapter/ghidra-extension/dist/
+apps/engine/ghidra-adapter/ghidra-extension/dist/
 ```
 
 `installExtension` also unpacks the extension into the project-local Ghidra

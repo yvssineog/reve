@@ -14,8 +14,8 @@ dirs = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
-reve-ghidra-adapter = { path = "../../engine/ghidra-adapter" }
-reve-model = { path = "../../engine/model" }
+reve-ghidra-adapter = { path = "../engine/ghidra-adapter" }
+reve-model = { path = "../engine/model" }
 
 [dev-dependencies]
 # gpui-kit's GPUI with its test support: TestAppContext and #[gpui::test]. The bare 0.3
