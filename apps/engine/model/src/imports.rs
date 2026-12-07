@@ -228,6 +228,7 @@ mod tests {
             references: References::default(),
             imports: Imports::default(),
             sha256: [0; 32],
+            start: None,
         };
         let target = |thunks: &[u64]| {
             program.import_target(&Import {

@@ -243,6 +243,7 @@ mod tests {
                 ],
             }]),
             sha256: [0; 32],
+            start: None,
         };
 
         let found: Vec<_> = imported(&program, "STR")

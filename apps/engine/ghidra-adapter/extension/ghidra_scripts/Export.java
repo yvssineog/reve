@@ -56,6 +56,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -75,6 +76,11 @@ public class Export extends GhidraScript {
 	// References", BrowserCodeUnitFormatOptions.java 139.
 	private static final int EOL_LINES = 6;
 	private static final boolean OPERANDS_FOLLOW_POINTERS = true;
+	// ProgramStartingLocationOptions.DEFAULT_STARTING_SYMBOLS, which is private:
+	// ProgramStartingLocationOptions.java 62-63 in Ghidra 12.2.
+	private static final List<String> STARTING_SYMBOLS = List.of(
+		"main.main", "main", "wmain", "WinMain", "wWinMain", "DriverEntry", "libc_start_main",
+		"WinMainStartup", "start", "entry");
 
 	@Override
 	public void run() throws Exception {
@@ -128,6 +134,10 @@ public class Export extends GhidraScript {
 		}
 		addReferences(program, result);
 		result.addAllLibraries(libraries(program));
+		Address start = startAddress(program);
+		if (start != null) {
+			result.setStart(start.getUnsignedOffset());
+		}
 		return result.addAllBookmarks(bookmarks(program)).build();
 	}
 
@@ -736,5 +746,28 @@ public class Export extends GhidraScript {
 			.getAutomaticComment());
 		shown.retainAll(previews);
 		return shown;
+	}
+
+	// Where Ghidra's CodeBrowser puts the cursor in a program it has no last location for, with
+	// default options (ProgramStartingLocationPlugin.getStartingProgramLocation,
+	// ProgramStartingLocationPlugin.java 209-292 in Ghidra 12.2): the lowest label or function in
+	// the global namespace named after the first starting symbol the program has, each tried bare,
+	// then after "_", then after "__"; else the lowest executable address; else the lowest
+	// address, where its Listing sits. Null for a program with no memory. The plugin needs a
+	// PluginTool, which headless has none of.
+	// ponytail: an overlay's address reads as its offset, as function entries do; export the space
+	// if a binary starts in one.
+	protected Address startAddress(Program program) {
+		SymbolTable symbols = program.getSymbolTable();
+		for (String name : STARTING_SYMBOLS) {
+			for (String prefix : List.of("", "_", "__")) {
+				List<Symbol> named = symbols.getLabelOrFunctionSymbols(prefix + name, null);
+				if (!named.isEmpty()) {
+					return Collections.min(named, Comparator.comparing(Symbol::getAddress)).getAddress();
+				}
+			}
+		}
+		AddressSetView executable = program.getMemory().getExecuteSet();
+		return executable.isEmpty() ? program.getMinAddress() : executable.getMinAddress();
 	}
 }

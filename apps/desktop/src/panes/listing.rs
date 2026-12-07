@@ -1045,6 +1045,7 @@ mod tests {
             ),
             imports: reve_model::Imports::default(),
             sha256: [0; 32],
+            start: None,
         }
     }
 

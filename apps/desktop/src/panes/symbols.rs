@@ -372,6 +372,7 @@ mod tests {
             references: References::default(),
             imports,
             sha256: [0; 32],
+            start: None,
         }
     }
 

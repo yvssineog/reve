@@ -78,6 +78,9 @@ public class Serve extends Export {
 				.setAddress(comment.getAddress())
 				.addAllLines(strings(getInstructionAt(toAddr(comment.getAddress())))));
 		}
+		if (edit.hasRename()) {
+			changes.setStart(startAddress(currentProgram).getUnsignedOffset());
+		}
 
 		// ponytail: opens decompilers for every rename; keep a warm pool if renames feel slow.
 		Map<Address, Engine.Decompilation> decompiled = decompile(currentProgram, named.iterator());

@@ -31,6 +31,11 @@ pub struct Program {
     pub references: References,
     /// Ghidra's Imports, from the export or the latest rename.
     pub imports: Imports,
+    /// Where Ghidra's Listing puts the cursor in a program it has no last location for: the
+    /// first of Ghidra's starting symbols the program has, `main` first, else its lowest
+    /// executable address, else its lowest address. A rename can move it. `None` for a program
+    /// with no memory.
+    pub start: Option<Address>,
     /// SHA-256 of the binary's bytes Ghidra analyzed, which names the Ghidra
     /// project its edits go to. Zero until the analysis that read them sets it.
     pub sha256: [u8; 32],
@@ -176,6 +181,8 @@ pub struct Changes {
     pub imports: Option<Imports>,
     /// Instructions whose comment changed, with the strings they show now.
     pub strings: Vec<(Address, Vec<String>)>,
+    /// The program's start now, when the edit could move it.
+    pub start: Option<Address>,
 }
 
 /// A function's name and decompilation after an edit.
@@ -221,6 +228,9 @@ impl Program {
         }
         if let Some(imports) = &changes.imports {
             self.imports.clone_from(imports);
+        }
+        if changes.start.is_some() {
+            self.start = changes.start;
         }
     }
 
@@ -269,6 +279,7 @@ mod tests {
             references: References::default(),
             imports: Imports::default(),
             sha256: [0; 32],
+            start: None,
         };
         program.functions[0].instructions[0].strings = vec!["= \"Error: \"".into()];
 
@@ -294,6 +305,33 @@ mod tests {
     }
 
     #[test]
+    fn apply_moves_the_start_only_when_told() {
+        let mut program = Program {
+            name: "demo".into(),
+            format: "ELF".into(),
+            architecture: "x86:LE:64:default".into(),
+            address_size_bits: 64,
+            functions: Vec::new(),
+            bookmarks: Vec::new(),
+            references: References::default(),
+            imports: Imports::default(),
+            sha256: [0; 32],
+            start: Some(Address(0x1000)),
+        };
+        program.apply(&Changes::default());
+        assert_eq!(
+            program.start,
+            Some(Address(0x1000)),
+            "no start is no change"
+        );
+        program.apply(&Changes {
+            start: Some(Address(0x2000)),
+            ..Changes::default()
+        });
+        assert_eq!(program.start, Some(Address(0x2000)));
+    }
+
+    #[test]
     fn apply_takes_names_decompilations_comments_bookmarks_and_imports() {
         let mut program = Program {
             name: "demo".into(),
@@ -305,6 +343,7 @@ mod tests {
             references: References::default(),
             imports: Imports::default(),
             sha256: [0; 32],
+            start: None,
         };
         let decompilation = Decompilation {
             status: DecompilationStatus::Succeeded,
@@ -336,6 +375,7 @@ mod tests {
             bookmarks: vec![(Address(0x1000), false), (Address(0x2000), true)],
             imports: Some(imports.clone()),
             strings: Vec::new(),
+            start: None,
         });
 
         assert_eq!(program.functions[0].name, "FUN_1000");

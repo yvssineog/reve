@@ -81,6 +81,7 @@ pub fn into_model(message: wire::Program) -> Program {
         ),
         imports: imports_into_model(message.libraries),
         sha256: [0; 32],
+        start: message.start.map(Address),
     }
 }
 
@@ -120,6 +121,7 @@ pub(crate) fn changes_into_model(message: wire::Changes) -> Result<Changes, Stri
             .into_iter()
             .map(|at| (Address(at.address), at.lines))
             .collect(),
+        start: message.start.map(Address),
     })
 }
 
@@ -322,6 +324,7 @@ mod tests {
             spaces: Vec::new(),
             namespaces: Vec::new(),
             libraries: Vec::new(),
+            start: None,
         }
     }
 
@@ -384,6 +387,17 @@ mod tests {
         let model = into_model(message);
 
         assert_eq!(model.functions[0].instructions[0].strings, lines);
+    }
+
+    #[test]
+    fn into_model_keeps_a_start_of_zero_apart_from_none() {
+        assert_eq!(into_model(sample_message()).start, None);
+        let mut message = sample_message();
+        message.start = Some(0);
+        assert_eq!(into_model(message).start, Some(Address(0)));
+        message = sample_message();
+        message.start = Some(0x413540);
+        assert_eq!(into_model(message).start, Some(Address(0x413540)));
     }
 
     #[test]
@@ -641,6 +655,7 @@ mod tests {
                     lines: vec!["= \"off\"".into(), "= \"on\"".into()],
                 },
             ],
+            start: Some(0x415160),
         })
         .unwrap();
 
@@ -670,6 +685,7 @@ mod tests {
                 (Address(0x1004), vec!["= \"off\"".into(), "= \"on\"".into()])
             ]
         );
+        assert_eq!(changes.start, Some(Address(0x415160)));
 
         let refused = changes_into_model(wire::Changes {
             error: Some("Duplicate name: parse".into()),
