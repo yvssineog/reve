@@ -50,7 +50,8 @@ const ICONS: &[(&str, &[u8])] = icons![
     "sign-out-duotone",
     "panel-open",
     "panel-closed",
-    "bookmark-simple-duotone"
+    "bookmark-simple-duotone",
+    "arrows-left-right-duotone"
 ];
 
 // gpui-kit's default assets plus our icons.
@@ -98,6 +99,7 @@ actions!(
         GoForward,
         RenameFunction,
         ToggleBookmark,
+        ShowReferences,
         ShowCommands
     ]
 );
@@ -137,6 +139,7 @@ fn bind_keys(cx: &mut App) {
         key("secondary-[", GoBack, cx),
         key("secondary-]", GoForward, cx),
         key("secondary-k", ShowCommands, cx),
+        key("secondary-shift-f", ShowReferences, cx),
         KeyBinding::load(
             "secondary-d",
             Box::new(ToggleBookmark),
@@ -149,6 +152,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("i", OpenBinary, Some(empty::CONTEXT)),
         KeyBinding::new("g", GoTo, Some(LETTERS)),
         KeyBinding::new("l", RenameFunction, Some(LETTERS)),
+        KeyBinding::new("x", ShowReferences, Some(LETTERS)),
     ];
     cx.bind_keys(keys);
 }

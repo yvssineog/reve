@@ -45,15 +45,16 @@ Run `cargo run -p reve-desktop` to start the GPUI application. Opening a binary 
 
 Press `I` on the empty screen to pick a binary. Once Ghidra finishes, the workspace shows:
 
-- Listing: every function's instructions with address, bytes, mnemonic, operands and end-of-line comment. Arrows or `j`/`k` step one instruction, page keys a page, `ctrl-d`/`ctrl-u` half a screen, and `enter` follows a call. A bar in the gutter marks a bookmark.
+- Listing: every function's instructions with address, bytes, mnemonic, operands and end-of-line comment. Arrows or `j`/`k` step one instruction, page keys a page, `ctrl-d`/`ctrl-u` half a screen, and `enter` or a double click follows the instruction's call or jump, or else the one instruction it refers to. A bar in the gutter marks a bookmark. Each function's label ends with Ghidra's `XREF[n]:` and up to 20 of the places that refer to it, each after the function it's in unless that's this one. Pressing one goes there.
 - Decompile: the cursor's function as Ghidra's C, colored by Ghidra's syntax classes. The lines the cursor's instruction became are marked and scrolled into view, and pressing a line moves the cursor to its instruction.
 - Symbol Tree: every function by name. Unnamed `FUN_<address>` ones stay muted.
 - Functions: every function in address order with its address, decompiled signature and size.
-- Bookmarks, in a tab beside Functions: every bookmarked instruction with its function and comment.
+- References, in a tab between Functions and Bookmarks: press `X` or `⌘⇧F` to list Ghidra's references to where the cursor's instruction points. An instruction that points nowhere lists the references to itself, or to its function when nothing refers to it. Each row has the location the reference is made from, its function, the instruction there and Ghidra's Ref Type.
+- Bookmarks, in a tab beside References: every bookmarked instruction with its function and comment.
 
-Pressing a function in Symbol Tree or Functions, or a bookmark in Bookmarks, takes every pane to it.
+Pressing a function in Symbol Tree or Functions, a reference in References, or a bookmark in Bookmarks, takes every pane to it.
 
-Press `G` or click the field at the top to go to an address or a function by name. An address between instructions lands on the next one. `⌘[` and `⌘]` walk back and forward through jumps: following a call, picking a function, or going somewhere with Go To. Stepping through instructions doesn't count as a jump.
+Press `G` or click the field at the top to go to an address or a function by name. An address between instructions lands on the next one. `⌘[` and `⌘]` walk back and forward through jumps: following a call or a reference, picking a function, or going somewhere with Go To. Stepping through instructions doesn't count as a jump.
 
 Press `⌘K` for every command on the current screen, with its shortcut. Type to narrow the list.
 

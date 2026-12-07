@@ -23,7 +23,7 @@ const PAGE: isize = 24;
 // The height of every row.
 pub const ROW: Pixels = px(18.);
 // One 12px monospace character.
-const CHAR: Pixels = px(7.2);
+pub const CHAR: Pixels = px(7.2);
 // Column widths, in characters: address as long as the program's addresses plus 2, bytes 13,
 // mnemonic 7, operands 30. Labels start on the mnemonic column.
 const BYTES: usize = 13;
@@ -481,6 +481,21 @@ impl Listing {
         self.callee(instruction).unwrap_or(function)
     }
 
+    pub fn subject(&self) -> Address {
+        let (function, instruction) = self.code(self.cursor);
+        let (references, at) = (&self.program.references, instruction.address);
+        let len = u64::from(instruction.size);
+        references
+            .target(at)
+            .or_else(|| references.to_unit(at, len).next().map(|_| at))
+            .unwrap_or(function.entry)
+    }
+
+    pub fn label(&self, address: Address) -> String {
+        self.function_at(address)
+            .map_or_else(|| self.hex(address), |function| function.name.clone())
+    }
+
     // The function the cursor is in.
     pub fn function(&self) -> &Function {
         self.code(self.cursor).0
@@ -925,6 +940,34 @@ mod tests {
             listing.follow(cx);
             assert_eq!(listing.address(), Address(0x1010), "enter follows the call");
         });
+    }
+
+    #[gpui::test]
+    fn the_subject_is_where_the_cursor_points_else_what_it_is_on(cx: &mut TestAppContext) {
+        let mut program = program();
+        program.references = References::new(
+            vec![
+                reference(0x1000, 0x1010, ReferenceKind::UnconditionalCall),
+                reference(0x3000, 0x1004, ReferenceKind::Data),
+                reference(0x3000, 0x1016, ReferenceKind::Data),
+            ],
+            Vec::new(),
+        );
+        let listing = open(cx, program);
+        let subject = |cx: &mut TestAppContext, address| {
+            listing.update(cx, |listing, cx| {
+                listing.go_to(Address(address), cx);
+                listing.label(listing.subject())
+            })
+        };
+        assert_eq!(subject(cx, 0x1000), "helper", "where it points");
+        assert_eq!(subject(cx, 0x1004), "00001004", "what something refers to");
+        assert_eq!(
+            subject(cx, 0x1014),
+            "00001014",
+            "what something refers into"
+        );
+        assert_eq!(subject(cx, 0x1008), "main", "else its function");
     }
 
     #[gpui::test]
