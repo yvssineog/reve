@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the pinned Ghidra and Temurin JDK into .tools, then build and install the reve extension.
+"""Install the pinned Ghidra and Temurin JDK into .tools, patch Ghidra's CachingPool, then build and install the reve extension.
 
 Installed tools are skipped and the extension is always rebuilt, so re-run this
 after changing engine.proto or build.gradle. Export.java edits need no re-run:
@@ -25,6 +25,8 @@ JDK = TOOLS / "java" / "temurin-25"
 GHIDRA_ZIP = "ghidra_12.2_PUBLIC_20261016.zip"
 GHIDRA_URL = f"https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/{GHIDRA_ZIP}"
 GHIDRA_SHA256 = "2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67"
+CACHING_POOL_AUDITED_ZIP = "ghidra_12.2_PUBLIC_20261016.zip"
+CACHING_POOL_PATCHED_SHA256 = "bcbc6027d0b5c1e27c6a5d224bc032731000e3f3cacad6c65bae0425c5990344"
 
 OS = {"Darwin": "mac", "Linux": "linux", "Windows": "windows"}[platform.system()]
 ARCH = {"x86_64": "x64", "AMD64": "x64", "arm64": "aarch64", "aarch64": "aarch64", "ARM64": "aarch64"}[platform.machine()]
@@ -86,6 +88,46 @@ def gradle(project: Path, task: str) -> None:
         sys.exit(f"gradle {task} failed in {project}")
 
 
+def patch_caching_pool() -> None:
+    """Compile CachingPool with factory.create() outside the monitor into Ghidra/patch."""
+    locked_get = """\
+	public synchronized T get() throws Exception {
+		stopCleanupTimer();
+		if (cache.isEmpty() || isDisposed) {
+			return factory.create();
+		}
+		return cache.pop();
+	}
+"""
+    unlocked_get = """\
+	public T get() throws Exception {
+		synchronized (this) {
+			stopCleanupTimer();
+			if (!cache.isEmpty() && !isDisposed) {
+				return cache.pop();
+			}
+		}
+		return factory.create();
+	}
+"""
+    generic = GHIDRA / "Ghidra" / "Framework" / "Generic" / "lib"
+    with zipfile.ZipFile(generic / "Generic-src.zip") as sources:
+        pool = sources.read("generic/cache/CachingPool.java").decode("utf-8").replace(locked_get, unlocked_get)
+    if GHIDRA_ZIP != CACHING_POOL_AUDITED_ZIP or hashlib.sha256(pool.encode("utf-8")).hexdigest() != CACHING_POOL_PATCHED_SHA256:
+        sys.exit("The CachingPool patch does not apply to this Ghidra release; audit CachingPool's callers and update the patch")
+    patched = GHIDRA / "Ghidra" / "patch" / "generic" / "cache" / "CachingPool.class"
+    with tempfile.TemporaryDirectory(dir=TOOLS) as scratch:
+        source = Path(scratch) / "CachingPool.java"
+        source.write_text(pool, encoding="utf-8")
+        if subprocess.run([JDK / "bin" / f"javac{EXE}", "-g", "-cp", generic / "Generic.jar", "-d", scratch, source]).returncode:
+            sys.exit("javac failed while compiling CachingPool.java")
+        compiled = Path(scratch) / "generic" / "cache" / "CachingPool.class"
+        if not patched.exists() or patched.read_bytes() != compiled.read_bytes():
+            print(f"Installing {patched.relative_to(ROOT)}")
+            patched.parent.mkdir(parents=True, exist_ok=True)
+            compiled.replace(patched)
+
+
 TOOLS.mkdir(exist_ok=True)
 
 if not (GHIDRA / "support" / f"analyzeHeadless{BAT}").exists():
@@ -105,6 +147,8 @@ properties.write_text(re.sub(r"(?m)^JAVA_HOME_OVERRIDE=.*$", lambda _: override,
 # Ghidra ships decompiler binaries for x64 Linux and Windows only.
 if (OS, ARCH) not in {("linux", "x64"), ("windows", "x64")} and not any(GHIDRA.glob("Ghidra/Features/Decompiler/build/os/*/decompile")):
     gradle(GHIDRA / "support" / "gradle", "buildNatives")
+
+patch_caching_pool()
 
 gradle(ROOT / "apps" / "engine" / "ghidra-adapter" / "extension", "installExtension")
 print(f"Ready: {GHIDRA / 'support' / f'analyzeHeadless{BAT}'}")
