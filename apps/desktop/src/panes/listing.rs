@@ -280,6 +280,17 @@ impl Listing {
         self.function_at(flow.to)
     }
 
+    // The hue Ghidra's Listing draws a function's name in, as a label or a call's operand
+    // (SymbolInspector.getColorAndStyle): an external reference's for a thunk whose chain ends at
+    // an import, else a function's.
+    fn name_hue(&self, function: &Function, palette: &Palette) -> Hsla {
+        if self.program.imports.is_import_thunk(function.entry) {
+            palette.external
+        } else {
+            palette.symbol
+        }
+    }
+
     fn function_at(&self, entry: Address) -> Option<&Function> {
         let functions = &self.program.functions;
         let ix = functions
@@ -561,7 +572,7 @@ impl Listing {
                         div()
                             .flex_none()
                             .font_semibold()
-                            .text_color(palette.symbol)
+                            .text_color(self.name_hue(function, palette))
                             .child(simplified(&function.name)),
                     )
                     .when(!entries.is_empty(), |label| {
@@ -608,7 +619,10 @@ impl Listing {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (operands, hue) = match self.callee(instruction) {
-            Some(function) => (Cow::Owned(qualified(function)), palette.symbol),
+            Some(function) => (
+                Cow::Owned(qualified(function)),
+                self.name_hue(function, palette),
+            ),
             None => (Cow::Borrowed(instruction.operands.as_str()), palette.fg),
         };
         let bytes: Vec<String> = instruction
@@ -906,8 +920,8 @@ mod tests {
     use gpui_kit::{AppContext as _, Entity, Hsla, TestAppContext, white};
     use reve_ghidra_adapter::CancellationToken;
     use reve_model::{
-        Address, Decompilation, Function, Instruction, Program, Reference, ReferenceKind,
-        References, Signature, Site, Space,
+        Address, Decompilation, Function, Import, Imports, Instruction, Library, LibraryEntry,
+        Program, Reference, ReferenceKind, References, Signature, Site, Space,
     };
 
     use super::{
@@ -915,6 +929,7 @@ mod tests {
         row_from, signature, simplified,
     };
     use crate::ghidra::Ghidra;
+    use crate::palette::Palette;
 
     fn function(name: &str, entry: u64, code: &[(&str, &str)]) -> Function {
         let instructions: Vec<_> = (0..)
@@ -1091,6 +1106,50 @@ mod tests {
                 listing.label(Address(0x1010)),
                 "helper",
                 "labels go unqualified"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn calls_to_imports_read_in_the_import_hue(cx: &mut TestAppContext) {
+        let mut program = program();
+        program.functions.push(Function {
+            namespace: vec!["<EXTERNAL>".into()],
+            ..function("strlen", 0x2000, &[("br", "x16")])
+        });
+        program.imports = Imports::new(vec![Library {
+            name: "<EXTERNAL>".into(),
+            entries: vec![LibraryEntry::Import(Import {
+                name: "strlen".into(),
+                original: None,
+                thunks: vec![Address(0x2000), Address(0x3000)],
+            })],
+        }]);
+        cx.update(gpui_kit::init);
+        let listing = open(cx, program);
+        cx.read(|cx| {
+            let palette = Palette::of(cx);
+            let listing = listing.read(cx);
+            let functions = &listing.program().functions;
+            let call = |n| {
+                let callee = listing.callee(&functions[0].instructions[n]);
+                callee.map(|function| listing.name_hue(function, &palette))
+            };
+            assert_eq!(
+                call(1),
+                Some(palette.external),
+                "a call to a thunk of an import"
+            );
+            assert_eq!(
+                call(0),
+                Some(palette.symbol),
+                "a call to any other function"
+            );
+            assert_eq!(call(2), None, "no call");
+            assert_eq!(
+                listing.name_hue(&functions[3], &palette),
+                palette.external,
+                "the thunk's own label"
             );
         });
     }
