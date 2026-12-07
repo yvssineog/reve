@@ -45,16 +45,16 @@ Run `cargo run -p reve-desktop` to start the GPUI application. Opening a binary 
 
 Press `I` on the empty screen to pick a binary. Once Ghidra finishes, the workspace shows:
 
-- Listing: every function's instructions with address, bytes, mnemonic, operands and end-of-line comment. A call or jump to a function names it after its namespaces, the way Ghidra's Listing writes `ghidra::Sleigh::reset`. Names shorten long template arguments to `<>` as Ghidra's Listing does, so `std::vector<>::~vector` reads as it does there. Arrows or `j`/`k` step one instruction, page keys a page, `ctrl-d`/`ctrl-u` half a screen, and `enter` or a double click follows the instruction's call or jump, or else the one instruction it refers to. A bar in the gutter marks a bookmark. Each function's label ends with Ghidra's `XREF[n]:` and up to 20 of the places that refer to it, each after the function it's in unless that's this one. Pressing one goes there. Above the label sit Ghidra's plate comment for the function, when it has one, and its signature as Ghidra's Listing writes it.
+- Listing: every function's instructions with address, bytes, mnemonic, operands and end-of-line comment. A call or jump to a function names it after its namespaces, the way Ghidra's Listing writes `ghidra::Sleigh::reset`. Names shorten long template arguments to `<>` as Ghidra's Listing does, so `std::vector<>::~vector` reads as it does there. A call or jump to an imported function, through a thunk like its PLT entry, reads in the import hue, and so does that thunk's label, as Ghidra draws them. Arrows or `j`/`k` step one instruction, page keys a page, `ctrl-d`/`ctrl-u` half a screen, and `enter` or a double click follows the instruction's call or jump, or else the one instruction it refers to. A bar in the gutter marks a bookmark. Each function's label ends with Ghidra's `XREF[n]:` and up to 20 of the places that refer to it, each after the function it's in unless that's this one. Pressing one goes there. Above the label sit Ghidra's plate comment for the function, when it has one, and its signature as Ghidra's Listing writes it.
 - Decompile: the cursor's function as Ghidra's C, colored by Ghidra's syntax classes. The lines the cursor's instruction became are marked and scrolled into view, and pressing a line moves the cursor to its instruction.
-- Symbol Tree: every function grouped by namespace, each namespace a folder inside its parent's, folders before functions and each by name. Unnamed `FUN_<address>` ones stay muted.
+- Symbol Tree: Ghidra's Imports, then Functions, in the order Ghidra's Symbol Tree gives them. Imports holds each library Ghidra knows and, in each, its namespaces and imports, nested and ordered as Ghidra lists them, and any PLT entry renamed from its default name, which Ghidra files there too. Pressing that entry puts the Listing on it. It starts closed, as Ghidra's does. An import wears the import glyph in the import hue and, on the right, the name Ghidra imported it by when analysis has renamed it. Pressing an import lists the references to it in References, as Ghidra lists them at its PLT entry, where its calls and jumps go. The Listing stays where it is. Functions holds every function grouped by namespace, each namespace a folder inside its parent's, folders before functions and each by name. Unnamed `FUN_<address>` ones stay muted.
 - Functions: every function in address order with its address, decompiled signature and size.
 - References, in a tab between Functions and Bookmarks: press `X` or `⌘⇧F` to list Ghidra's references to where the cursor's instruction points. An instruction that points nowhere lists the references to itself, or to its function when nothing refers to it. Each row has the location the reference is made from, its function, the instruction there and Ghidra's Ref Type.
 - Bookmarks, in a tab beside References: every bookmarked instruction with its function and comment.
 
 Pressing a function in Symbol Tree or Functions, a reference in References, or a bookmark in Bookmarks, takes every pane to it.
 
-Press `G` or click the field at the top to go to an address or a function by name. An address between instructions lands on the next one. `⌘[` and `⌘]` walk back and forward through jumps: following a call or a reference, picking a function, or going somewhere with Go To. Stepping through instructions doesn't count as a jump.
+Press `G` or click the field at the top to go to an address or a function by name, or to find an import by name, which lists its references as pressing it in the Symbol Tree does. An address between instructions lands on the next one. `⌘[` and `⌘]` walk back and forward through jumps: following a call or a reference, picking a function, or going somewhere with Go To. Stepping through instructions doesn't count as a jump.
 
 Press `⌘K` for every command on the current screen, with its shortcut. Type to narrow the list.
 
@@ -81,7 +81,5 @@ Nx sits on top of Cargo and Bun. `bunx nx affected -t lint test build` checks on
 
 `reve-model` doesn't carry these yet, so the UI leaves them out:
 
-- Imports, by library
-- Calls to imported functions
 - The strings instructions load
 - The program's start address

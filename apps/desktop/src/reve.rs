@@ -6,9 +6,11 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use reve_ghidra_adapter::{CancellationToken, GhidraAdapter, GhidraConfig, ParserError};
+use reve_model::Address;
 use reve_model::Program;
 
 use crate::ShowReferences;
+use crate::ShowReferencesTo;
 use crate::ghidra::Ghidra;
 use crate::header::Header;
 use crate::hud::Hud;
@@ -557,6 +559,21 @@ impl Reve {
         self.panes().map(|panes| panes.listing.clone())
     }
 
+    // ponytail: the ShowReferences handler repeats this for the cursor's subject; have it call
+    // this once the restructure of this file lands.
+    fn show_references_to(&mut self, to: Address, cx: &mut Context<Self>) {
+        if let Some(panes) = self.panes() {
+            let references = panes.references.clone();
+            references.update(cx, |references, cx| references.show(to, cx));
+            self.bottom = Bottom::References;
+            self.header.update(cx, |header, cx| {
+                header.bottom_open = true;
+                cx.notify();
+            });
+            cx.notify();
+        }
+    }
+
     // Fills the Symbol Tree, Listing, Decompile and Functions, or says why not. The listing
     // takes focus unless the user has already put it in a pane. Then starts Ghidra on the
     // binary again to make the user's edits; closing the binary stops it.
@@ -826,6 +843,9 @@ impl Reve {
                     cx.notify();
                 }
             }))
+            .on_action(cx.listener(|this, action: &ShowReferencesTo, _, cx| {
+                this.show_references_to(action.to, cx);
+            }))
             .on_action(cx.listener(|this, _: &RenameFunction, window, cx| {
                 if let Some(panes) = this.panes() {
                     let (listing, ghidra) = (panes.listing.clone(), panes.ghidra.clone());
@@ -920,6 +940,7 @@ mod tests {
     use reve_model::{Address, Function, Instruction, Program};
 
     use super::{Reve, Screen};
+    use crate::ShowReferencesTo;
     use crate::panes::listing::Listing;
     use crate::recent::RecentStore;
     use crate::{CloseBinary, bind_keys, menu, panes, window};
@@ -1073,6 +1094,49 @@ mod tests {
             assert!(reve.header.read(cx).bottom_open, "the bottom pane opens");
             let references = &reve.panes().unwrap().references;
             assert_eq!(references.read(cx).detail(cx).as_deref(), Some("to main"));
+        });
+    }
+
+    #[gpui::test]
+    fn showing_references_to_an_address_opens_its_list(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        open(cx, &app, "first");
+        update(cx, &app, |reve, window, cx| {
+            let mut program = program();
+            program.functions.push(Function {
+                name: "strlen".into(),
+                entry: Address(0x2000),
+                size: 6,
+                instructions: vec![Instruction {
+                    address: Address(0x2000),
+                    size: 6,
+                    mnemonic: "JMP".into(),
+                    operands: "qword ptr [0x6b9018]".into(),
+                    bytes: vec![0; 6],
+                    comment: None,
+                }],
+                namespace: vec!["<EXTERNAL>".into()],
+                plate: None,
+                signature: None,
+                decompilation: None,
+            });
+            let generation = reve.analysis_generation;
+            reve.analyzed(generation, "demo".into(), Ok(program), window, cx);
+        });
+        cx.simulate_keystrokes(app.0, "secondary-j");
+
+        cx.dispatch_action(
+            app.0,
+            ShowReferencesTo {
+                to: Address(0x2000),
+            },
+        );
+        cx.read(|cx| {
+            let reve = app.1.read(cx);
+            assert!(reve.bottom == super::Bottom::References);
+            assert!(reve.header.read(cx).bottom_open, "the bottom pane opens");
+            let references = &reve.panes().unwrap().references;
+            assert_eq!(references.read(cx).detail(cx).as_deref(), Some("to strlen"));
         });
     }
 
