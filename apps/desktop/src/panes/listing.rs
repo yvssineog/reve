@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use gpui_kit::base::actions::{
@@ -51,9 +52,12 @@ pub fn init(cx: &mut App) {
 
 // One 18px row, as the listing shows it. Functions and instructions are indices into the
 // program.
+#[derive(Debug, PartialEq)]
 enum Row {
     // The hairline between two functions.
     Gap,
+    Plate(usize),
+    Signature(usize),
     // A function's name and its XREF summary.
     Label(usize),
     // A function's instruction.
@@ -258,9 +262,11 @@ impl Listing {
         row_at(&self.addresses, address).map(|ix| self.code(ix))
     }
 
-    pub fn operands<'a>(&'a self, instruction: &'a Instruction) -> &'a str {
-        self.callee(instruction)
-            .map_or(&instruction.operands, |function| &function.name)
+    pub fn operands<'a>(&'a self, instruction: &'a Instruction) -> Cow<'a, str> {
+        match self.callee(instruction) {
+            Some(function) => qualified(function).into(),
+            None => instruction.operands.as_str().into(),
+        }
     }
 
     fn callee(&self, instruction: &Instruction) -> Option<&Function> {
@@ -518,30 +524,45 @@ impl Listing {
         (function, &function.instructions[instruction])
     }
 
+    fn heading(&self) -> Div {
+        h_flex()
+            .w_full()
+            .h(ROW)
+            .pl(GUTTER + self.address_width() + CHAR * BYTES as f32)
+            .pr(GUTTER)
+            .truncate()
+    }
+
     // Row `ix`, inset by the gutter, which marks bookmarks.
     fn row(&self, ix: usize, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let line = |text: String| {
+            self.heading()
+                .text_color(palette.fg_3)
+                .child(div().min_w_0().truncate().child(text))
+                .into_any_element()
+        };
         match &self.rows[ix] {
             Row::Gap => h_flex()
                 .h(ROW)
                 .w_full()
                 .child(div().flex_1().h_px().bg(palette.hairline))
                 .into_any_element(),
+            Row::Plate(function) => {
+                let text = self.program.functions[*function].plate.as_deref();
+                line(text.map(plate).unwrap_or_default())
+            }
+            Row::Signature(function) => line(signature(&self.program.functions[*function])),
             Row::Label(function) => {
                 let function = &self.program.functions[*function];
                 let Xrefs { text, entries } = self.xrefs(function.entry);
-                h_flex()
-                    .w_full()
-                    .h(ROW)
-                    .pl(GUTTER + self.address_width() + CHAR * BYTES as f32)
-                    .pr(GUTTER)
-                    .truncate()
+                self.heading()
                     .gap_4()
                     .child(
                         div()
                             .flex_none()
                             .font_semibold()
                             .text_color(palette.symbol)
-                            .child(function.name.clone()),
+                            .child(simplified(&function.name)),
                     )
                     .when(!entries.is_empty(), |label| {
                         let (pressable, goes_to): (Vec<_>, Vec<_>) = entries
@@ -587,8 +608,8 @@ impl Listing {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (operands, hue) = match self.callee(instruction) {
-            Some(function) => (&function.name, palette.symbol),
-            None => (&instruction.operands, palette.fg),
+            Some(function) => (Cow::Owned(qualified(function)), palette.symbol),
+            None => (Cow::Borrowed(instruction.operands.as_str()), palette.fg),
         };
         let bytes: Vec<String> = instruction
             .bytes
@@ -603,7 +624,7 @@ impl Listing {
         );
         columns.push(&bytes.join(" "), BYTES, palette.fg_4);
         columns.push(&instruction.mnemonic, MNEMONIC, palette.mnemonic);
-        columns.push(operands, OPERANDS, hue);
+        columns.push(&operands, OPERANDS, hue);
         let field = self.commenting.as_ref().filter(|c| c.row == ix);
         let comment = match (field, &instruction.comment) {
             (Some(_), _) => Some("; ".to_owned()),
@@ -748,13 +769,84 @@ fn remark(comment: &str) -> String {
     }
 }
 
-// Each function's label over its instructions, a gap between functions.
+// A function's name after its namespaces, as Ghidra's Listing names a callee:
+// `<EXTERNAL>::operator.delete`.
+fn qualified(function: &Function) -> String {
+    let mut name = function.namespace.join("::");
+    if !name.is_empty() {
+        name.push_str("::");
+    }
+    simplified(&(name + &function.name))
+}
+
+// FunctionSignatureFieldFactory.getField writes the name unscoped by default (line 75) and
+// simplified, as the label shows it, between the head and `(` (lines 142-153); `)` closes the
+// parameters (lines 219-221).
+fn signature(function: &Function) -> String {
+    function
+        .signature
+        .as_ref()
+        .map_or_else(String::new, |signature| {
+            let name = simplified(&function.name);
+            format!("{}{name}({})", signature.head, signature.parameters)
+        })
+}
+
+// A name as Ghidra's Listing writes it, with its default TemplateSimplifier options: each
+// outermost `<…>` reads `<>` unless what it holds is at most 10 UTF-16 units long.
+fn simplified(name: &str) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    while let Some((open, close)) = template(name, at) {
+        let held = &name[open + 1..close];
+        out.push_str(&name[at..open]);
+        out.push('<');
+        if held.encode_utf16().count() <= 10 {
+            out.push_str(held);
+        }
+        out.push('>');
+        at = close + 1;
+    }
+    out + &name[at..]
+}
+
+fn template(name: &str, from: usize) -> Option<(usize, usize)> {
+    let bytes = name.as_bytes();
+    (from..bytes.len())
+        .filter(|&open| bytes[open] == b'<')
+        .find_map(|open| {
+            let mut depth = 0;
+            for (close, &byte) in bytes.iter().enumerate().skip(open + 1) {
+                match byte {
+                    b'>' if depth == 0 => return Some((open, close)),
+                    b'>' => depth -= 1,
+                    b'<' => depth += 1,
+                    _ => {}
+                }
+            }
+            None
+        })
+}
+
+// ponytail: one row per plate; give each line a row if multi-line plates turn up (sleigh has
+// none).
+fn plate(text: &str) -> String {
+    match text.split_once('\n') {
+        Some((first, _)) => format!("/* {}… */", first.trim_end()),
+        None => format!("/* {text} */"),
+    }
+}
+
 fn layout(program: &Program) -> Vec<Row> {
     let mut rows = Vec::new();
     for (ix, function) in program.functions.iter().enumerate() {
         if ix > 0 {
             rows.push(Row::Gap);
         }
+        if function.plate.is_some() {
+            rows.push(Row::Plate(ix));
+        }
+        rows.push(Row::Signature(ix));
         rows.push(Row::Label(ix));
         rows.extend((0..function.instructions.len()).map(|instruction| Row::Code(ix, instruction)));
     }
@@ -812,11 +904,13 @@ mod tests {
     use gpui_kit::{AppContext as _, Entity, Hsla, TestAppContext, white};
     use reve_ghidra_adapter::CancellationToken;
     use reve_model::{
-        Address, Function, Instruction, Program, Reference, ReferenceKind, References, Site, Space,
+        Address, Decompilation, Function, Instruction, Program, Reference, ReferenceKind,
+        References, Signature, Site, Space,
     };
 
     use super::{
-        Columns, History, Listing, Xrefs, digits, hex, index, layout, remark, row_at, row_from,
+        Columns, History, Listing, Row, Xrefs, digits, hex, index, layout, plate, remark, row_at,
+        row_from, signature, simplified,
     };
     use crate::ghidra::Ghidra;
 
@@ -912,7 +1006,7 @@ mod tests {
             cx.read(|cx| {
                 let listing = listing.read(cx);
                 let instruction = &listing.program().functions[f].instructions[i];
-                listing.operands(instruction).to_owned()
+                listing.operands(instruction).into_owned()
             })
         };
         assert_eq!(operands(cx, 0, 0), "helper");
@@ -958,6 +1052,43 @@ mod tests {
             listing.go_to(Address(0x1000), cx);
             listing.follow(cx);
             assert_eq!(listing.address(), Address(0x1010), "enter follows the call");
+        });
+    }
+
+    #[test]
+    fn templates_read_as_ghidras_listing_simplifies_them() {
+        let cases = [
+            (
+                "std::vector<std::__cxx11::string,std::allocator<std::__cxx11::string>>::~vector",
+                "std::vector<>::~vector",
+            ),
+            ("pair<int,longer>", "pair<int,longer>"),
+            ("pair<int,longest>", "pair<>"),
+            ("cast<é123456789>", "cast<é123456789>"),
+            ("a<b<c>>::d<e>", "a<b<c>>::d<e>"),
+            ("operator<", "operator<"),
+            ("operator<<<char,std::char_traits<char>>", "operator<<<>"),
+            ("plain", "plain"),
+        ];
+        for (name, shown) in cases {
+            assert_eq!(simplified(name), shown, "{name}");
+        }
+    }
+
+    #[gpui::test]
+    fn callees_read_after_their_namespaces(cx: &mut TestAppContext) {
+        let mut program = program();
+        program.functions[1].namespace = vec!["<EXTERNAL>".into(), "std".into()];
+        let listing = open(cx, program);
+        cx.read(|cx| {
+            let listing = listing.read(cx);
+            let call = &listing.program().functions[0].instructions[0];
+            assert_eq!(listing.operands(call), "<EXTERNAL>::std::helper");
+            assert_eq!(
+                listing.label(Address(0x1010)),
+                "helper",
+                "labels go unqualified"
+            );
         });
     }
 
@@ -1051,18 +1182,82 @@ mod tests {
         for &(address, row) in &addresses {
             assert_eq!(row_at(&addresses, address), Some(row), "{:x}", address.0);
         }
-        assert_eq!(instructions, [1, 2, 3, 6, 7, 10], "steps follow rows");
+        assert_eq!(instructions, [2, 3, 4, 8, 9, 13], "steps follow rows");
         assert_eq!(
             row_from(&addresses, Address(0x1002)),
-            Some(2),
+            Some(3),
             "snaps to 0x1004"
         );
         assert_eq!(
             row_from(&addresses, Address(0x1008)),
-            Some(6),
+            Some(8),
             "the next address, in helper, not the next row"
         );
         assert_eq!(row_from(&addresses, Address(0x1031)), None, "past the last");
+    }
+
+    #[test]
+    fn signature_rows_ignore_decompilations() {
+        let mut program = program();
+        program.functions[1].plate = Some("helper".into());
+        let rows = layout(&program);
+        assert_eq!(
+            rows[5..9],
+            [Row::Gap, Row::Plate(1), Row::Signature(1), Row::Label(1)],
+            "with no decompilation"
+        );
+        for function in &mut program.functions {
+            function.decompilation = Some(Decompilation {
+                signature: "void f(void)".into(),
+                ..Decompilation::default()
+            });
+        }
+        assert_eq!(layout(&program), rows);
+        assert_eq!(
+            signature(&program.functions[1]),
+            "",
+            "the decompiler's signature isn't the Listing's"
+        );
+    }
+
+    #[test]
+    fn signatures_read_as_ghidras_listing_writes_them() {
+        let cases = [
+            ("int __stdcall ", "_init", "EVP_PKEY_CTX * ctx"),
+            ("undefined ", "FUN_004043c0", ""),
+            ("thunk void * ", "operator.new[]", "ulong param_1"),
+            ("thunk undefined ", "put", "char param_1"),
+            (
+                "basic_ostream<> * ",
+                "operator<<<char,std::char_traits<char>>",
+                "basic_ostream<> * param_1, char * param_2",
+            ),
+            ("void ", "_fini", "void"),
+        ];
+        let shown = cases.map(|(head, name, parameters)| {
+            let mut exported = function(name, 0x1000, &[]);
+            exported.signature = Some(Signature {
+                head: head.into(),
+                parameters: parameters.into(),
+            });
+            signature(&exported)
+        });
+        assert_eq!(
+            shown,
+            [
+                "int __stdcall _init(EVP_PKEY_CTX * ctx)",
+                "undefined FUN_004043c0()",
+                "thunk void * operator.new[](ulong param_1)",
+                "thunk undefined put(char param_1)",
+                "basic_ostream<> * operator<<<>(basic_ostream<> * param_1, char * param_2)",
+                "void _fini(void)",
+            ]
+        );
+        assert_eq!(
+            signature(&function("put", 0x1000, &[])),
+            "",
+            "without one, an empty row"
+        );
     }
 
     #[test]
@@ -1087,6 +1282,8 @@ mod tests {
     fn comments_show_their_first_line() {
         assert_eq!(remark("checks the magic"), "; checks the magic");
         assert_eq!(remark("annobin note \nversion 3"), "; annobin note…");
+        assert_eq!(plate("ghidra::ATTRIB_FIRST"), "/* ghidra::ATTRIB_FIRST */");
+        assert_eq!(plate("first \nsecond"), "/* first… */");
     }
 
     #[test]
