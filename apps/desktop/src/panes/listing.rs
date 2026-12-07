@@ -142,12 +142,15 @@ impl History {
 }
 
 impl Listing {
-    // Opens with the cursor on the first instruction.
     pub fn new(program: Program, ghidra: Entity<Ghidra>, cx: &mut Context<Self>) -> Self {
         let digits = digits(&program);
         let rows = layout(&program);
         let (instructions, addresses) = index(&program, &rows);
-        let cursor = instructions.first().copied().unwrap_or(0);
+        let cursor = program
+            .start
+            .and_then(|start| row_from(&addresses, start))
+            .or_else(|| instructions.first().copied())
+            .unwrap_or(0);
         let scroll = UniformListScrollHandle::new();
         scroll.scroll_to_item(cursor, ScrollStrategy::Center);
         Self {
@@ -1056,6 +1059,32 @@ mod tests {
             let ghidra = Ghidra::start(PathBuf::new(), [0; 32], never_starts, cx);
             cx.new(|cx| Listing::new(program, ghidra, cx))
         })
+    }
+
+    #[gpui::test]
+    fn the_listing_opens_at_the_programs_start(cx: &mut TestAppContext) {
+        let opens = |cx: &mut TestAppContext, start: Option<u64>| {
+            let listing = open(
+                cx,
+                Program {
+                    start: start.map(Address),
+                    ..program()
+                },
+            );
+            cx.read(|cx| {
+                let listing = listing.read(cx);
+                assert!(!listing.can_go_back(), "opening isn't a jump");
+                listing.address().0
+            })
+        };
+        assert_eq!(opens(cx, Some(0x1010)), 0x1010, "on the start");
+        assert_eq!(
+            opens(cx, Some(0x100c)),
+            0x1010,
+            "else on the next instruction"
+        );
+        assert_eq!(opens(cx, None), 0x1000, "else on the first");
+        assert_eq!(opens(cx, Some(0x2000)), 0x1000, "as past the last");
     }
 
     #[gpui::test]

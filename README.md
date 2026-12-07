@@ -43,7 +43,7 @@ The bundled JDK is under `.tools/java/temurin-25/`. The parser can use these pat
 
 Run `cargo run -p reve-desktop` to start the GPUI application. Opening a binary analyzes it with the bundled Ghidra, so run `scripts/bootstrap.py` first.
 
-Press `I` on the empty screen to pick a binary. Once Ghidra finishes, the workspace shows:
+Press `I` on the empty screen to pick a binary. Once Ghidra finishes, the cursor is where Ghidra's Listing would open: on the first of Ghidra's starting symbols the binary has, `main` first, else on its first executable code. The workspace shows:
 
 - Listing: every function's instructions with address, bytes, mnemonic, operands and end-of-line comment. An instruction that loads a string shows Ghidra's line for it in the comment column, like `= "Error: "`, several side by side in Ghidra's order. Ghidra hides them while the instruction has a comment, and so does rêve: saving a comment takes them away, and removing it brings them back. A call or jump to a function names it after its namespaces, the way Ghidra's Listing writes `ghidra::Sleigh::reset`. Names shorten long template arguments to `<>` as Ghidra's Listing does, so `std::vector<>::~vector` reads as it does there. A call or jump to an imported function, through a thunk like its PLT entry, reads in the import hue, and so does that thunk's label, as Ghidra draws them. Arrows or `j`/`k` step one instruction, page keys a page, `ctrl-d`/`ctrl-u` half a screen, and `enter` or a double click follows the instruction's call or jump, or else the one instruction it refers to. A bar in the gutter marks a bookmark. Each function's label ends with Ghidra's `XREF[n]:` and up to 20 of the places that refer to it, each after the function it's in unless that's this one. Pressing one goes there. Above the label sit Ghidra's plate comment for the function, when it has one, and its signature as Ghidra's Listing writes it.
 - Decompile: the cursor's function as Ghidra's C, colored by Ghidra's syntax classes. The lines the cursor's instruction became are marked and scrolled into view, and pressing a line moves the cursor to its instruction.
@@ -76,9 +76,3 @@ cd apps/website && bun run dev
 ```
 
 Nx sits on top of Cargo and Bun. `bunx nx affected -t lint test build` checks only the projects a change touches. Cargo commands work without it.
-
-## TODO
-
-`reve-model` doesn't carry these yet, so the UI leaves them out:
-
-- The program's start address
