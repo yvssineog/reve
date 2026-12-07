@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui_kit::base::actions::{
@@ -7,8 +6,9 @@ use gpui_kit::base::actions::{
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, StyledExt as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_model::{Address, Changes, Edit, Function, Instruction, Program};
+use reve_model::{Address, Changes, Edit, Function, Instruction, Program, Site};
 
 use super::{monospace, pressable};
 use crate::ghidra::{Ghidra, Status};
@@ -33,9 +33,6 @@ pub const GUTTER: Pixels = px(12.);
 
 actions!(listing, [HalfPageDown, HalfPageUp, Comment]);
 
-// Arrows or j/k step one instruction, page keys a page, ctrl-d and ctrl-u half a screen,
-// enter follows a call. Semicolon writes the instruction's comment; enter saves it and escape
-// leaves it as it was.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", SelectUp, Some(KEYS)),
@@ -58,25 +55,19 @@ enum Row {
     // The hairline between two functions.
     Gap,
     // A function's name and its XREF summary.
-    Label(usize, Option<SharedString>),
+    Label(usize),
     // A function's instruction.
     Code(usize, usize),
 }
 
-// The function `instruction` calls: the one whose entry its operands name.
-fn callee<'a>(program: &'a Program, instruction: &Instruction) -> Option<&'a Function> {
-    let address = target(&instruction.operands)?;
-    let ix = program
-        .functions
-        .binary_search_by_key(&address, |function| function.entry)
-        .ok()?;
-    Some(&program.functions[ix])
+struct Xrefs {
+    text: String,
+    entries: Vec<Entry>,
 }
 
-// The address an operand names, in Ghidra's `0x` form.
-fn target(operands: &str) -> Option<Address> {
-    let hex = operands.strip_prefix("0x")?;
-    u64::from_str_radix(hex, 16).ok().map(Address)
+struct Entry {
+    range: Range<usize>,
+    goes_to: Option<Address>,
 }
 
 // The program's disassembly, with a cursor on one instruction.
@@ -148,7 +139,7 @@ impl Listing {
     // Opens with the cursor on the first instruction.
     pub fn new(program: Program, ghidra: Entity<Ghidra>, cx: &mut Context<Self>) -> Self {
         let digits = digits(&program);
-        let rows = layout(&program, digits);
+        let rows = layout(&program);
         let (instructions, addresses) = index(&program, &rows);
         let cursor = instructions.first().copied().unwrap_or(0);
         let scroll = UniformListScrollHandle::new();
@@ -216,11 +207,9 @@ impl Listing {
         self.jump(to, ScrollStrategy::Nearest, cx);
     }
 
-    // Follows the call under the cursor to the function's entry.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let (_, instruction) = self.code(self.cursor);
-        if let Some(function) = callee(&self.program, instruction) {
-            self.go_to(function.entry, cx);
+        if let Some(to) = self.program.references.target(self.address()) {
+            self.go_to(to, cx);
         }
     }
 
@@ -269,9 +258,74 @@ impl Listing {
         row_at(&self.addresses, address).map(|ix| self.code(ix))
     }
 
-    // What `instruction`'s operands read as: the function a call names, or else the operands.
     pub fn operands<'a>(&'a self, instruction: &'a Instruction) -> &'a str {
-        callee(&self.program, instruction).map_or(&instruction.operands, |function| &function.name)
+        self.callee(instruction)
+            .map_or(&instruction.operands, |function| &function.name)
+    }
+
+    fn callee(&self, instruction: &Instruction) -> Option<&Function> {
+        let references = &self.program.references;
+        let flow = references
+            .flow(instruction.address)
+            .filter(|flow| !flow.kind.is_computed())?;
+        self.function_at(flow.to)
+    }
+
+    fn function_at(&self, entry: Address) -> Option<&Function> {
+        let functions = &self.program.functions;
+        let ix = functions
+            .binary_search_by_key(&entry, |function| function.entry)
+            .ok()?;
+        Some(&functions[ix])
+    }
+
+    fn xrefs(&self, entry: Address) -> Xrefs {
+        let len = self
+            .at(entry)
+            .map_or(0, |(_, instruction)| u64::from(instruction.size));
+        let field = self.program.references.xref_field(entry, len);
+        let mut text = match field.offcuts {
+            0 => format!("XREF[{}]:", field.count),
+            m => format!("XREF[{},{m}]:", field.count),
+        };
+        let mut entries = Vec::new();
+        for (n, reference) in field.shown.into_iter().enumerate() {
+            text.push_str(if n == 0 { " " } else { ", " });
+            let at = match reference.from {
+                Site::Memory(at) => Some(at),
+                Site::EntryPoint | Site::Named(..) => None,
+            };
+            let caller = at.and_then(|at| self.at(at)).map(|(function, _)| function);
+            let start = text.len();
+            if let Some(caller) = caller.filter(|caller| caller.entry != entry) {
+                text.push_str(&caller.name);
+                text.push(':');
+            }
+            text.push_str(&self.site_text(reference.from));
+            text.push_str(reference.kind.mark());
+            entries.push(Entry {
+                range: start..text.len(),
+                goes_to: caller.and(at),
+            });
+        }
+        // Ghidra drops the last comma unless `[more]` follows.
+        if field.more {
+            text.push_str(", [more]");
+        }
+        Xrefs { text, entries }
+    }
+
+    // ponytail: Ghidra pads an address to its space's hex width, at most 8 digits, so spaces
+    // narrower than 32 bits or word-addressed pad differently; neither sample has one. Export the
+    // space's size if one turns up.
+    pub fn site_text(&self, site: Site) -> String {
+        match site {
+            Site::EntryPoint => "Entry Point".to_owned(),
+            Site::Memory(at) => format!("{:08x}", at.0),
+            Site::Named(space, at) => {
+                format!("{}::{:08x}", self.program.references.space(space), at.0)
+            }
+        }
     }
 
     pub fn bookmarked(&self, address: Address) -> bool {
@@ -307,13 +361,8 @@ impl Listing {
         &self.program
     }
 
-    // Takes in what an edit changed. Names show in labels and XREFs, so a rename lays the rows
-    // out again; it moves no instruction, so the cursor stays put.
     pub fn apply(&mut self, changes: &Changes, cx: &mut Context<Self>) {
         self.program.apply(changes);
-        if !changes.functions.is_empty() {
-            self.rows = layout(&self.program, self.digits);
-        }
         self.edits += 1;
         cx.notify();
     }
@@ -357,7 +406,6 @@ impl Listing {
         cx.notify();
     }
 
-    // Saves the comment being written, or else follows the call under the cursor.
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let Some(commenting) = &mut self.commenting else {
             self.follow(cx);
@@ -430,7 +478,7 @@ impl Listing {
     // The function the cursor names: the one its instruction calls, or else the one it's in.
     pub fn named(&self) -> &Function {
         let (function, instruction) = self.code(self.cursor);
-        callee(&self.program, instruction).unwrap_or(function)
+        self.callee(instruction).unwrap_or(function)
     }
 
     // The function the cursor is in.
@@ -460,30 +508,52 @@ impl Listing {
                 .w_full()
                 .child(div().flex_1().h_px().bg(palette.hairline))
                 .into_any_element(),
-            // Started on the mnemonic column and cut with an ellipsis.
-            Row::Label(function, xrefs) => h_flex()
-                .w_full()
-                .h(ROW)
-                .pl(GUTTER + self.address_width() + CHAR * BYTES as f32)
-                .pr(GUTTER)
-                .truncate()
-                .gap_4()
-                .child(
-                    div()
-                        .flex_none()
-                        .font_semibold()
-                        .text_color(palette.symbol)
-                        .child(self.program.functions[*function].name.clone()),
-                )
-                .children(xrefs.clone().map(|xrefs| {
-                    div()
-                        .ml_auto()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(palette.fg_4)
-                        .child(xrefs)
-                }))
-                .into_any_element(),
+            Row::Label(function) => {
+                let function = &self.program.functions[*function];
+                let Xrefs { text, entries } = self.xrefs(function.entry);
+                h_flex()
+                    .w_full()
+                    .h(ROW)
+                    .pl(GUTTER + self.address_width() + CHAR * BYTES as f32)
+                    .pr(GUTTER)
+                    .truncate()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_semibold()
+                            .text_color(palette.symbol)
+                            .child(function.name.clone()),
+                    )
+                    .when(!entries.is_empty(), |label| {
+                        let (pressable, goes_to): (Vec<_>, Vec<_>) = entries
+                            .iter()
+                            .filter_map(|entry| Some((entry.range.clone(), entry.goes_to?)))
+                            .unzip();
+                        let hues = entries
+                            .into_iter()
+                            .map(|entry| (entry.range, ink(palette.fg_3)));
+                        let listing = cx.entity().downgrade();
+                        let xrefs = InteractiveText::new(
+                            ("xrefs", ix),
+                            StyledText::new(text).with_highlights(hues),
+                        )
+                        .on_click(pressable, move |n, _, cx| {
+                            listing
+                                .update(cx, |listing, cx| listing.go_to(goes_to[n], cx))
+                                .ok();
+                        });
+                        label.child(
+                            div()
+                                .ml_auto()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(palette.fg_4)
+                                .child(xrefs),
+                        )
+                    })
+                    .into_any_element()
+            }
             Row::Code(function, instruction) => {
                 let instruction = &self.program.functions[*function].instructions[*instruction];
                 self.instruction(ix, instruction, palette, cx)
@@ -491,7 +561,6 @@ impl Listing {
         }
     }
 
-    // Pressing puts the cursor on the row; a double click follows a call.
     fn instruction(
         &self,
         ix: usize,
@@ -499,7 +568,7 @@ impl Listing {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (operands, hue) = match callee(&self.program, instruction) {
+        let (operands, hue) = match self.callee(instruction) {
             Some(function) => (&function.name, palette.symbol),
             None => (&instruction.operands, palette.fg),
         };
@@ -633,19 +702,22 @@ impl Columns {
         }
         self.pad = width - self.text[start..].chars().count();
         if self.text.len() > start {
-            // A highlight's color blends over the text's and keeps its alpha, which would turn
-            // the palette's translucent inks opaque. Set the hue opaque, then fade it back.
-            let hue = HighlightStyle {
-                color: Some(Hsla { a: 1., ..hue }),
-                fade_out: Some(1. - hue.a),
-                ..HighlightStyle::default()
-            };
-            self.hues.push((start..self.text.len(), hue));
+            self.hues.push((start..self.text.len(), ink(hue)));
         }
     }
 
     fn text(self) -> StyledText {
         StyledText::new(self.text).with_highlights(self.hues)
+    }
+}
+
+// A highlight's color blends over the text's and keeps its alpha, which would turn the palette's
+// translucent inks opaque. So `hue` goes opaque, then fades back.
+fn ink(hue: Hsla) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(Hsla { a: 1., ..hue }),
+        fade_out: Some(1. - hue.a),
+        ..HighlightStyle::default()
     }
 }
 
@@ -659,37 +731,16 @@ fn remark(comment: &str) -> String {
 }
 
 // Each function's label over its instructions, a gap between functions.
-fn layout(program: &Program, digits: usize) -> Vec<Row> {
-    let mut xrefs = xrefs(program, digits);
+fn layout(program: &Program) -> Vec<Row> {
     let mut rows = Vec::new();
     for (ix, function) in program.functions.iter().enumerate() {
         if ix > 0 {
             rows.push(Row::Gap);
         }
-        rows.push(Row::Label(ix, xrefs.remove(&function.entry)));
+        rows.push(Row::Label(ix));
         rows.extend((0..function.instructions.len()).map(|instruction| Row::Code(ix, instruction)));
     }
     rows
-}
-
-// Who calls each function, by its entry: `XREF[n]: caller:address(c), ...`, in address order.
-fn xrefs(program: &Program, digits: usize) -> HashMap<Address, SharedString> {
-    let mut callers: HashMap<Address, Vec<String>> = HashMap::new();
-    for function in &program.functions {
-        for instruction in &function.instructions {
-            if let Some(callee) = callee(program, instruction) {
-                let caller = format!("{}:{}(c)", function.name, hex(instruction.address, digits));
-                callers.entry(callee.entry).or_default().push(caller);
-            }
-        }
-    }
-    callers
-        .into_iter()
-        .map(|(entry, callers)| {
-            let xrefs = format!("XREF[{}]: {}", callers.len(), callers.join(", "));
-            (entry, xrefs.into())
-        })
-        .collect()
 }
 
 // Each instruction's row in row order, and its address and row in address order.
@@ -738,13 +789,18 @@ fn hex(address: Address, digits: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use reve_model::{Address, Function, Instruction, Program};
+    use std::path::PathBuf;
 
-    use gpui_kit::{Hsla, white};
+    use gpui_kit::{AppContext as _, Entity, Hsla, TestAppContext, white};
+    use reve_ghidra_adapter::CancellationToken;
+    use reve_model::{
+        Address, Function, Instruction, Program, Reference, ReferenceKind, References, Site, Space,
+    };
 
     use super::{
-        Columns, History, callee, digits, hex, index, layout, remark, row_at, row_from, xrefs,
+        Columns, History, Listing, Xrefs, digits, hex, index, layout, remark, row_at, row_from,
     };
+    use crate::ghidra::Ghidra;
 
     fn function(name: &str, entry: u64, code: &[(&str, &str)]) -> Function {
         let instructions: Vec<_> = (0..)
@@ -767,7 +823,17 @@ mod tests {
         }
     }
 
+    fn reference(from: u64, to: u64, kind: ReferenceKind) -> Reference {
+        Reference {
+            from: Site::Memory(Address(from)),
+            operand: 0,
+            to: Address(to),
+            kind,
+        }
+    }
+
     fn program() -> Program {
+        use ReferenceKind::*;
         Program {
             name: "demo".into(),
             format: "ELF".into(),
@@ -777,43 +843,148 @@ mod tests {
                 function(
                     "main",
                     0x1000,
-                    &[("bl", "0x1010"), ("bl", "0x1010"), ("ret", "")],
+                    &[("bl", "0x1010"), ("bl", "0x2000"), ("ret", "")],
                 ),
-                function("helper", 0x1010, &[("mov", "x0, #0x1"), ("bl", "0x2000")]),
-                function("leaf", 0x1020, &[("ret", "")]),
+                function("helper", 0x1010, &[("mov", "x0, #0x1"), ("bl", "0x1010")]),
+                function("dispatch", 0x1020, &[("blr", "x8")]),
             ],
             bookmarks: Vec::new(),
-            references: reve_model::References::default(),
+            references: References::new(
+                vec![
+                    reference(0x3000, 0x1010, Data),
+                    reference(0x1000, 0x1010, UnconditionalCall),
+                    Reference {
+                        from: Site::EntryPoint,
+                        operand: 0,
+                        to: Address(0x1010),
+                        kind: External,
+                    },
+                    reference(0x1004, 0x2000, UnconditionalCall),
+                    reference(0x1014, 0x1010, UnconditionalCall),
+                    reference(0x1020, 0x1010, ComputedCall),
+                    Reference {
+                        from: Site::Named(Space(0), Address(0x40)),
+                        operand: 0,
+                        to: Address(0x1010),
+                        kind: Data,
+                    },
+                ],
+                vec![".symtab".into()],
+            ),
             sha256: [0; 32],
         }
     }
 
-    #[test]
-    fn calls_resolve_to_function_entries() {
-        let program = program();
-        let name = |f: usize, i: usize| {
-            callee(&program, &program.functions[f].instructions[i]).map(|f| f.name.as_str())
-        };
-        assert_eq!(name(0, 0), Some("helper"));
-        assert_eq!(name(1, 0), None, "operands that aren't one address");
-        assert_eq!(name(1, 1), None, "an address no function starts at");
+    fn open(cx: &mut TestAppContext, program: Program) -> Entity<Listing> {
+        cx.update(|cx| {
+            let never_starts = CancellationToken::new();
+            never_starts.cancel();
+            let ghidra = Ghidra::start(PathBuf::new(), [0; 32], never_starts, cx);
+            cx.new(|cx| Listing::new(program, ghidra, cx))
+        })
     }
 
-    #[test]
-    fn xrefs_name_callers() {
-        let xrefs = xrefs(&program(), 8);
+    #[gpui::test]
+    fn calls_resolve_to_function_entries(cx: &mut TestAppContext) {
+        let listing = open(cx, program());
+        let operands = |cx: &mut TestAppContext, f: usize, i: usize| {
+            cx.read(|cx| {
+                let listing = listing.read(cx);
+                let instruction = &listing.program().functions[f].instructions[i];
+                listing.operands(instruction).to_owned()
+            })
+        };
+        assert_eq!(operands(cx, 0, 0), "helper");
         assert_eq!(
-            &*xrefs[&Address(0x1010)],
-            "XREF[2]: main:00001000(c), main:00001004(c)"
+            operands(cx, 0, 1),
+            "0x2000",
+            "an address no function starts at"
         );
-        assert_eq!(xrefs.len(), 1, "nothing calls main or leaf");
+        assert_eq!(operands(cx, 1, 0), "x0, #0x1", "no call");
+        assert_eq!(
+            operands(cx, 2, 0),
+            "x8",
+            "a computed call keeps its operands"
+        );
+
+        let named = |cx: &mut TestAppContext, address| {
+            listing.update(cx, |listing, cx| {
+                listing.go_to(Address(address), cx);
+                listing.named().name.clone()
+            })
+        };
+        assert_eq!(
+            named(cx, 0x1020),
+            "dispatch",
+            "a computed call names no callee, as its row shows none"
+        );
+        assert_eq!(named(cx, 0x1004), "main", "else the cursor's function");
+
+        listing.update(cx, |listing, cx| {
+            listing.go_to(Address(0x1000), cx);
+            listing.follow(cx);
+            assert_eq!(listing.address(), Address(0x1010), "enter follows the call");
+        });
+    }
+
+    #[gpui::test]
+    fn xrefs_list_where_references_are_made(cx: &mut TestAppContext) {
+        let xrefs = |cx: &mut TestAppContext, program, entry| {
+            let listing = open(cx, program);
+            cx.read(|cx| {
+                let Xrefs { text, entries } = listing.read(cx).xrefs(Address(entry));
+                let entries: Vec<_> = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let goes_to = entry.goes_to.map(|at| at.0);
+                        (text[entry.range].to_owned(), goes_to)
+                    })
+                    .collect();
+                (text, entries)
+            })
+        };
+
+        let (text, entries) = xrefs(cx, program(), 0x1010);
+        assert_eq!(
+            text,
+            "XREF[6]: Entry Point(*), main:00001000(c), 00001014(c), dispatch:00001020(c), \
+             00003000(*), .symtab::00000040(*)",
+            "by where they're made; helper's own call and data go without a function"
+        );
+        assert_eq!(
+            entries,
+            [
+                ("Entry Point(*)".into(), None),
+                ("main:00001000(c)".into(), Some(0x1000)),
+                ("00001014(c)".into(), Some(0x1014)),
+                ("dispatch:00001020(c)".into(), Some(0x1020)),
+                ("00003000(*)".into(), None),
+                (".symtab::00000040(*)".into(), None),
+            ],
+            "only instructions are pressable"
+        );
+
+        let mut crowded = program();
+        let data = (0..21).map(|n| reference(0x4000 + n, 0x1000, ReferenceKind::Data));
+        let offcut = reference(0x5000, 0x1001, ReferenceKind::Read);
+        crowded.references = References::new(data.chain([offcut]).collect(), Vec::new());
+        let (text, entries) = xrefs(cx, crowded, 0x1000);
+        assert_eq!(entries.len(), 20);
+        assert!(
+            text.starts_with("XREF[21,1]: 00004000(*), 00004001(*),"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("00004013(*), [more]"),
+            "the last keeps its comma before [more]: {text}"
+        );
     }
 
     #[test]
     fn split_functions_find_every_instruction() {
         let mut program = program();
         program.functions[0].instructions[2].address = Address(0x1030);
-        let rows = layout(&program, 8);
+        let rows = layout(&program);
         let (instructions, addresses) = index(&program, &rows);
         for &(address, row) in &addresses {
             assert_eq!(row_at(&addresses, address), Some(row), "{:x}", address.0);
