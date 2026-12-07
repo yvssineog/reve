@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui_kit::base::{ScrollBounce, Tree, TreeEntry, TreeItem, TreeState};
@@ -5,7 +6,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_model::{Address, Program};
+use reve_model::{Address, Function, Program};
 
 use super::listing::Listing;
 use crate::icon;
@@ -14,7 +15,6 @@ use crate::palette::Palette;
 // How long the cursor rests in a function before the tree marks it.
 const SETTLE: Duration = Duration::from_millis(50);
 
-// Every function by name, the one the listing cursor is in marked and in view.
 pub struct Symbols {
     listing: Entity<Listing>,
     tree: Entity<TreeState>,
@@ -32,7 +32,11 @@ impl Symbols {
         let (names, entry, edits) = {
             let listing = listing.read(cx);
             let entry = listing.function().entry;
-            (items(listing.program()), entry, listing.edits())
+            (
+                items(listing.program(), &HashSet::new()),
+                entry,
+                listing.edits(),
+            )
         };
         let tree = cx.new(|cx| {
             let mut tree = TreeState::new(cx).items(names);
@@ -45,7 +49,8 @@ impl Symbols {
             // An edit can rename a function, which moves it among the names.
             if listing.edits() != this.edits {
                 this.edits = listing.edits();
-                let (names, marked) = (items(listing.program()), this.current);
+                let names = items(listing.program(), &collapsed(this.tree.read(cx)));
+                let marked = this.current;
                 this.tree.update(cx, |tree, cx| {
                     tree.set_items(names, cx);
                     mark(tree, marked, cx);
@@ -97,31 +102,59 @@ impl Render for Symbols {
     }
 }
 
-// Selects the function at `entry` and scrolls it into view, unless it already is.
 fn mark(tree: &mut TreeState, entry: Address, cx: &mut Context<TreeState>) {
-    if let Some(ix) = tree.index_of(&id(entry).into())
-        && tree.selected_index() != Some(ix)
-    {
-        tree.set_selected_index(Some(ix), cx);
-        tree.scroll_to_item(ix, ScrollStrategy::Nearest);
+    let id = SharedString::from(id(entry));
+    if tree.selected_item().is_some_and(|item| item.id == id) {
+        return;
     }
+    tree.reveal_item(&id, ScrollStrategy::Nearest, cx);
+    let ix = tree.index_of(&id);
+    tree.set_selected_index(ix, cx);
 }
 
-// The program's functions by name. Function ids are addresses, which outlive renames.
-fn items(program: &Program) -> Vec<TreeItem> {
-    let mut functions: Vec<_> = program.functions.iter().collect();
-    functions.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    let functions = functions
-        .into_iter()
+fn items(program: &Program, collapsed: &HashSet<SharedString>) -> Vec<TreeItem> {
+    let functions = program.functions.iter().collect();
+    vec![folder(&[], "Functions", functions, collapsed)]
+}
+
+fn folder(
+    path: &[String],
+    label: &str,
+    mut functions: Vec<&Function>,
+    collapsed: &HashSet<SharedString>,
+) -> TreeItem {
+    functions.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
+    let depth = path.len();
+    let (here, below) =
+        functions.split_at(functions.partition_point(|f| f.namespace.len() == depth));
+    let folders = below
+        .chunk_by(|a, b| a.namespace[depth] == b.namespace[depth])
+        .map(|run| {
+            let path = &run[0].namespace[..=depth];
+            folder(path, &path[depth], run.to_vec(), collapsed)
+        });
+    let here = here
+        .iter()
         .map(|function| TreeItem::new(id(function.entry), function.name.clone()));
-    vec![
-        TreeItem::new("Functions/", "Functions")
-            .expanded(true)
-            .children(functions),
-    ]
+    let id = format!("Functions/{}", path.join("::"));
+    let open = !collapsed.contains(id.as_str());
+    TreeItem::new(id, label.to_owned())
+        .expanded(open)
+        .children(folders.chain(here))
 }
 
-// A function's id: its entry address.
+fn collapsed(tree: &TreeState) -> HashSet<SharedString> {
+    let mut closed = HashSet::new();
+    let mut items: Vec<_> = tree.entry(0).map(TreeEntry::item).into_iter().collect();
+    while let Some(item) = items.pop() {
+        if item.is_folder() && !item.is_expanded() {
+            closed.insert(item.id.clone());
+        }
+        items.extend(&item.children);
+    }
+    closed
+}
+
 fn id(entry: Address) -> String {
     format!("{:08x}", entry.0)
 }
@@ -204,4 +237,92 @@ fn row(
             row.on_click(move |_, _, cx| listing.update(cx, |listing, cx| listing.go_to(entry, cx)))
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use gpui_kit::base::TreeState;
+    use gpui_kit::{AppContext as _, SharedString, TestAppContext};
+    use reve_model::{Address, Function, Program, References};
+
+    use super::{collapsed, items, mark};
+
+    #[gpui::test]
+    fn functions_nest_in_their_namespaces(cx: &mut TestAppContext) {
+        let function = |name: &str, namespace: &[&str], entry| Function {
+            name: name.into(),
+            namespace: namespace.iter().map(|&name| name.into()).collect(),
+            entry: Address(entry),
+            size: 0,
+            instructions: Vec::new(),
+            plate: None,
+            signature: None,
+            decompilation: None,
+        };
+        let program = Program {
+            name: "demo".into(),
+            format: "ELF".into(),
+            architecture: "x86:LE:64:default".into(),
+            address_size_bits: 64,
+            functions: vec![
+                function("main", &[], 0x1000),
+                function("compare", &["<EXTERNAL>", "std"], 0x2000),
+                function("reset", &["ghidra", "Sleigh"], 0x3000),
+                function("compare", &["<EXTERNAL>", "std"], 0x4000),
+                function("_start", &[], 0x5000),
+                function("init", &["ghidra"], 0x6000),
+            ],
+            bookmarks: Vec::new(),
+            references: References::default(),
+            sha256: [0; 32],
+        };
+        let closed = HashSet::from([SharedString::from("Functions/ghidra::Sleigh")]);
+
+        let tree = cx.update(|cx| cx.new(|cx| TreeState::new(cx).items(items(&program, &closed))));
+        let shown = cx.read(|cx| {
+            let tree = tree.read(cx);
+            (0..)
+                .map_while(|ix| tree.entry(ix))
+                .map(|entry| {
+                    let item = entry.item();
+                    format!("{}{} {}", "  ".repeat(entry.depth()), item.label, item.id)
+                })
+                .collect::<Vec<_>>()
+        });
+
+        assert_eq!(
+            shown,
+            [
+                "Functions Functions/",
+                "  <EXTERNAL> Functions/<EXTERNAL>",
+                "    std Functions/<EXTERNAL>::std",
+                "      compare 00002000",
+                "      compare 00004000",
+                "  ghidra Functions/ghidra",
+                "    Sleigh Functions/ghidra::Sleigh",
+                "    init 00006000",
+                "  _start 00005000",
+                "  main 00001000",
+            ],
+            "folders, then functions, each by name; a closed folder hides what it holds"
+        );
+        assert_eq!(
+            cx.read(|cx| collapsed(tree.read(cx))),
+            closed,
+            "what a rebuild keeps closed"
+        );
+
+        tree.update(cx, |tree, cx| mark(tree, Address(0x3000), cx));
+        let (marked, closed) = cx.read(|cx| {
+            let tree = tree.read(cx);
+            (
+                tree.selected_item().map(|item| item.id.clone()),
+                collapsed(tree),
+            )
+        });
+        assert_eq!(marked.as_deref(), Some("00003000"));
+        assert!(closed.is_empty(), "marking opens the function's folders");
+    }
 }

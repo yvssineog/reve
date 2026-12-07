@@ -45,9 +45,9 @@ Run `cargo run -p reve-desktop` to start the GPUI application. Opening a binary 
 
 Press `I` on the empty screen to pick a binary. Once Ghidra finishes, the workspace shows:
 
-- Listing: every function's instructions with address, bytes, mnemonic, operands and end-of-line comment. Arrows or `j`/`k` step one instruction, page keys a page, `ctrl-d`/`ctrl-u` half a screen, and `enter` or a double click follows the instruction's call or jump, or else the one instruction it refers to. A bar in the gutter marks a bookmark. Each function's label ends with Ghidra's `XREF[n]:` and up to 20 of the places that refer to it, each after the function it's in unless that's this one. Pressing one goes there.
+- Listing: every function's instructions with address, bytes, mnemonic, operands and end-of-line comment. A call or jump to a function names it after its namespaces, the way Ghidra's Listing writes `ghidra::Sleigh::reset`. Names shorten long template arguments to `<>` as Ghidra's Listing does, so `std::vector<>::~vector` reads as it does there. Arrows or `j`/`k` step one instruction, page keys a page, `ctrl-d`/`ctrl-u` half a screen, and `enter` or a double click follows the instruction's call or jump, or else the one instruction it refers to. A bar in the gutter marks a bookmark. Each function's label ends with Ghidra's `XREF[n]:` and up to 20 of the places that refer to it, each after the function it's in unless that's this one. Pressing one goes there. Above the label sit Ghidra's plate comment for the function, when it has one, and its signature as Ghidra's Listing writes it.
 - Decompile: the cursor's function as Ghidra's C, colored by Ghidra's syntax classes. The lines the cursor's instruction became are marked and scrolled into view, and pressing a line moves the cursor to its instruction.
-- Symbol Tree: every function by name. Unnamed `FUN_<address>` ones stay muted.
+- Symbol Tree: every function grouped by namespace, each namespace a folder inside its parent's, folders before functions and each by name. Unnamed `FUN_<address>` ones stay muted.
 - Functions: every function in address order with its address, decompiled signature and size.
 - References, in a tab between Functions and Bookmarks: press `X` or `⌘⇧F` to list Ghidra's references to where the cursor's instruction points. An instruction that points nowhere lists the references to itself, or to its function when nothing refers to it. Each row has the location the reference is made from, its function, the instruction there and Ghidra's Ref Type.
 - Bookmarks, in a tab beside References: every bookmarked instruction with its function and comment.
@@ -81,11 +81,7 @@ Nx sits on top of Cargo and Bun. `bunx nx affected -t lint test build` checks on
 
 `reve-model` doesn't carry these yet, so the UI leaves them out:
 
-- Function plate comments
-- Function namespaces
 - Imports, by library
 - Calls to imported functions
 - The strings instructions load
 - The program's start address
-
-The Listing doesn't show function signatures yet, though the Functions window does.
