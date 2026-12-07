@@ -1,7 +1,9 @@
 //! Shared data types exchanged by the rêve engine and user interface.
 
+mod imports;
 mod references;
 
+pub use imports::{Import, Imports, Library, LibraryEntry};
 pub use references::{Reference, ReferenceKind, References, Site, Space, XrefField};
 
 /// An address in the analyzed program's address space.
@@ -27,6 +29,8 @@ pub struct Program {
     /// The user's bookmarks, ascending.
     pub bookmarks: Vec<Address>,
     pub references: References,
+    /// Ghidra's Imports, from the export or the latest rename.
+    pub imports: Imports,
     /// SHA-256 of the binary's bytes Ghidra analyzed, which names the Ghidra
     /// project its edits go to. Zero until the analysis that read them sets it.
     pub sha256: [u8; 32],
@@ -164,6 +168,8 @@ pub struct Changes {
     pub comments: Vec<(Address, Option<String>)>,
     /// Addresses now bookmarked, or no longer.
     pub bookmarks: Vec<(Address, bool)>,
+    /// Ghidra's Imports after a rename, which can change what they hold. None for other edits.
+    pub imports: Option<Imports>,
 }
 
 /// A function's name and decompilation after an edit.
@@ -207,6 +213,9 @@ impl Program {
                 _ => {}
             }
         }
+        if let Some(imports) = &changes.imports {
+            self.imports.clone_from(imports);
+        }
     }
 }
 
@@ -235,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_takes_names_decompilations_comments_and_bookmarks() {
+    fn apply_takes_names_decompilations_comments_bookmarks_and_imports() {
         let mut program = Program {
             name: "demo".into(),
             format: "ELF".into(),
@@ -244,6 +253,7 @@ mod tests {
             functions: vec![function("FUN_1000", 0x1000), function("FUN_2000", 0x2000)],
             bookmarks: vec![Address(0x1000)],
             references: References::default(),
+            imports: Imports::default(),
             sha256: [0; 32],
         };
         let decompilation = Decompilation {
@@ -251,6 +261,13 @@ mod tests {
             signature: "void parse(void)".into(),
             ..Decompilation::default()
         };
+        let imports = Imports::new(vec![Library {
+            name: "<EXTERNAL>".into(),
+            entries: vec![LibraryEntry::Symbol {
+                name: "parse".into(),
+                address: Address(0x2000),
+            }],
+        }]);
 
         program.apply(&Changes {
             functions: vec![
@@ -267,6 +284,7 @@ mod tests {
             ],
             comments: vec![(Address(0x1000), Some("checks the magic".into()))],
             bookmarks: vec![(Address(0x1000), false), (Address(0x2000), true)],
+            imports: Some(imports.clone()),
         });
 
         assert_eq!(program.functions[0].name, "FUN_1000");
@@ -278,6 +296,7 @@ mod tests {
             Some("checks the magic")
         );
         assert_eq!(program.bookmarks, [Address(0x2000)]);
+        assert_eq!(program.imports, imports);
 
         program.apply(&Changes {
             comments: vec![(Address(0x1000), None)],
@@ -289,6 +308,10 @@ mod tests {
             program.bookmarks,
             [Address(0x2000)],
             "no duplicate bookmarks"
+        );
+        assert_eq!(
+            program.imports, imports,
+            "an edit without Imports keeps them"
         );
     }
 }

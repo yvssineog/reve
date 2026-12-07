@@ -256,6 +256,7 @@ mod tests {
             functions: vec![function("main", 0x1000), function("FUN_00001010", 0x1010)],
             bookmarks: Vec::new(),
             references: reve_model::References::default(),
+            imports: reve_model::Imports::default(),
             sha256: [0; 32],
         };
         let change = |name: &str, entry| FunctionChange {

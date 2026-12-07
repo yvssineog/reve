@@ -28,11 +28,16 @@ import ghidra.program.model.listing.Program;
 import ghidra.program.model.lang.Language;
 import ghidra.program.model.lang.PrototypeModel;
 import ghidra.program.model.address.AddressSpace;
+import ghidra.program.model.symbol.ExternalLocation;
+import ghidra.program.model.symbol.ExternalManager;
 import ghidra.program.model.symbol.Namespace;
 import ghidra.program.model.symbol.RefType;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceManager;
 import ghidra.program.model.symbol.SourceType;
+import ghidra.program.model.symbol.Symbol;
+import ghidra.program.model.symbol.SymbolTable;
+import ghidra.program.model.symbol.SymbolType;
 import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 import com.google.protobuf.ByteString;
@@ -58,6 +63,7 @@ import java.util.stream.Stream;
 
 public class Export extends GhidraScript {
 	private static final int DECOMPILATION_TIMEOUT_SECONDS = 30;
+	private static final String ORDINAL_PREFIX = "Ordinal_";
 
 	@Override
 	public void run() throws Exception {
@@ -110,6 +116,7 @@ public class Export extends GhidraScript {
 				decompilations.get(function.getEntryPoint())));
 		}
 		addReferences(program, result);
+		result.addAllLibraries(libraries(program));
 		return result.addAllBookmarks(bookmarks(program)).build();
 	}
 
@@ -172,6 +179,183 @@ public class Export extends GhidraScript {
 		for (AddressSpace space : spaces) {
 			result.addSpaces(space.getName());
 		}
+	}
+
+	// Ghidra's Imports as its Symbol Tree builds them: the LIBRARY symbols in the global namespace
+	// (ImportsCategoryNode), each holding what SymbolTable.getChildren gives for it, recursively
+	// (SymbolNode.generateChildren), every list in the tree's order.
+	// ponytail: Ghidra groups a category's children into OrganizationNodes past its Group
+	// Threshold option (SymbolCategoryNode.generateChildren); both samples have 5 libraries. Group
+	// them the same way once a binary passes it.
+	protected List<Engine.Library> libraries(Program program) throws CancelledException {
+		SymbolTable table = program.getSymbolTable();
+		ExternalManager externals = program.getExternalManager();
+		List<Symbol> libraries = new ArrayList<>();
+		for (Symbol symbol : table.getSymbols(program.getGlobalNamespace())) {
+			if (symbol.getSymbolType() == SymbolType.LIBRARY) {
+				libraries.add(symbol);
+			}
+		}
+		libraries.sort((a, b) -> compareNodes(a, b, externals));
+		List<Engine.Library> result = new ArrayList<>();
+		for (Symbol library : libraries) {
+			result.add(collectLibrary(library, table, externals));
+		}
+		return result;
+	}
+
+	// Every child, as SymbolNode.generateChildren makes a node for each (SymbolNode.java 52-70 in
+	// Ghidra 12.2). A library's children sort as LibrarySymbolNode sorts them, a namespace's or
+	// class's as any SymbolNode's.
+	private Engine.Library collectLibrary(Symbol folder, SymbolTable table, ExternalManager externals)
+			throws CancelledException {
+		List<Symbol> children = new ArrayList<>();
+		for (Symbol child : table.getChildren(folder)) {
+			children.add(child);
+		}
+		children.sort(folder.getSymbolType() == SymbolType.LIBRARY
+			? (a, b) -> compareInLibrary(a, b, externals)
+			: (a, b) -> compareNodes(a, b, externals));
+		Engine.Library.Builder result = Engine.Library.newBuilder().setName(folder.getName());
+		for (Symbol child : children) {
+			monitor.checkCancelled();
+			ExternalLocation location = externals.getExternalLocation(child);
+			SymbolType type = child.getSymbolType();
+			if (location != null) {
+				result.addEntries(Engine.LibraryEntry.newBuilder().setImport(collectImport(child, location)));
+			} else if (type == SymbolType.NAMESPACE || type == SymbolType.CLASS) {
+				result.addEntries(Engine.LibraryEntry.newBuilder()
+					.setNamespace(collectLibrary(child, table, externals)));
+			} else {
+				result.addEntries(Engine.LibraryEntry.newBuilder().setSymbol(Engine.LibrarySymbol.newBuilder()
+					.setName(nodeName(child, externals))
+					.setAddress(child.getAddress().getUnsignedOffset())));
+			}
+		}
+		return result.build();
+	}
+
+	private Engine.Import collectImport(Symbol symbol, ExternalLocation location) {
+		Engine.Import.Builder result = Engine.Import.newBuilder().setName(symbol.getName());
+		String original = location.getOriginalImportedName();
+		if (original != null) {
+			result.setOriginal(original);
+		}
+		Function function = location.getFunction();
+		Address[] thunks = function == null ? null : function.getFunctionThunkAddresses(true);
+		if (thunks != null) {
+			for (Address thunk : thunks) {
+				result.addThunks(thunk.getUnsignedOffset());
+			}
+		}
+		return result.build();
+	}
+
+	// What Ghidra's Symbol Tree writes for a symbol: SymbolNode.getNameFromBaseName, SymbolNode.java
+	// 125-137 in Ghidra 12.2.
+	private static String nodeName(Symbol symbol, ExternalManager externals) {
+		String baseName = symbol.getName();
+		if (symbol.isExternal()) {
+			ExternalLocation external = externals.getExternalLocation(symbol);
+			if (external != null) {
+				String originalImportedName = external.getOriginalImportedName();
+				if (originalImportedName != null) {
+					return baseName + " / " + originalImportedName;
+				}
+			}
+		}
+		return baseName;
+	}
+
+	// The order Ghidra's Symbol Tree gives siblings: SymbolNode.compareTo, SymbolNode.java 297-320
+	// in Ghidra 12.2. This and the two comparators below are copies, because the tree's classes
+	// are Swing nodes that load theme icons, which a headless export shouldn't.
+	private static int compareNodes(Symbol a, Symbol b, ExternalManager externals) {
+		String name = nodeName(a, externals);
+		String other = nodeName(b, externals);
+		int nameCompare = name.compareToIgnoreCase(other);
+		if (nameCompare != 0) {
+			return nameCompare;
+		}
+		nameCompare = name.compareTo(other);
+		if (nameCompare != 0) {
+			return -nameCompare;
+		}
+		return compareSymbols(a, b);
+	}
+
+	// LibrarySymbolNode.CHILD_COMPARATOR and tryToCompareExternalLocationsByOrdinal,
+	// LibrarySymbolNode.java 31 and 35-75 in Ghidra 12.2: two external labels named `Ordinal_<n>`
+	// go by n. Symbol.getObject() is an ExternalLocation only for a label, not a function.
+	private static int compareInLibrary(Symbol s1, Symbol s2, ExternalManager externals) {
+		Integer result = tryToCompareExternalLocationsByOrdinal(s1, s2);
+		if (result != null) {
+			return result;
+		}
+		return compareNodes(s1, s2, externals);
+	}
+
+	private static Integer tryToCompareExternalLocationsByOrdinal(Symbol s1, Symbol s2) {
+		Object so1 = s1.getObject();
+		if (!(so1 instanceof ExternalLocation)) {
+			return null;
+		}
+
+		Object so2 = s2.getObject();
+		if (!(so2 instanceof ExternalLocation)) {
+			return null;
+		}
+
+		String n1 = s1.getName();
+		String n2 = s2.getName();
+		if (n1.startsWith(ORDINAL_PREFIX) && n2.startsWith(ORDINAL_PREFIX)) {
+			try {
+				int ordinal1 = Integer.parseInt(n1.substring(ORDINAL_PREFIX.length()));
+				int ordinal2 = Integer.parseInt(n2.substring(ORDINAL_PREFIX.length()));
+				return ordinal1 - ordinal2;
+			} catch (NumberFormatException notOrdinals) {
+				return null;
+			}
+		}
+
+		return null;
+	}
+
+	// SymbolTreeNode.SYMBOL_COMPARATOR, SymbolTreeNode.java 44-87 in Ghidra 12.2, including its
+	// `(int)` cast of the id difference.
+	private static int compareSymbols(Symbol s1, Symbol s2) {
+		if (s1 == null) {
+			if (s2 != null) {
+				return 1;
+			}
+		}
+
+		if (s2 == null) {
+			return -1;
+		}
+
+		int idCompare = (int) (s1.getID() - s2.getID());
+		if (idCompare == 0) {
+			return idCompare;
+		}
+
+		Address a1 = s1.getAddress();
+		Address a2 = s2.getAddress();
+		int result = a1.compareTo(a2);
+		if (result != 0) {
+			return result;
+		}
+
+		Namespace ns1 = s1.getParentNamespace();
+		Namespace ns2 = s2.getParentNamespace();
+		String path1 = ns1.getName(true);
+		String path2 = ns2.getName(true);
+		result = path1.compareTo(path2);
+		if (result != 0) {
+			return result;
+		}
+
+		return idCompare;
 	}
 
 	private Map<Long, Integer> addNamespaces(Program program, Engine.Program.Builder result) {

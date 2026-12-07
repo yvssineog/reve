@@ -285,6 +285,9 @@ fn save_changes(
             _ => {}
         }
     }
+    if let Some(imports) = &changes.imports {
+        program.libraries.clone_from(&imports.libraries);
+    }
     // Synced before the rename, like a fresh export, since an empty file decodes as an empty program.
     let temporary = path.with_extension(format!("{}.edit", process::id()));
     let saved = File::create(&temporary)
@@ -673,6 +676,10 @@ mod tests {
             address,
             ..wire::Instruction::default()
         };
+        let library = |name: &str| wire::Library {
+            name: name.into(),
+            ..wire::Library::default()
+        };
         let program = wire::Program {
             functions: vec![
                 wire::Function {
@@ -689,6 +696,7 @@ mod tests {
                 },
             ],
             bookmarks: vec![0x1000],
+            libraries: vec![library("<EXTERNAL>")],
             ..wire::Program::default()
         };
         let decompilation = wire::Decompilation {
@@ -720,6 +728,9 @@ mod tests {
                         on: true,
                     },
                 ],
+                imports: Some(wire::Imports {
+                    libraries: vec![library("<EXTERNAL>"), library("libc.so.6")],
+                }),
                 ..wire::Changes::default()
             },
         )
@@ -746,6 +757,17 @@ mod tests {
             Some("checks the magic")
         );
         assert_eq!(program.bookmarks, [Address(0x2000)]);
+        let libraries: Vec<_> = program
+            .imports
+            .libraries()
+            .iter()
+            .map(|l| &l.name)
+            .collect();
+        assert_eq!(
+            libraries,
+            ["<EXTERNAL>", "libc.so.6"],
+            "a rename's Imports replace them"
+        );
         assert_eq!(
             fs::read_dir(temp.path()).unwrap().count(),
             1,
@@ -875,6 +897,44 @@ mod tests {
             })
             .unwrap();
         assert_eq!(marked.bookmarks, [(at, true)]);
+        let (library, thunk) = program
+            .imports
+            .libraries()
+            .iter()
+            .find_map(|library| {
+                library.entries.iter().find_map(|entry| match entry {
+                    reve_model::LibraryEntry::Import(import) => {
+                        Some((&library.name, program.import_target(import)?))
+                    }
+                    _ => None,
+                })
+            })
+            .expect("some import is called through a thunk");
+        let imports = session
+            .edit(&Edit::Rename {
+                entry: thunk,
+                name: "reve_thunk".into(),
+            })
+            .unwrap()
+            .imports
+            .expect("a rename answers with Ghidra's Imports");
+        let symbol = reve_model::LibraryEntry::Symbol {
+            name: "reve_thunk".into(),
+            address: thunk,
+        };
+        assert!(
+            imports
+                .libraries()
+                .iter()
+                .any(|l| &l.name == library && l.entries.contains(&symbol)),
+            "{imports:?}"
+        );
+        session
+            .edit(&Edit::Rename {
+                entry: thunk,
+                name: String::new(),
+            })
+            .unwrap();
         session
             .edit(&Edit::Rename {
                 entry: callee.entry,
@@ -897,7 +957,12 @@ mod tests {
             assert!(program.bookmarks.contains(&at));
         };
         check(adapter.analyze(&input).unwrap());
+        let saved = adapter.analyze(&input).unwrap();
         fs::remove_dir_all(cache).unwrap();
         check(adapter.analyze(&input).unwrap());
+        assert!(
+            saved == adapter.analyze(&input).unwrap(),
+            "the saved export is a fresh export"
+        );
     }
 }

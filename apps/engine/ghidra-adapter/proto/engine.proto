@@ -36,6 +36,10 @@ message Program {
   // Each namespace a function is in, and each namespace holding those, after
   // its parent.
   repeated Namespace namespaces = 9;
+
+  // Ghidra's Imports: each library in the global namespace, in the order
+  // Ghidra's Symbol Tree lists them.
+  repeated Library libraries = 10;
 }
 
 message Namespace {
@@ -45,6 +49,47 @@ message Namespace {
   // Index in Program.namespaces of the namespace holding it, always an earlier
   // one. Absent when that is the global namespace.
   optional uint32 parent = 2;
+}
+
+// A library, or a namespace or class in one.
+message Library {
+  // Its own name, not qualified: `<EXTERNAL>`, `std`.
+  string name = 1;
+
+  // What it holds, in the order Ghidra's Symbol Tree lists it.
+  repeated LibraryEntry entries = 2;
+}
+
+message LibraryEntry {
+  oneof entry {
+    Library namespace = 1;
+    Import import = 2;
+    LibrarySymbol symbol = 3;
+  }
+}
+
+// Any other symbol Ghidra's Symbol Tree lists in a library, namespace or
+// class, such as a thunk renamed from its default name, which joins the
+// namespace of what it thunks.
+message LibrarySymbol {
+  // What the tree writes for it.
+  string name = 1;
+
+  uint64 address = 2;
+}
+
+// An external location: something the program imports.
+message Import {
+  // Ghidra's name for it, not qualified: `compare`, `operator.delete`.
+  string name = 1;
+
+  // The name Ghidra imported it by, when analysis has renamed it since:
+  // ExternalLocation.getOriginalImportedName().
+  optional string original = 2;
+
+  // Entries of the functions whose thunk chain ends at it, in no order:
+  // getFunctionThunkAddresses(true) of its function. Empty for data.
+  repeated uint64 thunks = 3;
 }
 
 // A function recognized by the analysis engine.
@@ -263,4 +308,12 @@ message Changes {
 
   repeated Comment comments = 3;
   repeated Bookmark bookmarks = 4;
+
+  // Ghidra's Imports after a rename, which can change what they hold. Absent
+  // for other edits.
+  Imports imports = 5;
+}
+
+message Imports {
+  repeated Library libraries = 1;
 }

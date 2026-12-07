@@ -82,6 +82,9 @@ public class Serve extends Export {
 				.setEntry(function.getEntryPoint().getUnsignedOffset())
 				.setDecompilation(decompiled.get(function.getEntryPoint())));
 		}
+		if (edit.hasRename()) {
+			changes.setImports(Engine.Imports.newBuilder().addAllLibraries(libraries(currentProgram)));
+		}
 		return changes.build();
 	}
 

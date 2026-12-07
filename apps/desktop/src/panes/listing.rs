@@ -988,6 +988,7 @@ mod tests {
                 ],
                 vec![".symtab".into()],
             ),
+            imports: reve_model::Imports::default(),
             sha256: [0; 32],
         }
     }

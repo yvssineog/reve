@@ -276,6 +276,7 @@ mod tests {
             ],
             bookmarks: Vec::new(),
             references: References::default(),
+            imports: reve_model::Imports::default(),
             sha256: [0; 32],
         };
         let closed = HashSet::from([SharedString::from("Functions/ghidra::Sleigh")]);
