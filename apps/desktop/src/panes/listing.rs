@@ -783,6 +783,7 @@ mod tests {
                 function("leaf", 0x1020, &[("ret", "")]),
             ],
             bookmarks: Vec::new(),
+            references: reve_model::References::default(),
             sha256: [0; 32],
         }
     }

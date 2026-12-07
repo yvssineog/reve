@@ -8,13 +8,18 @@
 //! Each baseline is the export of a Ghidra-only run of the same binary. Ghidra's analysis isn't
 //! fully deterministic: across runs, a few functions get a different prototype, so their
 //! decompilation differs. A candidate function therefore passes when it equals that function in
-//! any baseline; everything else must match exactly. Prints each difference from the first
-//! baseline holding the function, and exits 1 when there is one, 2 when an export can't be read.
+//! any baseline, and so do the references made at each site and the order of those to each
+//! address; everything else must match exactly. Prints each difference from the first baseline
+//! holding the function, and exits 1 when there is one, 2 when an export can't be read.
 
-use std::{collections::BTreeMap, fmt::Debug, process::ExitCode};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
+    process::ExitCode,
+};
 
 use reve_ghidra_adapter::export::read_export;
-use reve_model::{Address, Function, Program};
+use reve_model::{Address, Function, Program, Reference, Site};
 
 const SHOWN: usize = 40;
 
@@ -90,6 +95,13 @@ fn differences(baselines: &[Program], candidate: &Program) -> Vec<String> {
         &first.bookmarks,
         &candidate.bookmarks,
     );
+    compare(
+        &mut found,
+        &program,
+        "spaces",
+        &first.references.spaces(),
+        &candidate.references.spaces(),
+    );
 
     let indexes: Vec<_> = baselines.iter().map(index).collect();
     let candidates = index(candidate);
@@ -130,7 +142,62 @@ fn differences(baselines: &[Program], candidate: &Program) -> Vec<String> {
     {
         found.push("program: function order differs".to_string());
     }
+
+    let baseline_sites: Vec<_> = baselines.iter().map(sites).collect();
+    let candidate_sites = sites(candidate);
+    let all: BTreeSet<Site> = candidate_sites
+        .keys()
+        .chain(baseline_sites[0].keys())
+        .copied()
+        .collect();
+    for site in all {
+        let at = |sites: &BTreeMap<Site, &[Reference]>| {
+            sites.get(&site).map_or(Vec::new(), |made| made.to_vec())
+        };
+        let made = at(&candidate_sites);
+        if !baseline_sites.iter().any(|sites| at(sites) == made) {
+            let place = || format!("{site:x?}");
+            compare(
+                &mut found,
+                &place,
+                "references made",
+                &at(&baseline_sites[0]),
+                &made,
+            );
+        }
+    }
+
+    let targets: BTreeSet<Address> = candidate
+        .references
+        .iter()
+        .chain(first.references.iter())
+        .map(|reference| reference.to)
+        .collect();
+    for to in targets {
+        let listed = |program: &Program| program.references.to(to).copied().collect::<Vec<_>>();
+        let order = listed(candidate);
+        if !baselines.iter().any(|baseline| listed(baseline) == order) {
+            let place = || format!("{:#x}", to.0);
+            compare(
+                &mut found,
+                &place,
+                "references to it",
+                &listed(first),
+                &order,
+            );
+        }
+    }
     found
+}
+
+fn sites(program: &Program) -> BTreeMap<Site, &[Reference]> {
+    program
+        .references
+        .iter()
+        .as_slice()
+        .chunk_by(|a, b| a.from == b.from)
+        .map(|made| (made[0].from, made))
+        .collect()
 }
 
 fn index(program: &Program) -> BTreeMap<Address, &Function> {

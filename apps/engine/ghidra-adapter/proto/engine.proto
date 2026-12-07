@@ -22,6 +22,16 @@ message Program {
   // Ascending addresses of the user's bookmarks: Ghidra's Note bookmarks, not
   // the ones its analysis adds.
   repeated uint64 bookmarks = 6;
+
+  // Every reference Ghidra holds to function code, those to each address in the
+  // order Ghidra lists them, then one THUNK reference from each thunk of a
+  // function.
+  repeated Reference references = 7;
+
+  // The address spaces Ghidra writes by name that references are made in, in
+  // Ghidra's address order: overlays, and ELF sections Ghidra keeps out of the
+  // program's image, like `.symtab`.
+  repeated string spaces = 8;
 }
 
 // A function recognized by the analysis engine.
@@ -112,6 +122,72 @@ message Instruction {
 
   // End-of-line comment, when the instruction has one.
   optional string comment = 6;
+}
+
+message Reference {
+  // Ghidra's RefType, each named as RefType.getName() names it.
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    INVALID = 1;
+    FLOW = 2;
+    FALL_THROUGH = 3;
+    UNCONDITIONAL_JUMP = 4;
+    CONDITIONAL_JUMP = 5;
+    UNCONDITIONAL_CALL = 6;
+    CONDITIONAL_CALL = 7;
+    TERMINATOR = 8;
+    COMPUTED_JUMP = 9;
+    CONDITIONAL_TERMINATOR = 10;
+    COMPUTED_CALL = 11;
+    CALL_TERMINATOR = 12;
+    COMPUTED_CALL_TERMINATOR = 13;
+    CONDITIONAL_CALL_TERMINATOR = 14;
+    CONDITIONAL_COMPUTED_CALL = 15;
+    CONDITIONAL_COMPUTED_JUMP = 16;
+    JUMP_TERMINATOR = 17;
+    INDIRECTION = 18;
+    CALL_OVERRIDE_UNCONDITIONAL = 19;
+    JUMP_OVERRIDE_UNCONDITIONAL = 20;
+    CALLOTHER_OVERRIDE_CALL = 21;
+    CALLOTHER_OVERRIDE_JUMP = 22;
+    THUNK = 23;
+    DATA = 24;
+    PARAM = 25;
+    DATA_IND = 26;
+    READ = 27;
+    WRITE = 28;
+    READ_WRITE = 29;
+    READ_IND = 30;
+    WRITE_IND = 31;
+    READ_WRITE_IND = 32;
+    EXTERNAL = 33;
+  }
+
+  oneof from {
+    // An address in memory, which Ghidra writes without its space's name.
+    uint64 address = 1;
+    // An address Ghidra writes after its space's name, like
+    // `.symtab::00000040`.
+    Spaced spaced = 4;
+    // Ghidra's `Entry Point`: the program exports `to`.
+    bool entry_point = 5;
+    // A thunk's entry. Ghidra lists a THUNK reference from each thunk of a
+    // function, and stores none.
+    uint64 thunk = 7;
+  }
+  uint64 to = 2;
+  // Unset for a thunk's.
+  Kind kind = 3;
+  // Which part of what's at `from` makes it, as Ghidra numbers them: 0 for the
+  // first operand, -1 for the mnemonic, -2 for neither. Unset for a thunk's or
+  // an entry point's.
+  sint32 operand = 6;
+}
+
+message Spaced {
+  // Index in Program.spaces.
+  uint32 space = 1;
+  uint64 address = 2;
 }
 
 // A change rêve asks Ghidra to make to the program it keeps open.

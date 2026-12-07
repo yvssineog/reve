@@ -913,6 +913,7 @@ mod tests {
                 decompilation: None,
             }],
             bookmarks: Vec::new(),
+            references: reve_model::References::default(),
             sha256: [0; 32],
         }
     }

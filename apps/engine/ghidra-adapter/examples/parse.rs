@@ -145,6 +145,7 @@ mod tests {
                 })
                 .collect(),
             bookmarks: Vec::new(),
+            references: reve_model::References::default(),
             sha256: [0; 32],
         };
         let mut summary = Vec::new();
@@ -210,6 +211,7 @@ mod tests {
                 function("absent", None),
             ],
             bookmarks: Vec::new(),
+            references: reve_model::References::default(),
             sha256: [0; 32],
         };
         let mut summary = Vec::new();

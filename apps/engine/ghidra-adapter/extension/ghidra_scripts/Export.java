@@ -9,6 +9,7 @@ import ghidra.app.decompiler.DecompiledFunction;
 import ghidra.app.decompiler.component.DecompilerUtils;
 import ghidra.app.decompiler.parallel.ParallelDecompiler;
 import ghidra.program.model.address.Address;
+import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
 import ghidra.program.model.listing.Bookmark;
 import ghidra.program.model.listing.BookmarkType;
@@ -21,6 +22,9 @@ import ghidra.program.model.listing.Listing;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.lang.Language;
 import ghidra.program.model.address.AddressSpace;
+import ghidra.program.model.symbol.RefType;
+import ghidra.program.model.symbol.Reference;
+import ghidra.program.model.symbol.ReferenceManager;
 import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 import com.google.protobuf.ByteString;
@@ -31,8 +35,11 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -87,7 +94,76 @@ public class Export extends GhidraScript {
 			result.addFunctions(collectFunction(
 				function, listing, defaultSpace, decompilations.get(function.getEntryPoint())));
 		}
+		addReferences(program, result);
 		return result.addAllBookmarks(bookmarks(program)).build();
+	}
+
+	private void addReferences(Program program, Engine.Program.Builder result) throws CancelledException {
+		AddressSet code = new AddressSet();
+		for (Function function : program.getFunctionManager().getFunctions(true)) {
+			code.add(function.getBody());
+		}
+		ReferenceManager manager = program.getReferenceManager();
+		List<Reference> found = new ArrayList<>();
+		List<AddressSpace> spaces = new ArrayList<>();
+		for (Address to : manager.getReferenceDestinationIterator(code, true)) {
+			monitor.checkCancelled();
+			for (Reference reference : manager.getReferencesTo(to)) {
+				Address from = reference.getFromAddress();
+				if (reference.isEntryPointReference()) {
+					found.add(reference);
+				} else if (from.isMemoryAddress()) {
+					found.add(reference);
+					AddressSpace space = from.getAddressSpace();
+					if (space.showSpaceName() && !spaces.contains(space)) {
+						spaces.add(space);
+					}
+				}
+			}
+		}
+		Collections.sort(spaces);
+		for (Reference reference : found) {
+			Address from = reference.getFromAddress();
+			Engine.Reference.Builder message = Engine.Reference.newBuilder()
+				.setTo(reference.getToAddress().getUnsignedOffset())
+				.setKind(referenceKind(reference.getReferenceType()));
+			if (reference.isEntryPointReference()) {
+				message.setEntryPoint(true);
+			} else {
+				message.setOperand(reference.getOperandIndex());
+				AddressSpace space = from.getAddressSpace();
+				if (space.showSpaceName()) {
+					message.setSpaced(Engine.Spaced.newBuilder()
+						.setSpace(spaces.indexOf(space))
+						.setAddress(from.getUnsignedOffset()));
+				} else {
+					message.setAddress(from.getUnsignedOffset());
+				}
+			}
+			result.addReferences(message);
+		}
+		for (Function function : program.getFunctionManager().getFunctions(true)) {
+			Address[] thunks = function.getFunctionThunkAddresses(false);
+			if (thunks == null) {
+				continue;
+			}
+			for (Address thunk : thunks) {
+				result.addReferences(Engine.Reference.newBuilder()
+					.setThunk(thunk.getUnsignedOffset())
+					.setTo(function.getEntryPoint().getUnsignedOffset()));
+			}
+		}
+		for (AddressSpace space : spaces) {
+			result.addSpaces(space.getName());
+		}
+	}
+
+	private static Engine.Reference.Kind referenceKind(RefType type) {
+		try {
+			return Engine.Reference.Kind.valueOf(type.getName());
+		} catch (IllegalArgumentException newer) {
+			return Engine.Reference.Kind.KIND_UNSPECIFIED;
+		}
 	}
 
 	// The addresses of the user's Note bookmarks, ascending.

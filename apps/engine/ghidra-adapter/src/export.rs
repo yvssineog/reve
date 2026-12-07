@@ -5,7 +5,7 @@ use std::{fs, io, path::Path};
 use prost::Message;
 use reve_model::{
     Address, Changes, Decompilation, DecompilationStatus, Function, FunctionChange, Instruction,
-    Line, Program, Token, TokenKind,
+    Line, Program, Reference, ReferenceKind, References, Site, Space, Token, TokenKind,
 };
 
 use crate::proto::reve::engine::v1 as wire;
@@ -69,6 +69,14 @@ pub fn into_model(message: wire::Program) -> Program {
             .map(function_into_model)
             .collect(),
         bookmarks: message.bookmarks.into_iter().map(Address).collect(),
+        references: References::new(
+            message
+                .references
+                .into_iter()
+                .filter_map(reference_into_model)
+                .collect(),
+            message.spaces,
+        ),
         sha256: [0; 32],
     }
 }
@@ -175,6 +183,40 @@ fn instruction_into_model(message: wire::Instruction) -> Instruction {
     }
 }
 
+fn reference_into_model(message: wire::Reference) -> Option<Reference> {
+    use wire::reference::From as Made;
+    let to = Address(message.to);
+    let from = match message.from? {
+        Made::Address(at) => Site::Memory(Address(at)),
+        Made::Spaced(at) => Site::Named(Space(at.space), Address(at.address)),
+        Made::EntryPoint(_) => Site::EntryPoint,
+        Made::Thunk(entry) => {
+            return Some(Reference {
+                from: Site::Memory(Address(entry)),
+                operand: -2,
+                to,
+                kind: ReferenceKind::ThunkReference,
+            });
+        }
+    };
+    Some(Reference {
+        from,
+        operand: message.operand,
+        to,
+        kind: kind_into_model(message.kind),
+    })
+}
+
+fn kind_into_model(kind: i32) -> ReferenceKind {
+    let Ok(kind) = wire::reference::Kind::try_from(kind) else {
+        return ReferenceKind::Unspecified;
+    };
+    ReferenceKind::ALL
+        .into_iter()
+        .find(|ours| ours.name() == kind.as_str_name())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +244,8 @@ mod tests {
                 decompilation: None,
             }],
             bookmarks: Vec::new(),
+            references: Vec::new(),
+            spaces: Vec::new(),
         }
     }
 
@@ -253,6 +297,87 @@ mod tests {
             Some("checks the magic")
         );
         assert_eq!(model.bookmarks, [Address(0x1000), Address(u64::MAX - 1)]);
+    }
+
+    #[test]
+    fn into_model_keeps_the_order_references_come_in() {
+        use wire::reference::{From as Made, Kind};
+        let wire_reference = |from, operand, kind: i32| wire::Reference {
+            from,
+            to: 0x2000,
+            kind,
+            operand,
+        };
+        let mut message = sample_message();
+        message.spaces = vec![".gnu.build.attributes".into()];
+        message.references = vec![
+            wire_reference(
+                Some(Made::Address(0x1004)),
+                0,
+                Kind::UnconditionalCall as i32,
+            ),
+            wire_reference(
+                Some(Made::Spaced(wire::Spaced {
+                    space: 0,
+                    address: 0x50,
+                })),
+                -1,
+                Kind::Data as i32,
+            ),
+            wire_reference(None, 0, Kind::Data as i32),
+            wire_reference(Some(Made::EntryPoint(true)), 0, Kind::External as i32),
+            wire_reference(Some(Made::Address(0x1000)), 0, i32::MAX),
+            wire_reference(Some(Made::Thunk(0x1010)), 0, 0),
+        ];
+
+        let model = into_model(message);
+
+        let to: Vec<_> = model.references.to(Address(0x2000)).copied().collect();
+        let reference = |from, operand, kind| Reference {
+            from,
+            operand,
+            to: Address(0x2000),
+            kind,
+        };
+        assert_eq!(
+            to,
+            [
+                reference(
+                    Site::Memory(Address(0x1004)),
+                    0,
+                    ReferenceKind::UnconditionalCall
+                ),
+                reference(
+                    Site::Named(Space(0), Address(0x50)),
+                    -1,
+                    ReferenceKind::Data
+                ),
+                reference(Site::EntryPoint, 0, ReferenceKind::External),
+                reference(Site::Memory(Address(0x1000)), 0, ReferenceKind::Unspecified),
+                reference(
+                    Site::Memory(Address(0x1010)),
+                    -2,
+                    ReferenceKind::ThunkReference
+                ),
+            ],
+            "one made nowhere is dropped, and unknown kinds read as unspecified"
+        );
+        assert_eq!(model.references.space(Space(0)), ".gnu.build.attributes");
+    }
+
+    #[test]
+    fn every_wire_kind_reads_as_the_kind_of_its_name() {
+        let kinds: Vec<_> = (1..)
+            .map_while(|kind| wire::reference::Kind::try_from(kind).ok())
+            .collect();
+        assert_eq!(kinds.len(), ReferenceKind::ALL.len());
+        for kind in kinds {
+            assert_eq!(
+                kind_into_model(kind as i32).name(),
+                kind.as_str_name(),
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]
