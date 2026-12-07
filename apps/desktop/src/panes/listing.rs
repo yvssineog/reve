@@ -941,6 +941,7 @@ mod tests {
                 operands: operands.into(),
                 bytes: vec![0; 4],
                 comment: None,
+                strings: Vec::new(),
             })
             .collect();
         Function {

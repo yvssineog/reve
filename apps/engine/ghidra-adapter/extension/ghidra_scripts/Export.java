@@ -1,5 +1,7 @@
 // Export the analyzed program currently open in Ghidra as a reve.engine.v1.Program.
 import ghidra.app.script.GhidraScript;
+import ghidra.app.util.EolComments;
+import ghidra.app.util.viewer.field.EolExtraCommentsOption;
 import ghidra.app.decompiler.ClangLine;
 import ghidra.app.decompiler.ClangToken;
 import ghidra.app.decompiler.ClangTokenGroup;
@@ -13,10 +15,12 @@ import ghidra.app.util.viewer.field.CommentUtils;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
+import ghidra.program.model.data.StringDataInstance;
 import ghidra.program.model.listing.Bookmark;
 import ghidra.program.model.listing.BookmarkType;
 import ghidra.program.model.listing.CodeUnit;
 import ghidra.program.model.listing.CommentType;
+import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.FunctionIterator;
 import ghidra.program.model.listing.FunctionSignature;
@@ -53,9 +57,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -64,6 +70,11 @@ import java.util.stream.Stream;
 public class Export extends GhidraScript {
 	private static final int DECOMPILATION_TIMEOUT_SECONDS = 30;
 	private static final String ORDINAL_PREFIX = "Ordinal_";
+	// EolCommentFieldFactory's registered "Maximum Lines", EolCommentFieldFactory.java 97 in
+	// Ghidra 12.2, and BrowserCodeUnitFormatOptions' "Follow Read or Indirect Pointer
+	// References", BrowserCodeUnitFormatOptions.java 139.
+	private static final int EOL_LINES = 6;
+	private static final boolean OPERANDS_FOLLOW_POINTERS = true;
 
 	@Override
 	public void run() throws Exception {
@@ -685,6 +696,45 @@ public class Export extends GhidraScript {
 		if (comment != null) {
 			result.setComment(comment);
 		}
+		result.addAllStrings(strings(instruction));
 		return result.build();
+	}
+
+	// The lines of Ghidra's automatic end-of-line comment at `instruction` that show a string it
+	// refers to, in Ghidra's order. EolComments, built as EolCommentFieldFactory.getField builds it
+	// with default options (EolCommentFieldFactory.java 255-256 in Ghidra 12.2), decides which
+	// show: none while the instruction has a comment. `previews` only picks the string lines out
+	// of the rest, from the references EolComments reads (every address of the instruction,
+	// EolComments.java 192-212) written the way it writes them (EolComments.java 318-362).
+	protected List<String> strings(Instruction instruction) {
+		Listing listing = instruction.getProgram().getListing();
+		ReferenceManager references = instruction.getProgram().getReferenceManager();
+		AddressSet addresses = new AddressSet(instruction.getMinAddress(), instruction.getMaxAddress());
+		Set<String> previews = new HashSet<>();
+		for (Address from : references.getReferenceSourceIterator(addresses, true)) {
+			for (Reference reference : references.getReferencesFrom(from)) {
+				if (!reference.isMemoryReference() || reference.getReferenceType().isFlow()) {
+					continue;
+				}
+				Address to = reference.getToAddress();
+				Data data = listing.getDataContaining(to);
+				if (!StringDataInstance.isString(data)) {
+					continue;
+				}
+				previews.add("= " + (to.equals(data.getMinAddress())
+					? data.getDefaultValueRepresentation()
+					: StringDataInstance.getStringDataInstance(data)
+						.getByteOffcut((int) to.subtract(data.getMinAddress()))
+						.getStringRepresentation()));
+			}
+		}
+		if (previews.isEmpty()) {
+			return List.of();
+		}
+		List<String> shown = new ArrayList<>(new EolComments(
+			instruction, OPERANDS_FOLLOW_POINTERS, EOL_LINES, new EolExtraCommentsOption())
+			.getAutomaticComment());
+		shown.retainAll(previews);
+		return shown;
 	}
 }

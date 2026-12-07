@@ -273,6 +273,16 @@ fn save_changes(
             instruction.comment = (!comment.text.is_empty()).then(|| comment.text.clone());
         }
     }
+    for strings in &changes.strings {
+        let instruction = program
+            .functions
+            .iter_mut()
+            .flat_map(|function| &mut function.instructions)
+            .find(|instruction| instruction.address == strings.address);
+        if let Some(instruction) = instruction {
+            instruction.strings.clone_from(&strings.lines);
+        }
+    }
     for bookmark in &changes.bookmarks {
         match (
             program.bookmarks.binary_search(&bookmark.address),
@@ -776,6 +786,63 @@ mod tests {
     }
 
     #[test]
+    fn save_changes_writes_the_strings_ghidra_shows_now() {
+        let temp = TempDirectory::new("session-save-strings").unwrap();
+        let saved = temp.path().join("saved.pb");
+        let instruction = |address, strings: &[&str]| wire::Instruction {
+            address,
+            strings: strings.iter().map(|&line| line.into()).collect(),
+            ..wire::Instruction::default()
+        };
+        let program = wire::Program {
+            functions: vec![wire::Function {
+                entry: 0x1000,
+                instructions: vec![
+                    instruction(0x1000, &[]),
+                    instruction(0x1004, &["= \"Error: \""]),
+                ],
+                ..wire::Function::default()
+            }],
+            ..wire::Program::default()
+        };
+        let strings = |address, lines: &[&str]| wire::Strings {
+            address,
+            lines: lines.iter().map(|&line| line.into()).collect(),
+        };
+
+        save_changes(
+            &saved,
+            program,
+            &wire::Changes {
+                comments: vec![
+                    wire::Comment {
+                        address: 0x1000,
+                        text: String::new(),
+                    },
+                    wire::Comment {
+                        address: 0x1004,
+                        text: "checks the magic".into(),
+                    },
+                ],
+                strings: vec![
+                    strings(0x1000, &["= \"off\"", "= \"on\""]),
+                    strings(0x1004, &[]),
+                ],
+                ..wire::Changes::default()
+            },
+        )
+        .unwrap();
+
+        let program = crate::export::read_export(&saved).unwrap();
+        let instructions = &program.functions[0].instructions;
+        assert_eq!(instructions[0].strings, ["= \"off\"", "= \"on\""]);
+        assert!(
+            instructions[1].strings.is_empty(),
+            "the comment hides the string, as in a fresh export"
+        );
+    }
+
+    #[test]
     fn start_reports_a_ghidra_that_exits_before_connecting() {
         let (_temp, config, project) = setup("fail");
 
@@ -935,6 +1002,35 @@ mod tests {
                 name: String::new(),
             })
             .unwrap();
+        let (loads, strings) = program
+            .functions
+            .iter()
+            .flat_map(|function| &function.instructions)
+            .find(|instruction| !instruction.strings.is_empty() && instruction.address != at)
+            .map(|instruction| (instruction.address, instruction.strings.clone()))
+            .expect("some instruction loads a string");
+        let hidden = session
+            .edit(&Edit::Comment {
+                address: loads,
+                text: "hides the strings".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            hidden.strings,
+            [(loads, Vec::new())],
+            "a comment hides them"
+        );
+        let shown = session
+            .edit(&Edit::Comment {
+                address: loads,
+                text: String::new(),
+            })
+            .unwrap();
+        assert_eq!(
+            shown.strings,
+            [(loads, strings.clone())],
+            "removing it brings them back"
+        );
         session
             .edit(&Edit::Rename {
                 entry: callee.entry,
@@ -955,6 +1051,13 @@ mod tests {
                 Some("checks the magic")
             );
             assert!(program.bookmarks.contains(&at));
+            let loading = program
+                .functions
+                .iter()
+                .flat_map(|function| &function.instructions)
+                .find(|instruction| instruction.address == loads)
+                .unwrap();
+            assert_eq!(loading.strings, strings);
         };
         check(adapter.analyze(&input).unwrap());
         let saved = adapter.analyze(&input).unwrap();

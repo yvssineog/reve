@@ -73,6 +73,11 @@ public class Serve extends Export {
 			currentProgram.endTransaction(transaction, commit);
 		}
 		currentProgram.save("rêve " + edit.getKindCase(), monitor);
+		for (Engine.Comment comment : changes.getCommentsList()) {
+			changes.addStrings(Engine.Strings.newBuilder()
+				.setAddress(comment.getAddress())
+				.addAllLines(strings(getInstructionAt(toAddr(comment.getAddress())))));
+		}
 
 		// ponytail: opens decompilers for every rename; keep a warm pool if renames feel slow.
 		Map<Address, Engine.Decompilation> decompiled = decompile(currentProgram, named.iterator());

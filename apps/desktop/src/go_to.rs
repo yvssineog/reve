@@ -173,6 +173,7 @@ mod tests {
             operands: String::new(),
             bytes: vec![0; 4],
             comment: None,
+            strings: Vec::new(),
         };
         Function {
             name: name.into(),

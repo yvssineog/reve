@@ -205,6 +205,7 @@ mod tests {
                     operands: "qword ptr [0x006b9018]".into(),
                     bytes: vec![0; 6],
                     comment: None,
+                    strings: Vec::new(),
                 }]
             } else {
                 Vec::new()

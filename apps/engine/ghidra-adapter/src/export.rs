@@ -115,6 +115,11 @@ pub(crate) fn changes_into_model(message: wire::Changes) -> Result<Changes, Stri
         imports: message
             .imports
             .map(|imports| imports_into_model(imports.libraries)),
+        strings: message
+            .strings
+            .into_iter()
+            .map(|at| (Address(at.address), at.lines))
+            .collect(),
     })
 }
 
@@ -210,6 +215,7 @@ fn instruction_into_model(message: wire::Instruction) -> Instruction {
         operands: message.operands,
         bytes: message.bytes,
         comment: message.comment,
+        strings: message.strings,
     }
 }
 
@@ -304,6 +310,7 @@ mod tests {
                     operands: "rax, rbx".into(),
                     bytes: vec![0x48, 0x89],
                     comment: None,
+                    strings: Vec::new(),
                 }],
                 decompilation: None,
                 plate: None,
@@ -366,6 +373,17 @@ mod tests {
             Some("checks the magic")
         );
         assert_eq!(model.bookmarks, [Address(0x1000), Address(u64::MAX - 1)]);
+    }
+
+    #[test]
+    fn into_model_keeps_strings_in_ghidras_order() {
+        let mut message = sample_message();
+        let lines = ["= \"INT_AND\"", "= \"INT_SREM\"", "= \"\""];
+        message.functions[0].instructions[0].strings = lines.map(String::from).to_vec();
+
+        let model = into_model(message);
+
+        assert_eq!(model.functions[0].instructions[0].strings, lines);
     }
 
     #[test]
@@ -613,6 +631,16 @@ mod tests {
                     entries: Vec::new(),
                 }],
             }),
+            strings: vec![
+                wire::Strings {
+                    address: 0x1000,
+                    lines: Vec::new(),
+                },
+                wire::Strings {
+                    address: 0x1004,
+                    lines: vec!["= \"off\"".into(), "= \"on\"".into()],
+                },
+            ],
         })
         .unwrap();
 
@@ -634,6 +662,13 @@ mod tests {
                 name: "<EXTERNAL>".into(),
                 entries: Vec::new(),
             }]))
+        );
+        assert_eq!(
+            changes.strings,
+            [
+                (Address(0x1000), Vec::new()),
+                (Address(0x1004), vec!["= \"off\"".into(), "= \"on\"".into()])
+            ]
         );
 
         let refused = changes_into_model(wire::Changes {
