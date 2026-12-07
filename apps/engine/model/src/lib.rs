@@ -36,12 +36,32 @@ pub struct Program {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Function {
     pub name: String,
+    /// The Ghidra namespace it's in, as the names from the global namespace down, outermost
+    /// first: `["<EXTERNAL>", "std", "__cxx11", "string"]`. Empty in the global namespace. No
+    /// edit changes it.
+    pub namespace: Vec<String>,
     pub entry: Address,
     /// Function size in bytes when known.
     pub size: u64,
     pub instructions: Vec<Instruction>,
+    /// Ghidra's plate comment at the entry, when it has one. No edit changes it.
+    pub plate: Option<String>,
+    /// Ghidra's Listing signature around the function's name, absent from older exports. No edit
+    /// changes it.
+    pub signature: Option<Signature>,
     /// Decompilation outcome and pseudocode, when reported by the analysis engine.
     pub decompilation: Option<Decompilation>,
+}
+
+/// A function's signature as Ghidra's Listing writes it: `head`, the function's name, then
+/// `parameters` in parentheses, as in `int __stdcall _init(EVP_PKEY_CTX * ctx)`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Signature {
+    /// Everything before the name, trailing space included: `thunk `, `inline ` and `noreturn `,
+    /// the return type, and the calling convention unless it's unknown, as in `int __stdcall `.
+    pub head: String,
+    /// Everything between the parentheses: `EVP_PKEY_CTX * ctx`, `void`, or empty.
+    pub parameters: String,
 }
 
 /// C-like pseudocode produced by the analysis engine for one function.
@@ -207,6 +227,9 @@ mod tests {
                 bytes: vec![0; 4],
                 comment: None,
             }],
+            namespace: Vec::new(),
+            plate: None,
+            signature: None,
             decompilation: None,
         }
     }

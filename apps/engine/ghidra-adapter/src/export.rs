@@ -5,7 +5,7 @@ use std::{fs, io, path::Path};
 use prost::Message;
 use reve_model::{
     Address, Changes, Decompilation, DecompilationStatus, Function, FunctionChange, Instruction,
-    Line, Program, Reference, ReferenceKind, References, Site, Space, Token, TokenKind,
+    Line, Program, Reference, ReferenceKind, References, Signature, Site, Space, Token, TokenKind,
 };
 
 use crate::proto::reve::engine::v1 as wire;
@@ -58,6 +58,7 @@ pub fn read_export(path: impl AsRef<Path>) -> Result<Program, ExportError> {
 
 /// Convert generated protobuf wire types into the model shared with the UI.
 pub fn into_model(message: wire::Program) -> Program {
+    let namespaces = namespace_paths(message.namespaces);
     Program {
         name: message.name,
         format: message.format,
@@ -66,7 +67,7 @@ pub fn into_model(message: wire::Program) -> Program {
         functions: message
             .functions
             .into_iter()
-            .map(function_into_model)
+            .map(|function| function_into_model(function, &namespaces))
             .collect(),
         bookmarks: message.bookmarks.into_iter().map(Address).collect(),
         references: References::new(
@@ -112,9 +113,28 @@ pub(crate) fn changes_into_model(message: wire::Changes) -> Result<Changes, Stri
     })
 }
 
-fn function_into_model(message: wire::Function) -> Function {
+fn namespace_paths(namespaces: Vec<wire::Namespace>) -> Vec<Vec<String>> {
+    let mut paths: Vec<Vec<String>> = Vec::with_capacity(namespaces.len());
+    for namespace in namespaces {
+        let mut path = namespace
+            .parent
+            .and_then(|parent| paths.get(parent as usize))
+            .cloned()
+            .unwrap_or_default();
+        path.push(namespace.name);
+        paths.push(path);
+    }
+    paths
+}
+
+fn function_into_model(message: wire::Function, namespaces: &[Vec<String>]) -> Function {
     Function {
         name: message.name,
+        namespace: message
+            .namespace
+            .and_then(|ix| namespaces.get(ix as usize))
+            .cloned()
+            .unwrap_or_default(),
         entry: Address(message.entry),
         size: message.size,
         instructions: message
@@ -122,6 +142,11 @@ fn function_into_model(message: wire::Function) -> Function {
             .into_iter()
             .map(instruction_into_model)
             .collect(),
+        plate: message.plate,
+        signature: message.signature.map(|signature| Signature {
+            head: signature.head,
+            parameters: signature.parameters,
+        }),
         decompilation: message.decompilation.map(decompilation_into_model),
     }
 }
@@ -242,10 +267,14 @@ mod tests {
                     comment: None,
                 }],
                 decompilation: None,
+                plate: None,
+                signature: None,
+                namespace: None,
             }],
             bookmarks: Vec::new(),
             references: Vec::new(),
             spaces: Vec::new(),
+            namespaces: Vec::new(),
         }
     }
 
@@ -297,6 +326,67 @@ mod tests {
             Some("checks the magic")
         );
         assert_eq!(model.bookmarks, [Address(0x1000), Address(u64::MAX - 1)]);
+    }
+
+    #[test]
+    fn into_model_reads_namespace_paths_plates_and_signatures() {
+        let mut message = sample_message();
+        let namespace = |name: &str, parent| wire::Namespace {
+            name: name.into(),
+            parent,
+        };
+        message.namespaces = vec![
+            namespace("ghidra", None),
+            namespace("Sleigh", Some(0)),
+            namespace("ahead", Some(3)),
+            namespace("std", None),
+        ];
+        let function = |namespace| wire::Function {
+            namespace,
+            ..message.functions[0].clone()
+        };
+        message.functions = vec![
+            wire::Function {
+                plate: Some("ghidra::Sleigh::reset".into()),
+                signature: Some(wire::Signature {
+                    head: "int __stdcall ".into(),
+                    parameters: "EVP_PKEY_CTX * ctx".into(),
+                }),
+                ..function(Some(1))
+            },
+            function(None),
+            function(Some(2)),
+            function(Some(4)),
+        ];
+
+        let model = into_model(message);
+
+        let namespaces: Vec<_> = model
+            .functions
+            .iter()
+            .map(|f| f.namespace.clone())
+            .collect();
+        assert_eq!(
+            namespaces,
+            [vec!["ghidra", "Sleigh"], vec![], vec!["ahead"], vec![]],
+            "a parent that isn't earlier, or an index past the table, reads as the global namespace"
+        );
+        assert_eq!(
+            model.functions[0].plate.as_deref(),
+            Some("ghidra::Sleigh::reset")
+        );
+        assert_eq!(model.functions[1].plate, None);
+        assert_eq!(
+            model.functions[0].signature,
+            Some(Signature {
+                head: "int __stdcall ".into(),
+                parameters: "EVP_PKEY_CTX * ctx".into(),
+            })
+        );
+        assert_eq!(
+            model.functions[1].signature, None,
+            "an older export has none"
+        );
     }
 
     #[test]

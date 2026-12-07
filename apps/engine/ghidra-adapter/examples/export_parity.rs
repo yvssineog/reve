@@ -211,6 +211,15 @@ fn index(program: &Program) -> BTreeMap<Address, &Function> {
 fn function_differences(found: &mut Vec<String>, a: &Function, b: &Function) {
     let place = || format!("{:#x} {}", a.entry.0, a.name);
     compare(found, &place, "name", &a.name, &b.name);
+    compare(found, &place, "namespace", &a.namespace, &b.namespace);
+    compare(found, &place, "plate", &a.plate, &b.plate);
+    compare(
+        found,
+        &place,
+        "listing signature",
+        &a.signature,
+        &b.signature,
+    );
     compare(found, &place, "size", &a.size, &b.size);
     compare(
         found,

@@ -837,6 +837,9 @@ mod tests {
             entry: Address(entry),
             size: 4 * instructions.len() as u64,
             instructions,
+            namespace: Vec::new(),
+            plate: None,
+            signature: None,
             decompilation: None,
         }
     }

@@ -8,23 +8,31 @@ import ghidra.app.decompiler.DecompileResults;
 import ghidra.app.decompiler.DecompiledFunction;
 import ghidra.app.decompiler.component.DecompilerUtils;
 import ghidra.app.decompiler.parallel.ParallelDecompiler;
+import ghidra.app.util.template.TemplateSimplifier;
+import ghidra.app.util.viewer.field.CommentUtils;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
 import ghidra.program.model.listing.Bookmark;
 import ghidra.program.model.listing.BookmarkType;
+import ghidra.program.model.listing.CodeUnit;
 import ghidra.program.model.listing.CommentType;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.FunctionIterator;
+import ghidra.program.model.listing.FunctionManager;
+import ghidra.program.model.listing.FunctionSignature;
 import ghidra.program.model.listing.Instruction;
 import ghidra.program.model.listing.InstructionIterator;
 import ghidra.program.model.listing.Listing;
+import ghidra.program.model.listing.Parameter;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.lang.Language;
 import ghidra.program.model.address.AddressSpace;
+import ghidra.program.model.symbol.Namespace;
 import ghidra.program.model.symbol.RefType;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceManager;
+import ghidra.program.model.symbol.SourceType;
 import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 import com.google.protobuf.ByteString;
@@ -35,7 +43,9 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -43,6 +53,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public class Export extends GhidraScript {
 	private static final int DECOMPILATION_TIMEOUT_SECONDS = 30;
@@ -94,6 +106,7 @@ public class Export extends GhidraScript {
 			result.addFunctions(collectFunction(
 				function, listing, defaultSpace, decompilations.get(function.getEntryPoint())));
 		}
+		addNamespacesPlatesAndSignatures(program, result);
 		addReferences(program, result);
 		return result.addAllBookmarks(bookmarks(program)).build();
 	}
@@ -157,6 +170,114 @@ public class Export extends GhidraScript {
 		for (AddressSpace space : spaces) {
 			result.addSpaces(space.getName());
 		}
+	}
+
+	private Map<Long, Integer> addNamespaces(Program program, Engine.Program.Builder result) {
+		Map<Long, Integer> index = new HashMap<>();
+		for (Function function : program.getFunctionManager().getFunctions(true)) {
+			ArrayDeque<Namespace> unseen = new ArrayDeque<>();
+			for (Namespace namespace = function.getParentNamespace();
+					!namespace.isGlobal() && !index.containsKey(namespace.getID());
+					namespace = namespace.getParentNamespace()) {
+				unseen.push(namespace);
+			}
+			for (Namespace namespace : unseen) {
+				Engine.Namespace.Builder entry = Engine.Namespace.newBuilder().setName(namespace.getName());
+				Integer parent = index.get(namespace.getParentNamespace().getID());
+				if (parent != null) {
+					entry.setParent(parent);
+				}
+				index.put(namespace.getID(), result.getNamespacesCount());
+				result.addNamespaces(entry);
+			}
+		}
+		return index;
+	}
+
+	private void addNamespacesPlatesAndSignatures(Program program, Engine.Program.Builder result)
+			throws CancelledException {
+		Map<Long, Integer> namespaces = addNamespaces(program, result);
+		AddressSpace space = program.getAddressFactory().getDefaultAddressSpace();
+		FunctionManager manager = program.getFunctionManager();
+		Listing listing = program.getListing();
+		TemplateSimplifier simplifier = new TemplateSimplifier();
+		for (Engine.Function.Builder exported : result.getFunctionsBuilderList()) {
+			monitor.checkCancelled();
+			Function function = manager.getFunctionAt(space.getAddress(exported.getEntry()));
+			if (function == null) {
+				continue;
+			}
+			Integer namespace = namespaces.get(function.getParentNamespace().getID());
+			if (namespace != null) {
+				exported.setNamespace(namespace);
+			}
+			String plate = plate(listing.getCodeUnitAt(function.getEntryPoint()));
+			if (plate != null) {
+				exported.setPlate(plate);
+			}
+			exported.setSignature(signature(function, simplifier));
+		}
+	}
+
+	// The text of Ghidra's plate field, or null where it draws its default box instead:
+	// PlateFieldFactory.getCommentText (Ghidra 12.2, lines 212-223) and getField's blank test
+	// (line 150).
+	private static String plate(CodeUnit unit) {
+		if (unit == null) {
+			return null;
+		}
+		Stream<String> comments = Stream.empty();
+		String[] plateComments = unit.getCommentAsArray(CommentType.PLATE);
+		if (plateComments != null) {
+			comments = Arrays.stream(plateComments);
+		}
+		List<String> offcutComments = CommentUtils.getOffcutComments(unit, CommentType.PLATE);
+		Program program = unit.getProgram();
+		String text = Stream.concat(comments, offcutComments.stream())
+			.map(comment -> CommentUtils.getDisplayString(comment, program))
+			.collect(Collectors.joining("\n"));
+		return text.isBlank() ? null : text;
+	}
+
+	// Ghidra's Listing signature around the name, as FunctionSignatureFieldFactory.getField
+	// (Ghidra 12.2, lines 92-217) writes it with the default options.
+	private static Engine.Signature signature(Function function, TemplateSimplifier simplifier) {
+		StringBuilder head = new StringBuilder();
+		if (function.isInline()) {
+			head.append(Function.INLINE + " ");
+		}
+		if (function.isThunk()) {
+			head.append(Function.THUNK + " ");
+		}
+		if (function.hasNoReturn()) {
+			head.append(Function.NORETURN + " ");
+		}
+		String returnTypeName = function.getReturn().getFormalDataType().getDisplayName();
+		head.append(simplifier.simplify(returnTypeName) + " ");
+		String callingConvention = function.getCallingConventionName();
+		if (callingConvention.equals(Function.DEFAULT_CALLING_CONVENTION_STRING)) {
+			callingConvention = function.getCallingConvention().getName();
+		}
+		if (!callingConvention.equals(Function.UNKNOWN_CALLING_CONVENTION_STRING)) {
+			head.append(callingConvention + " ");
+		}
+
+		Parameter[] params = function.getParameters();
+		List<String> parameters = new ArrayList<>();
+		for (Parameter param : params) {
+			String dtName = simplifier.simplify(param.getFormalDataType().getDisplayName() + " ");
+			parameters.add(dtName + param.getName());
+		}
+		if (function.hasVarArgs()) {
+			parameters.add(FunctionSignature.VAR_ARGS_DISPLAY_STRING);
+		}
+		else if (params.length == 0 && function.getSignatureSource() != SourceType.DEFAULT) {
+			parameters.add(FunctionSignature.VOID_PARAM_DISPLAY_STRING);
+		}
+		return Engine.Signature.newBuilder()
+			.setHead(head.toString())
+			.setParameters(String.join(", ", parameters))
+			.build();
 	}
 
 	private static Engine.Reference.Kind referenceKind(RefType type) {

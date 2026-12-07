@@ -126,6 +126,9 @@ mod tests {
             entry: Address(entry),
             size: 4,
             instructions: if code { vec![instruction] } else { Vec::new() },
+            namespace: Vec::new(),
+            plate: None,
+            signature: None,
             decompilation: None,
         }
     }

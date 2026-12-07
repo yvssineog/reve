@@ -243,6 +243,9 @@ mod tests {
             entry: Address(entry),
             size: 0,
             instructions: Vec::new(),
+            namespace: Vec::new(),
+            plate: None,
+            signature: None,
             decompilation: None,
         };
         let program = Program {

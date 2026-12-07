@@ -141,6 +141,9 @@ mod tests {
                     entry: Address(index),
                     size: 3,
                     instructions: Vec::new(),
+                    namespace: Vec::new(),
+                    plate: None,
+                    signature: None,
                     decompilation: None,
                 })
                 .collect(),
@@ -170,6 +173,9 @@ mod tests {
             entry: Address(0),
             size: 0,
             instructions: Vec::new(),
+            namespace: Vec::new(),
+            plate: None,
+            signature: None,
             decompilation,
         };
         let program = Program {
