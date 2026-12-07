@@ -30,6 +30,8 @@ pub const CHAR: Pixels = px(7.2);
 const BYTES: usize = 13;
 const MNEMONIC: usize = 7;
 const OPERANDS: usize = 30;
+const EOL_GAP: usize = 2;
+const STRINGS_BESIDE_FIELD: f32 = 0.45;
 pub const GUTTER: Pixels = px(12.);
 
 actions!(listing, [HalfPageDown, HalfPageUp, Comment]);
@@ -640,14 +642,7 @@ impl Listing {
         columns.push(&instruction.mnemonic, MNEMONIC, palette.mnemonic);
         columns.push(&operands, OPERANDS, hue);
         let field = self.commenting.as_ref().filter(|c| c.row == ix);
-        let comment = match (field, &instruction.comment) {
-            (Some(_), _) => Some("; ".to_owned()),
-            (None, Some(comment)) => Some(remark(comment)),
-            (None, None) => None,
-        };
-        if let Some(comment) = comment {
-            columns.push(&comment, comment.chars().count(), palette.comment);
-        }
+        let beside = eol(&mut columns, instruction, field.is_some(), palette);
 
         let row = h_flex().id(ix).relative().w_full().h(ROW).px(GUTTER);
         pressable(row, ix == self.cursor, palette)
@@ -669,14 +664,29 @@ impl Listing {
                     .flex_1()
                     .min_w_0()
                     .h(ROW)
-                    .overflow_hidden()
-                    .text_color(palette.comment)
+                    .gap(CHAR * EOL_GAP as f32)
+                    .children(beside.map(|strings| {
+                        div()
+                            .flex_none()
+                            .max_w(relative(STRINGS_BESIDE_FIELD))
+                            .truncate()
+                            .child(strings.text())
+                    }))
                     .child(
-                        Input::new(&field.field)
-                            .appearance(false)
-                            .p_0()
-                            .xsmall()
-                            .text_size(px(12.)),
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h(ROW)
+                            .overflow_hidden()
+                            .text_color(palette.comment)
+                            .child("; ")
+                            .child(
+                                Input::new(&field.field)
+                                    .appearance(false)
+                                    .p_0()
+                                    .xsmall()
+                                    .text_size(px(12.)),
+                            ),
                     )
             }))
             .on_mouse_down(
@@ -744,7 +754,7 @@ struct Columns {
 
 impl Columns {
     fn push(&mut self, cell: &str, width: usize, hue: Hsla) {
-        self.text.extend(std::iter::repeat_n(' ', self.pad));
+        self.pad_out();
         let start = self.text.len();
         if cell.chars().count() > width {
             let kept: String = cell.chars().take(width - 1).collect();
@@ -757,6 +767,11 @@ impl Columns {
         if self.text.len() > start {
             self.hues.push((start..self.text.len(), ink(hue)));
         }
+    }
+
+    fn pad_out(&mut self) {
+        self.text.extend(std::iter::repeat_n(' ', self.pad));
+        self.pad = 0;
     }
 
     fn text(self) -> StyledText {
@@ -772,6 +787,30 @@ fn ink(hue: Hsla) -> HighlightStyle {
         fade_out: Some(1. - hue.a),
         ..HighlightStyle::default()
     }
+}
+
+fn eol(
+    columns: &mut Columns,
+    instruction: &Instruction,
+    field_open: bool,
+    palette: &Palette,
+) -> Option<Columns> {
+    let comment = (!field_open).then(|| instruction.comment.as_deref().map(remark));
+    let comment = comment.flatten();
+    let comment = comment.iter().map(|text| (text.as_str(), palette.comment));
+    let strings = instruction.strings.iter();
+    let strings = strings.map(|line| (line.as_str(), palette.string));
+    let mut beside = Columns::default();
+    let cells = if field_open {
+        columns.pad_out();
+        &mut beside
+    } else {
+        columns
+    };
+    for (cell, hue) in comment.chain(strings) {
+        cells.push(cell, cell.chars().count() + EOL_GAP, hue);
+    }
+    (field_open && !instruction.strings.is_empty()).then_some(beside)
 }
 
 // An end-of-line comment as its row shows it: the first line after a semicolon, the rest
@@ -925,8 +964,8 @@ mod tests {
     };
 
     use super::{
-        Columns, History, Listing, Row, Xrefs, digits, hex, index, layout, plate, remark, row_at,
-        row_from, signature, simplified,
+        Columns, History, Listing, Row, Xrefs, digits, eol, hex, index, layout, plate, remark,
+        row_at, row_from, signature, simplified,
     };
     use crate::ghidra::Ghidra;
     use crate::palette::Palette;
@@ -1351,6 +1390,63 @@ mod tests {
         assert_eq!(remark("annobin note \nversion 3"), "; annobin note…");
         assert_eq!(plate("ghidra::ATTRIB_FIRST"), "/* ghidra::ATTRIB_FIRST */");
         assert_eq!(plate("first \nsecond"), "/* first… */");
+    }
+
+    #[gpui::test]
+    fn strings_follow_the_comment_and_sit_before_an_open_field(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let instruction = Instruction {
+            strings: vec!["= \"a\"".into(), "= \"b\"".into()],
+            ..program().functions[0].instructions[0].clone()
+        };
+        let commented = Instruction {
+            comment: Some("note".into()),
+            ..instruction.clone()
+        };
+        cx.read(|cx| {
+            let palette = Palette::of(cx);
+            let kinds = |columns: &Columns| -> Vec<_> {
+                let ink = |hue: Hsla| Some(Hsla { a: 1., ..hue });
+                let kind = |color| match color {
+                    color if color == ink(palette.string) => "string",
+                    color if color == ink(palette.comment) => "comment",
+                    _ => "other",
+                };
+                let hues = columns.hues.iter();
+                hues.map(|(range, style)| (range.clone(), kind(style.color)))
+                    .collect()
+            };
+            let column = |instruction: &Instruction, field_open| {
+                let mut columns = Columns::default();
+                columns.push("rax", 5, palette.fg);
+                let beside = eol(&mut columns, instruction, field_open, &palette);
+                (columns, beside)
+            };
+
+            let (closed, beside) = column(&instruction, false);
+            assert_eq!(
+                closed.text, "rax  = \"a\"  = \"b\"",
+                "each line its own cell, in Ghidra's order"
+            );
+            assert_eq!(
+                kinds(&closed),
+                [(0..3, "other"), (5..10, "string"), (12..17, "string")]
+            );
+            assert!(beside.is_none());
+            assert_eq!(
+                column(&commented, false).0.text,
+                "rax  ; note  = \"a\"  = \"b\"",
+                "after the comment, should Ghidra show both"
+            );
+
+            let (open, beside) = column(&commented, true);
+            assert_eq!(open.text, "rax  ", "the field takes the comment's place");
+            let beside = beside.expect("the strings stay");
+            assert_eq!(beside.text, "= \"a\"  = \"b\"");
+            assert_eq!(kinds(&beside), [(0..5, "string"), (7..12, "string")]);
+            let plain = &program().functions[0].instructions[0];
+            assert!(column(plain, true).1.is_none(), "nothing beside the field");
+        });
     }
 
     #[test]
