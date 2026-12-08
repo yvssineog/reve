@@ -29,22 +29,34 @@ pub fn demangle_symbol(mangled: &str) -> Option<Demangled> {
         }
     }
     // Strip GCC clone suffixes (e.g. `.cold`, `.constprop.0`, `.isra.0`, `.part.0`, `.lto_priv.0`)
-    // before demangling, matching Ghidra's GnuDemangler fallback behavior.
-    let base = strip_compiler_suffix(mangled);
+    // before demangling, preserving clone annotations on `full` for Ghidra plate parity.
+    let (base, suffix) = split_compiler_suffix(mangled);
     if let Some(rust) = try_rust(base) {
         return Some(rust);
     }
     if base.starts_with("_Z") || base.starts_with("__Z") {
-        return try_itanium(base);
+        let mut d = try_itanium(base)?;
+        if let Some(clone_suffix) = suffix
+            && (clone_suffix.starts_with(".constprop")
+                || clone_suffix.starts_with(".isra")
+                || clone_suffix.starts_with(".part")
+                || clone_suffix.starts_with(".lto_priv")
+                || clone_suffix.starts_with(".cold"))
+        {
+            d.full = format!("{} [clone {clone_suffix}]", d.full);
+        }
+        return Some(d);
     }
     None
 }
 
-fn strip_compiler_suffix(mangled: &str) -> &str {
+fn split_compiler_suffix(mangled: &str) -> (&str, Option<&str>) {
     // GCC appends `.part.N`, `.isra.N`, `.constprop.N`, `.cold`, `.localalias`, etc.
     match mangled.find('.') {
-        Some(dot) if mangled.starts_with("_Z") || mangled.starts_with("_R") => &mangled[..dot],
-        _ => mangled,
+        Some(dot) if mangled.starts_with("_Z") || mangled.starts_with("_R") => {
+            (&mangled[..dot], Some(&mangled[dot..]))
+        }
+        _ => (mangled, None),
     }
 }
 
@@ -82,7 +94,7 @@ fn try_itanium(mangled: &str) -> Option<Demangled> {
     let no_params = symbol
         .demangle(&DemangleOptions::new().no_params().no_return_type())
         .ok()?;
-    let full = symbol.demangle(&DemangleOptions::new()).ok()?;
+    let full = normalize_plate(&symbol.demangle(&DemangleOptions::new()).ok()?);
 
     // Handle special Itanium symbols (`vtable for X`, `typeinfo for X`, `guard variable for X`,
     // `non-virtual thunk to X`, `virtual thunk to X`, `construction vtable for ...`).
@@ -275,10 +287,35 @@ fn normalize_ghidra_segment(raw: &str) -> String {
 }
 
 fn replace_std_aliases(input: &str) -> String {
+    if !input.contains("basic_") {
+        return input.to_owned();
+    }
     let mut out = input.to_owned();
     for &(long_name, short_name) in STD_CHAR_ALIASES {
         if out.contains(long_name) {
             out = out.replace(long_name, short_name);
+        }
+    }
+    out
+}
+
+/// Normalize `cpp_demangle`'s full output to match GNU `c++filt` / Ghidra plate comment style
+/// (collapse `std::basic_*` typedef aliases and their constructor/destructor names while keeping
+/// GNU `> >` template spacing).
+fn normalize_plate(full: &str) -> String {
+    let mut out = replace_std_aliases(full);
+    if out.contains("::basic_") || out.contains("::~basic_") {
+        for &(_, short_name) in STD_CHAR_ALIASES {
+            let ctor_from = format!("{short_name}::basic_{short_name}(");
+            if out.contains(&ctor_from) {
+                let ctor_to = format!("{short_name}::{short_name}(");
+                out = out.replace(&ctor_from, &ctor_to);
+            }
+            let dtor_from = format!("{short_name}::~basic_{short_name}(");
+            if out.contains(&dtor_from) {
+                let dtor_to = format!("{short_name}::~{short_name}(");
+                out = out.replace(&dtor_from, &dtor_to);
+            }
         }
     }
     out
