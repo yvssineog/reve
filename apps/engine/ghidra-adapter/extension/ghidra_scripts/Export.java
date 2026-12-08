@@ -13,6 +13,7 @@ import ghidra.app.decompiler.parallel.ParallelDecompiler;
 import ghidra.app.util.template.TemplateSimplifier;
 import ghidra.app.util.viewer.field.CommentUtils;
 import ghidra.program.model.address.Address;
+import ghidra.program.model.address.AddressIterator;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
 import ghidra.program.model.data.StringDataInstance;
@@ -22,7 +23,6 @@ import ghidra.program.model.listing.CodeUnit;
 import ghidra.program.model.listing.CommentType;
 import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.Function;
-import ghidra.program.model.listing.FunctionIterator;
 import ghidra.program.model.listing.FunctionSignature;
 import ghidra.program.model.listing.Instruction;
 import ghidra.program.model.listing.InstructionIterator;
@@ -48,6 +48,7 @@ import com.google.protobuf.ByteString;
 import generic.concurrent.QCallback;
 import reve.engine.v1.Engine;
 
+import java.io.BufferedOutputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -77,6 +78,9 @@ public class Export extends GhidraScript {
 	// References", BrowserCodeUnitFormatOptions.java 139.
 	private static final int EOL_LINES = 6;
 	private static final boolean OPERANDS_FOLLOW_POINTERS = true;
+	private static final EolExtraCommentsOption EOL_EXTRA = new EolExtraCommentsOption();
+	// Sentinel for cached non-string targets, compared by identity so no real string matches it.
+	private static final String NO_STRING = new String();
 	// ProgramStartingLocationOptions.DEFAULT_STARTING_SYMBOLS, which is private:
 	// ProgramStartingLocationOptions.java 62-63 in Ghidra 12.2.
 	private static final List<String> STARTING_SYMBOLS = List.of(
@@ -102,7 +106,7 @@ public class Export extends GhidraScript {
 		}
 
 		Engine.Program exported = collectProgram(currentProgram);
-		try (OutputStream output = Files.newOutputStream(outputPath)) {
+		try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(outputPath), 1 << 16)) {
 			exported.writeTo(output);
 		}
 
@@ -120,21 +124,29 @@ public class Export extends GhidraScript {
 			.setArchitecture(program.getLanguageID().toString())
 			.setAddressSizeBits(program.getDefaultPointerSize() * Byte.SIZE);
 
-		Map<Address, Engine.Decompilation> decompilations =
-			decompile(program, program.getFunctionManager().getFunctions(true));
+		List<Function> functions = new ArrayList<>();
+		for (Function function : program.getFunctionManager().getFunctions(true)) {
+			monitor.checkCancelled();
+			functions.add(function);
+		}
 
-		Map<Long, Integer> namespaces = addNamespaces(program, result);
+		Map<Address, Engine.Decompilation> decompilations = decompile(program, functions.iterator());
+
+		Map<Long, Integer> namespaces = addNamespaces(functions, result);
 		TemplateSimplifier simplifier = new TemplateSimplifier();
 		Listing listing = program.getListing();
-		FunctionIterator functions = program.getFunctionManager().getFunctions(true);
-		while (functions.hasNext()) {
+		ReferenceManager references = program.getReferenceManager();
+		Map<Address, String> stringPreviews = new HashMap<>();
+		AddressSet code = new AddressSet();
+		for (Function function : functions) {
 			monitor.checkCancelled();
-			Function function = functions.next();
+			AddressSetView body = function.getBody();
+			code.add(body);
 			result.addFunctions(collectFunction(
-				function, listing, defaultSpace, namespaces, simplifier,
-				decompilations.get(function.getEntryPoint())));
+				function, body, listing, references, defaultSpace, namespaces, simplifier,
+				stringPreviews, decompilations.get(function.getEntryPoint())));
 		}
-		addReferences(program, result);
+		addReferences(program, functions, code, result);
 		result.addAllLibraries(libraries(program));
 		Address start = startAddress(program);
 		if (start != null) {
@@ -143,14 +155,12 @@ public class Export extends GhidraScript {
 		return result.addAllBookmarks(bookmarks(program)).build();
 	}
 
-	private void addReferences(Program program, Engine.Program.Builder result) throws CancelledException {
-		AddressSet code = new AddressSet();
-		for (Function function : program.getFunctionManager().getFunctions(true)) {
-			code.add(function.getBody());
-		}
+	private void addReferences(
+			Program program, List<Function> functions, AddressSet code, Engine.Program.Builder result)
+			throws CancelledException {
 		ReferenceManager manager = program.getReferenceManager();
 		List<Reference> found = new ArrayList<>();
-		List<AddressSpace> spaces = new ArrayList<>();
+		Set<AddressSpace> seenSpaces = new HashSet<>();
 		for (Address to : manager.getReferenceDestinationIterator(code, true)) {
 			monitor.checkCancelled();
 			for (Reference reference : manager.getReferencesTo(to)) {
@@ -160,13 +170,18 @@ public class Export extends GhidraScript {
 				} else if (from.isMemoryAddress()) {
 					found.add(reference);
 					AddressSpace space = from.getAddressSpace();
-					if (space.showSpaceName() && !spaces.contains(space)) {
-						spaces.add(space);
+					if (space.showSpaceName()) {
+						seenSpaces.add(space);
 					}
 				}
 			}
 		}
+		List<AddressSpace> spaces = new ArrayList<>(seenSpaces);
 		Collections.sort(spaces);
+		Map<AddressSpace, Integer> spaceIndex = new HashMap<>(spaces.size() * 2);
+		for (int i = 0; i < spaces.size(); i++) {
+			spaceIndex.put(spaces.get(i), i);
+		}
 		for (Reference reference : found) {
 			Address from = reference.getFromAddress();
 			Engine.Reference.Builder message = Engine.Reference.newBuilder()
@@ -179,7 +194,7 @@ public class Export extends GhidraScript {
 				AddressSpace space = from.getAddressSpace();
 				if (space.showSpaceName()) {
 					message.setSpaced(Engine.Spaced.newBuilder()
-						.setSpace(spaces.indexOf(space))
+						.setSpace(spaceIndex.get(space))
 						.setAddress(from.getUnsignedOffset()));
 				} else {
 					message.setAddress(from.getUnsignedOffset());
@@ -187,7 +202,7 @@ public class Export extends GhidraScript {
 			}
 			result.addReferences(message);
 		}
-		for (Function function : program.getFunctionManager().getFunctions(true)) {
+		for (Function function : functions) {
 			monitor.checkCancelled();
 			Address[] thunks = function.getFunctionThunkAddresses(false);
 			if (thunks == null) {
@@ -382,9 +397,9 @@ public class Export extends GhidraScript {
 		return idCompare;
 	}
 
-	private Map<Long, Integer> addNamespaces(Program program, Engine.Program.Builder result) {
+	private Map<Long, Integer> addNamespaces(List<Function> functions, Engine.Program.Builder result) {
 		Map<Long, Integer> index = new HashMap<>();
-		for (Function function : program.getFunctionManager().getFunctions(true)) {
+		for (Function function : functions) {
 			ArrayDeque<Namespace> unseen = new ArrayDeque<>();
 			for (Namespace namespace = function.getParentNamespace();
 					namespace != null && !namespace.isGlobal() && !index.containsKey(namespace.getID());
@@ -500,6 +515,9 @@ public class Export extends GhidraScript {
 	// start.
 	protected Map<Address, Engine.Decompilation> decompile(Program program, Iterator<Function> functions)
 			throws Exception {
+		if (!functions.hasNext()) {
+			return Map.of();
+		}
 		DecompInterface decompiler = new DecompInterface();
 		decompiler.toggleCCode(true);
 		String openError = openDecompiler(decompiler, program);
@@ -556,10 +574,9 @@ public class Export extends GhidraScript {
 	}
 
 	private Engine.Function collectFunction(
-			Function function, Listing listing, AddressSpace defaultSpace,
-			Map<Long, Integer> namespaces, TemplateSimplifier simplifier,
-			Engine.Decompilation decompilation) throws Exception {
-		AddressSetView body = function.getBody();
+			Function function, AddressSetView body, Listing listing, ReferenceManager references,
+			AddressSpace defaultSpace, Map<Long, Integer> namespaces, TemplateSimplifier simplifier,
+			Map<Address, String> stringPreviews, Engine.Decompilation decompilation) throws Exception {
 		long sizeInAddressUnits = body.getNumAddresses();
 		long sizeInBytes = Math.multiplyExact(sizeInAddressUnits, defaultSpace.getAddressableUnitSize());
 
@@ -578,10 +595,31 @@ public class Export extends GhidraScript {
 			result.setPlate(plate);
 		}
 
+		// Walk outgoing reference sources across the function body once instead of seeking the
+		// reference B-tree on every instruction.
+		AddressIterator refSources = references.getReferenceSourceIterator(body, true);
+		Address nextRef = refSources.hasNext() ? refSources.next() : null;
 		InstructionIterator instructions = listing.getInstructions(body, true);
 		while (instructions.hasNext()) {
 			monitor.checkCancelled();
-			result.addInstructions(collectInstruction(instructions.next()));
+			Instruction instruction = instructions.next();
+			Address min = instruction.getMinAddress();
+			Address max = instruction.getMaxAddress();
+			while (nextRef != null && nextRef.compareTo(min) < 0) {
+				nextRef = refSources.hasNext() ? refSources.next() : null;
+			}
+			List<Address> sources = null;
+			while (nextRef != null
+					&& nextRef.getAddressSpace().equals(max.getAddressSpace())
+					&& nextRef.compareTo(max) <= 0) {
+				if (sources == null) {
+					sources = new ArrayList<>(2);
+				}
+				sources.add(nextRef);
+				nextRef = refSources.hasNext() ? refSources.next() : null;
+			}
+			result.addInstructions(collectInstruction(
+				instruction, body, listing, references, sources, stringPreviews));
 		}
 		if (decompilation != null) {
 			result.setDecompilation(decompilation);
@@ -691,7 +729,10 @@ public class Export extends GhidraScript {
 		return value == null ? "" : value;
 	}
 
-	private Engine.Instruction collectInstruction(Instruction instruction) throws Exception {
+	private Engine.Instruction collectInstruction(
+			Instruction instruction, AddressSetView body, Listing listing,
+			ReferenceManager references, List<Address> sources,
+			Map<Address, String> stringPreviews) throws Exception {
 		StringJoiner operands = new StringJoiner(", ");
 		for (int index = 0; index < instruction.getNumOperands(); index++) {
 			String operand = instruction.getDefaultOperandRepresentation(index);
@@ -710,7 +751,15 @@ public class Export extends GhidraScript {
 		if (comment != null) {
 			result.setComment(comment);
 		}
-		result.addAllStrings(strings(instruction));
+		// Ghidra's default EolComments hides automatic comments whenever an EOL comment is set.
+		if (comment == null || comment.isEmpty()) {
+			if (!body.contains(instruction.getMinAddress(), instruction.getMaxAddress())) {
+				result.addAllStrings(strings(instruction));
+			} else if (sources != null) {
+				result.addAllStrings(stringsForSources(
+					instruction, listing, references, sources, stringPreviews));
+			}
+		}
 		return result.build();
 	}
 
@@ -721,20 +770,40 @@ public class Export extends GhidraScript {
 	// of the rest, from the references EolComments reads (every address of the instruction,
 	// EolComments.java 192-212) written the way it writes them (EolComments.java 318-362).
 	protected List<String> strings(Instruction instruction) {
+		String comment = instruction.getComment(CommentType.EOL);
+		if (comment != null && !comment.isEmpty()) {
+			return List.of();
+		}
 		Listing listing = instruction.getProgram().getListing();
 		ReferenceManager references = instruction.getProgram().getReferenceManager();
 		Address min = instruction.getMinAddress();
 		Address max = instruction.getMaxAddress();
-		Set<String> previews = null;
+		List<Address> sources = null;
 		for (Address from : references.getReferenceSourceIterator(min, true)) {
 			if (!from.getAddressSpace().equals(max.getAddressSpace()) || from.compareTo(max) > 0) {
 				break;
 			}
+			if (sources == null) {
+				sources = new ArrayList<>(2);
+			}
+			sources.add(from);
+		}
+		if (sources == null) {
+			return List.of();
+		}
+		return stringsForSources(instruction, listing, references, sources, null);
+	}
+
+	private List<String> stringsForSources(
+			Instruction instruction, Listing listing, ReferenceManager references,
+			List<Address> sources, Map<Address, String> cache) {
+		Set<String> previews = null;
+		for (Address from : sources) {
 			for (Reference reference : references.getReferencesFrom(from)) {
 				if (!reference.isMemoryReference() || reference.getReferenceType().isFlow()) {
 					continue;
 				}
-				String preview = stringPreview(listing, references, reference.getToAddress());
+				String preview = stringPreviewCached(listing, references, reference.getToAddress(), cache);
 				if (preview != null) {
 					if (previews == null) {
 						previews = new HashSet<>();
@@ -747,10 +816,24 @@ public class Export extends GhidraScript {
 			return List.of();
 		}
 		List<String> shown = new ArrayList<>(new EolComments(
-			instruction, OPERANDS_FOLLOW_POINTERS, EOL_LINES, new EolExtraCommentsOption())
+			instruction, OPERANDS_FOLLOW_POINTERS, EOL_LINES, EOL_EXTRA)
 			.getAutomaticComment());
 		shown.retainAll(previews);
 		return shown;
+	}
+
+	private static String stringPreviewCached(
+			Listing listing, ReferenceManager references, Address to, Map<Address, String> cache) {
+		if (cache == null) {
+			return stringPreview(listing, references, to);
+		}
+		String cached = cache.get(to);
+		if (cached != null) {
+			return cached == NO_STRING ? null : cached;
+		}
+		String preview = stringPreview(listing, references, to);
+		cache.put(to, preview == null ? NO_STRING : preview);
+		return preview;
 	}
 
 	private static String stringPreview(Listing listing, ReferenceManager references, Address to) {

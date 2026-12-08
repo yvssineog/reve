@@ -17,8 +17,12 @@ final class DecompilerPool<D> {
 	private int running;
 	private boolean closed;
 
-	DecompilerPool(D opened, Consumer<D> dispose) {
+	DecompilerPool(Consumer<D> dispose) {
 		this.dispose = dispose;
+	}
+
+	DecompilerPool(D opened, Consumer<D> dispose) {
+		this(dispose);
 		idle.push(opened);
 	}
 
