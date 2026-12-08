@@ -43,12 +43,12 @@ The bundled JDK is under `.tools/java/temurin-25/`. The parser can use these pat
 
 Run `cargo run -p reve-desktop` to start the GPUI application. Opening a binary analyzes it with the bundled Ghidra, so run `scripts/bootstrap.py` first.
 
-Press `I` on the empty screen to pick a binary. Once Ghidra finishes, the workspace shows:
+Press `I` on the empty screen to pick a binary. The workspace opens once Ghidra has analyzed it. Ghidra then decompiles every function and sends each one's C as it finishes, starting with the cursor's function and the functions in view. A binary opened before comes with its C. The workspace shows:
 
 - Listing: every function's instructions with address, bytes, mnemonic, operands and end-of-line comment. Arrows or `j`/`k` step one instruction, page keys a page, `ctrl-d`/`ctrl-u` half a screen, and `enter` follows a call. A bar in the gutter marks a bookmark.
-- Decompile: the cursor's function as Ghidra's C, colored by Ghidra's syntax classes. The lines the cursor's instruction became are marked and scrolled into view, and pressing a line moves the cursor to its instruction.
+- Decompile: the cursor's function as Ghidra's C, colored by Ghidra's syntax classes. The lines the cursor's instruction became are marked and scrolled into view, and pressing a line moves the cursor to its instruction. A function Ghidra hasn't decompiled yet reads "Decompiling…" until its C arrives.
 - Symbol Tree: every function by name. Unnamed `FUN_<address>` ones stay muted.
-- Functions: every function in address order with its address, decompiled signature and size.
+- Functions: every function in address order with its address, its signature once decompiled, and its size.
 - Bookmarks, in a tab beside Functions: every bookmarked instruction with its function and comment.
 
 Pressing a function in Symbol Tree or Functions, or a bookmark in Bookmarks, takes every pane to it.
@@ -59,7 +59,7 @@ Press `⌘K` for every command on the current screen, with its shortcut. Type to
 
 ### Annotate
 
-Ghidra makes every edit and saves it in the binary's Ghidra project, so edits are still there the next time the binary opens. The first edit after a reopen can take a few seconds while Ghidra starts. One window at a time edits a binary. Another window showing it refuses edits until the first one closes the binary.
+Ghidra makes every edit and saves it in the binary's Ghidra project, so edits are still there the next time the binary opens. Edits work while Ghidra is still sending C. The first edit after a reopen can take a few seconds while Ghidra starts. One window at a time edits a binary. Another window showing it refuses edits until the first one closes the binary.
 
 - `L` renames the function the cursor's instruction calls, or else the function the cursor is in. Ghidra then decompiles every function that shows the name again, and the footer counts them. An empty name gives back Ghidra's `FUN_<address>` name. If Ghidra refuses a name, the dialog says why.
 - `;` opens a field on the cursor's instruction for its end-of-line comment. `enter` saves it, `esc` leaves it as it was, and an empty field removes it.
