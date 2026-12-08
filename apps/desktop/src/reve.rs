@@ -5,11 +5,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_ghidra_adapter::{
-    CancellationToken, GhidraAdapter, GhidraConfig, GhidraSession, Opened, ParserError,
-};
-use reve_model::Address;
-use reve_model::Program;
+use reve_ghidra_adapter::{CancellationToken, GhidraAdapter, GhidraConfig, Opened, ParserError};
+use reve_model::{Address, EngineSession, Program};
 
 use crate::ShowReferences;
 use crate::ShowReferencesTo;
@@ -376,7 +373,10 @@ impl Reve {
     ) {
         let analysis = cx.background_spawn(async move {
             match GhidraAdapter::new(GhidraConfig::from_environment()).open(binary, &cancellation) {
-                Ok(Opened { program, session }) => (Ok(program), Some(session)),
+                Ok(Opened { program, session }) => (
+                    Ok(program),
+                    Some(Box::new(session) as Box<dyn EngineSession>),
+                ),
                 Err(error) => (Err(error), None),
             }
         });
@@ -588,7 +588,7 @@ impl Reve {
         generation: u64,
         name: SharedString,
         result: Result<Program, ParserError>,
-        mut session: Option<GhidraSession>,
+        mut session: Option<Box<dyn EngineSession>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -618,10 +618,9 @@ impl Reve {
                 Analysis::Failed(format!("Ghidra found no code in {name}").into())
             }
             Ok(program) => {
-                let decompilations = session.as_mut().and_then(GhidraSession::decompilations);
+                let updates = session.as_mut().and_then(|s| s.updates());
                 let ghidra = cx.new(|_| Ghidra::new(session));
-                let listing =
-                    cx.new(|cx| Listing::new(program, ghidra.clone(), decompilations, cx));
+                let listing = cx.new(|cx| Listing::new(program, ghidra.clone(), updates, cx));
                 let symbols = cx.new(|cx| Symbols::new(listing.clone(), cx));
                 let decompile = cx.new(|cx| Decompile::new(listing.clone(), cx));
                 let functions = cx.new(|cx| Functions::new(listing.clone(), cx));
@@ -1160,6 +1159,39 @@ mod tests {
             assert!(reve.header.read(cx).bottom_open, "the bottom pane opens");
             let references = &reve.panes().unwrap().references;
             assert_eq!(references.read(cx).detail(cx).as_deref(), Some("to strlen"));
+        });
+    }
+
+    #[gpui::test]
+    fn replacing_the_program_preserves_cursor_and_history_and_refreshes_panes(
+        cx: &mut TestAppContext,
+    ) {
+        let app = launch(cx);
+        open(cx, &app, "first");
+        let listing = finish_analysis(cx, &app);
+        update(cx, &app, |_, _, cx| {
+            listing.update(cx, |listing, cx| listing.go_to(Address(0x1004), cx));
+        });
+        assert_eq!(history(cx, &app), (true, false));
+
+        let mut upgraded = program();
+        upgraded.functions[0].name = "real_main".into();
+        upgraded.functions[0].plate = Some("upgraded plate".into());
+        update(cx, &app, |_, _, cx| {
+            listing.update(cx, |listing, cx| listing.replace(upgraded, cx));
+        });
+        cx.read(|cx| {
+            let listing = listing.read(cx);
+            assert_eq!(listing.address(), Address(0x1004));
+            assert_eq!(listing.function().name, "real_main");
+            assert_eq!(listing.edits(), 1, "all observing panes sync");
+            assert!(listing.can_go_back());
+        });
+        update(cx, &app, |_, _, cx| {
+            listing.update(cx, |listing, cx| listing.back(cx));
+        });
+        cx.read(|cx| {
+            assert_eq!(listing.read(cx).address(), Address(0x1000));
         });
     }
 

@@ -1,8 +1,11 @@
 use std::mem;
+use std::sync::Arc;
 
 use gpui_kit::*;
-use reve_ghidra_adapter::{Decompilations, EditError, GhidraSession, Outcome, Steer, Stopper};
-use reve_model::{Address, Changes, Edit, Program};
+use reve_model::{
+    Address, Changes, Edit, EditError, EngineSession, Program, ProgramStream, ProgramUpdate, Steer,
+    Stopper, StreamOutcome,
+};
 
 use crate::panes::listing::Listing;
 
@@ -14,9 +17,12 @@ pub struct Ghidra {
 }
 
 enum Session {
-    Idle(GhidraSession),
+    Idle(Box<dyn EngineSession>),
     // Out on a background thread making an edit; `lost` once the stream found Ghidra gone.
-    Editing { stopper: Stopper, lost: bool },
+    Editing {
+        stopper: Arc<dyn Stopper>,
+        lost: bool,
+    },
     Gone,
 }
 
@@ -40,7 +46,7 @@ pub enum Status {
 }
 
 impl Ghidra {
-    pub fn new(session: Option<GhidraSession>) -> Self {
+    pub fn new(session: Option<Box<dyn EngineSession>>) -> Self {
         Self {
             session: session.map_or(Session::Gone, Session::Idle),
             status: Status::Ready,
@@ -51,44 +57,57 @@ impl Ghidra {
         &self.status
     }
 
-    // Closes the binary's Ghidra now, so the next open of the same binary finds it free. One
+    // Closes the binary's session now, so the next open of the same binary finds it free. One
     // out making an edit is stopped and goes once that edit gives it back.
     pub fn close(&mut self) {
-        if let Session::Editing { stopper, .. } = mem::replace(&mut self.session, Session::Gone) {
-            stopper.stop();
+        match mem::replace(&mut self.session, Session::Gone) {
+            Session::Idle(session) => {
+                let _ = session.close();
+            }
+            Session::Editing { stopper, .. } => stopper.stop(),
+            Session::Gone => {}
         }
     }
 
-    // Whether Ghidra can take an edit now: it has opened the binary and isn't making another.
+    // Whether the engine can take an edit now: it has opened the binary and isn't making another.
     pub fn ready(&self) -> bool {
         matches!(self.session, Session::Idle(_))
     }
 
     pub fn stream(
         &mut self,
-        decompilations: Decompilations,
+        updates: Box<dyn ProgramStream>,
         listing: WeakEntity<Listing>,
         cx: &mut Context<Self>,
-    ) -> Steer {
-        let steer = decompilations.steer();
+    ) -> Arc<dyn Steer> {
+        let steer = updates.steer();
         cx.spawn(async move |this, cx| {
-            let mut decompilations = decompilations;
+            let mut updates = updates;
             loop {
                 let next = cx.background_spawn(async move {
-                    let batch = decompilations.next();
-                    (decompilations, batch)
+                    let item = updates.next_update();
+                    (updates, item)
                 });
-                let batch;
-                (decompilations, batch) = next.await;
-                let Some(batch) = batch else {
+                let item;
+                (updates, item) = next.await;
+                let Some(item) = item else {
                     break;
                 };
-                listing
-                    .update(cx, |listing, cx| listing.fill(batch, cx))
-                    .ok();
+                match item {
+                    ProgramUpdate::Program(program) => {
+                        listing
+                            .update(cx, |listing, cx| listing.replace(*program, cx))
+                            .ok();
+                    }
+                    ProgramUpdate::Decompiled(batch) => {
+                        listing
+                            .update(cx, |listing, cx| listing.fill(batch, cx))
+                            .ok();
+                    }
+                }
             }
             listing.update(cx, |listing, cx| listing.streamed(cx)).ok();
-            if let Some(Outcome::Lost(why)) = decompilations.outcome() {
+            if let Some(StreamOutcome::Lost(why)) = updates.outcome() {
                 eprintln!("decompiling in Ghidra: {why}");
                 this.update(cx, |this, cx| this.lost(cx)).ok();
             }
@@ -156,7 +175,7 @@ impl Ghidra {
     // connection drops the session, which closes Ghidra.
     fn made(
         &mut self,
-        session: GhidraSession,
+        session: Box<dyn EngineSession>,
         edit: &Edit,
         changes: Result<Changes, EditError>,
         listing: &WeakEntity<Listing>,

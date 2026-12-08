@@ -12,7 +12,8 @@ use std::{
 };
 
 use prost::Message;
-use reve_model::{Address, Decompilation};
+pub use reve_model::StreamOutcome as Outcome;
+use reve_model::{Address, Decompilation, ProgramStream, ProgramUpdate};
 
 use crate::{
     export::decompilation_into_model,
@@ -432,18 +433,29 @@ impl Decompilations {
     }
 }
 
-/// How a stream of decompilations ended.
-#[derive(Debug)]
-pub enum Outcome {
-    /// Every function has its decompilation.
-    Whole,
-    /// Ghidra is gone, for this reason, and the decompilations still missing will not come.
-    Lost(io::Error),
+impl ProgramStream for Decompilations {
+    fn next_update(&mut self) -> Option<ProgramUpdate> {
+        Iterator::next(self).map(ProgramUpdate::Decompiled)
+    }
+
+    fn steer(&self) -> Arc<dyn reve_model::Steer> {
+        Arc::new(Decompilations::steer(self))
+    }
+
+    fn outcome(&self) -> Option<&Outcome> {
+        Decompilations::outcome(self)
+    }
 }
 
 /// Tells Ghidra which functions to decompile first, from any thread.
 #[derive(Clone, Debug)]
 pub struct Steer(Arc<Mutex<Link>>);
+
+impl reve_model::Steer for Steer {
+    fn focus(&self, entries: &[Address]) {
+        Steer::focus(self, entries);
+    }
+}
 
 impl Steer {
     /// Have Ghidra decompile the functions at `entries` next, in this order, ahead of the
