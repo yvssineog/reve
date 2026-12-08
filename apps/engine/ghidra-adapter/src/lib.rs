@@ -26,19 +26,19 @@ pub mod error;
 /// Read Ghidra's protobuf export and convert it to the shared Rust model.
 pub mod export;
 
-/// High-level Ghidra analysis operation.
+/// Opening a binary in Ghidra: the program to show, and the Ghidra that edits it.
 pub mod adapter;
 
 /// A Ghidra process kept open on one binary's project, making the user's edits.
 pub mod session;
 
-/// Per-analysis temporary project and export files.
-pub(crate) mod job;
+/// Where one binary's Ghidra projects live, and which one is kept.
+pub(crate) mod project;
 
-/// Launch and wait for Ghidra Headless.
+/// Launch Ghidra Headless with `Serve.java`, and wait on it.
 pub(crate) mod headless;
 
-pub use adapter::GhidraAdapter;
+pub use adapter::{GhidraAdapter, Opened};
 pub use cancellation::CancellationToken;
 pub use config::GhidraConfig;
 pub use error::ParserError;

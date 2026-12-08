@@ -5,7 +5,9 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_ghidra_adapter::{CancellationToken, GhidraAdapter, GhidraConfig, ParserError};
+use reve_ghidra_adapter::{
+    CancellationToken, GhidraAdapter, GhidraConfig, GhidraSession, Opened, ParserError,
+};
 use reve_model::Program;
 
 use crate::ghidra::Ghidra;
@@ -335,6 +337,11 @@ impl Reve {
     // and Back and Forward go dark until a new listing has history.
     fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_analysis();
+        if let Some(panes) = self.panes() {
+            // GPUI releases the old panes only after this update, and opening the same binary
+            // again must find its Ghidra gone.
+            panes.ghidra.update(cx, |ghidra, _| ghidra.close());
+        }
         self.analysis_generation = self.analysis_generation.wrapping_add(1);
         self.screen = screen;
         window.focus(&self.focus, cx);
@@ -362,13 +369,15 @@ impl Reve {
         cx: &mut Context<Self>,
     ) {
         let analysis = cx.background_spawn(async move {
-            GhidraAdapter::new(GhidraConfig::from_environment())
-                .analyze_with_cancellation(binary, &cancellation)
+            match GhidraAdapter::new(GhidraConfig::from_environment()).open(binary, &cancellation) {
+                Ok(Opened { program, session }) => (Ok(program), Some(session)),
+                Err(error) => (Err(error), None),
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result = analysis.await;
+            let (result, session) = analysis.await;
             this.update_in(cx, |this, window, cx| {
-                this.analyzed(generation, name, result, window, cx)
+                this.analyzed(generation, name, result, session, window, cx)
             })
             .ok();
         })
@@ -547,13 +556,13 @@ impl Reve {
     }
 
     // Fills the Symbol Tree, Listing, Decompile and Functions, or says why not. The listing
-    // takes focus unless the user has already put it in a pane. Then starts Ghidra on the
-    // binary again to make the user's edits; closing the binary stops it.
+    // takes focus unless the user has already put it in a pane.
     fn analyzed(
         &mut self,
         generation: u64,
         name: SharedString,
         result: Result<Program, ParserError>,
+        session: Option<GhidraSession>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -583,9 +592,7 @@ impl Reve {
                 Analysis::Failed(format!("Ghidra found no code in {name}").into())
             }
             Ok(program) => {
-                let cancellation = CancellationToken::new();
-                self.analysis_cancellation = Some(cancellation.clone());
-                let ghidra = Ghidra::start(path, program.sha256, cancellation, cx);
+                let ghidra = cx.new(|_| Ghidra::new(session));
                 let listing = cx.new(|cx| Listing::new(program, ghidra.clone(), cx));
                 let symbols = cx.new(|cx| Symbols::new(listing.clone(), cx));
                 let decompile = cx.new(|cx| Decompile::new(listing.clone(), cx));
@@ -851,11 +858,6 @@ impl Reve {
                                 )
                                 .map(|footer| match panes.ghidra.read(cx).status() {
                                     ghidra::Status::Ready => footer,
-                                    ghidra::Status::Starting => footer
-                                        .child(
-                                            Spinner::new().with_size(px(12.)).color(palette.fg_3),
-                                        )
-                                        .child(line("Starting Ghidra for edits…".into())),
                                     ghidra::Status::Editing(doing) => footer
                                         .child(
                                             Spinner::new().with_size(px(12.)).color(palette.fg_3),
@@ -952,7 +954,7 @@ mod tests {
     fn finish_analysis(cx: &mut TestAppContext, app: &ReveWindow) -> Entity<Listing> {
         update(cx, app, |reve, window, cx| {
             let generation = reve.analysis_generation;
-            reve.analyzed(generation, "demo".into(), Ok(program()), window, cx);
+            reve.analyzed(generation, "demo".into(), Ok(program()), None, window, cx);
             reve.listing().expect("the analysis shows a listing")
         })
     }

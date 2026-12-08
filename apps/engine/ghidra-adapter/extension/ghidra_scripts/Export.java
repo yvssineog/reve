@@ -65,7 +65,7 @@ public class Export extends GhidraScript {
 		println("EXPORT_OK: " + outputPath + " (" + exported.getFunctionsCount() + " functions)");
 	}
 
-	private Engine.Program collectProgram(Program program) throws Exception {
+	protected Engine.Program collectProgram(Program program) throws Exception {
 		Language language = program.getLanguage();
 		AddressSpace defaultSpace = language.getDefaultSpace();
 		String format = program.getExecutableFormat();

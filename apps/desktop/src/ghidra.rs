@@ -1,9 +1,7 @@
-use std::path::PathBuf;
+use std::mem;
 
 use gpui_kit::*;
-use reve_ghidra_adapter::{
-    CancellationToken, EditError, GhidraAdapter, GhidraConfig, GhidraSession, ParserError, Stopper,
-};
+use reve_ghidra_adapter::{EditError, GhidraSession, Stopper};
 use reve_model::{Address, Changes, Edit, Program};
 
 use crate::panes::listing::Listing;
@@ -11,26 +9,27 @@ use crate::panes::listing::Listing;
 // Ghidra kept open on the binary's project to make the user's edits, one at a time, and what it
 // is doing.
 pub struct Ghidra {
-    // Out on a background thread while it makes an edit; gone when it never started or was lost.
-    session: Option<GhidraSession>,
-    // Stops the session while it is out making an edit.
-    stopper: Option<Stopper>,
+    session: Session,
     status: Status,
+}
+
+enum Session {
+    Idle(GhidraSession),
+    // Out on a background thread making an edit.
+    Editing(Stopper),
+    Gone,
 }
 
 // Closing the binary or its window drops this. An idle session closes on its own as it drops,
 // but one out making an edit would wait on Ghidra for as long as Ghidra takes.
 impl Drop for Ghidra {
     fn drop(&mut self) {
-        if let Some(stopper) = &self.stopper {
-            stopper.stop();
-        }
+        self.close();
     }
 }
 
 // What Ghidra is doing, as the footer says it.
 pub enum Status {
-    Starting,
     Ready,
     // The edit it is making.
     Editing(SharedString),
@@ -41,67 +40,32 @@ pub enum Status {
 }
 
 impl Ghidra {
-    // Opens the project of the binary's bytes that hash to `sha256`, the program on screen, in
-    // Ghidra off the main thread. Cancelling stops it, and Ghidra closes again if the entity is
-    // gone by the time it opens.
-    pub fn start(
-        binary: PathBuf,
-        sha256: [u8; 32],
-        cancellation: CancellationToken,
-        cx: &mut App,
-    ) -> Entity<Self> {
-        cx.new(|cx| {
-            let session = cx.background_spawn(async move {
-                GhidraAdapter::new(GhidraConfig::from_environment()).session(
-                    binary,
-                    &sha256,
-                    &cancellation,
-                )
-            });
-            cx.spawn(async move |this, cx| {
-                let session = session.await;
-                this.update(cx, |this: &mut Self, cx| this.started(session, cx))
-                    .ok();
-            })
-            .detach();
-            Self {
-                session: None,
-                stopper: None,
-                status: Status::Starting,
-            }
-        })
+    pub fn new(session: Option<GhidraSession>) -> Self {
+        Self {
+            session: session.map_or(Session::Gone, Session::Idle),
+            status: Status::Ready,
+        }
     }
 
     pub fn status(&self) -> &Status {
         &self.status
     }
 
-    fn started(&mut self, session: Result<GhidraSession, ParserError>, cx: &mut Context<Self>) {
-        self.status = match session {
-            Ok(session) => {
-                self.session = Some(session);
-                Status::Ready
-            }
-            Err(error) => {
-                eprintln!("starting Ghidra for edits: {error}");
-                Status::Failed(match error {
-                    ParserError::GhidraFailed { status, .. } => {
-                        format!("Ghidra couldn't open the binary for edits ({status})").into()
-                    }
-                    error => format!("Ghidra couldn't open the binary for edits: {error}").into(),
-                })
-            }
-        };
-        cx.notify();
+    // Closes the binary's Ghidra now, so the next open of the same binary finds it free. One
+    // out making an edit is stopped and goes once that edit gives it back.
+    pub fn close(&mut self) {
+        if let Session::Editing(stopper) = mem::replace(&mut self.session, Session::Gone) {
+            stopper.stop();
+        }
     }
 
     // Whether Ghidra can take an edit now: it has opened the binary and isn't making another.
     pub fn ready(&self) -> bool {
-        self.session.is_some()
+        matches!(self.session, Session::Idle(_))
     }
 
     // Has Ghidra make `edit` off the main thread, then shows what it changed in `listing`. Fails
-    // at once, saying why, while Ghidra is starting, busy or gone; otherwise the status says how
+    // at once, saying why, while Ghidra is busy or gone; otherwise the status says how
     // it went. Reads nothing from `listing` yet, so the listing can ask for edits itself.
     pub fn edit(
         &mut self,
@@ -109,16 +73,19 @@ impl Ghidra {
         listing: Entity<Listing>,
         cx: &mut Context<Self>,
     ) -> Result<(), SharedString> {
-        let Some(mut session) = self.session.take() else {
-            return Err(match &self.status {
-                Status::Starting => "Ghidra is still opening the binary.".into(),
-                Status::Editing(_) => "Ghidra is still making the last edit.".into(),
-                Status::Failed(why) => why.clone(),
-                Status::Ready | Status::Edited(_) => "Ghidra can't make edits.".into(),
-            });
+        let mut session = match mem::replace(&mut self.session, Session::Gone) {
+            Session::Idle(session) => session,
+            session => {
+                self.session = session;
+                return Err(match &self.status {
+                    Status::Editing(_) => "Ghidra is still making the last edit.".into(),
+                    Status::Failed(why) => why.clone(),
+                    Status::Ready | Status::Edited(_) => "Ghidra can't make edits.".into(),
+                });
+            }
         };
         self.status = Status::Editing(doing(&edit));
-        self.stopper = Some(session.stopper());
+        self.session = Session::Editing(session.stopper());
         cx.notify();
         // Weak, so closing the binary drops the listing and this, which stops Ghidra.
         let listing = listing.downgrade();
@@ -147,10 +114,13 @@ impl Ghidra {
         listing: &WeakEntity<Listing>,
         cx: &mut Context<Self>,
     ) {
-        self.stopper = None;
+        if !matches!(self.session, Session::Editing(_)) {
+            return;
+        }
+        self.session = Session::Gone;
         self.status = match changes {
             Ok(changes) => {
-                self.session = Some(session);
+                self.session = Session::Idle(session);
                 Status::Edited(
                     listing
                         .update(cx, |listing, cx| {
@@ -162,7 +132,7 @@ impl Ghidra {
                 )
             }
             Err(EditError::Refused(why)) => {
-                self.session = Some(session);
+                self.session = Session::Idle(session);
                 Status::Failed(why.into())
             }
             Err(lost) => {

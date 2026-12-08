@@ -1,6 +1,6 @@
 // Keep the program open and make rêve's edits to it, one at a time, over the connection rêve
-// listens on. Usage: Serve.java <port>, with the token rêve expects first in REVE_SESSION_TOKEN,
-// since other users can read a process's arguments but not its environment.
+// listens on. Usage: Serve.java <port> <export|edit>, with the token rêve expects first in
+// REVE_SESSION_TOKEN, since other users can read a process's arguments but not its environment.
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Bookmark;
 import ghidra.program.model.listing.BookmarkManager;
@@ -9,6 +9,7 @@ import ghidra.program.model.listing.CommentType;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Instruction;
 import ghidra.program.model.symbol.Reference;
+import ghidra.program.model.symbol.ReferenceManager;
 import ghidra.program.model.symbol.SourceType;
 import ghidra.util.exception.InvalidInputException;
 import reve.engine.v1.Engine;
@@ -30,8 +31,9 @@ public class Serve extends Export {
 	public void run() throws Exception {
 		String[] args = getScriptArgs();
 		String token = System.getenv("REVE_SESSION_TOKEN");
-		if (args.length != 1 || token == null) {
-			throw new IllegalArgumentException("Usage: REVE_SESSION_TOKEN=<token> Serve.java <port>");
+		if (args.length != 2 || !List.of("export", "edit").contains(args[1]) || token == null) {
+			throw new IllegalArgumentException(
+				"Usage: REVE_SESSION_TOKEN=<token> Serve.java <port> <export|edit>");
 		}
 		// Headless runs a script in one transaction, which keeps the program from saving until the
 		// script ends. Each edit takes its own transaction and saves instead.
@@ -42,14 +44,29 @@ public class Serve extends Export {
 			OutputStream out = new BufferedOutputStream(socket.getOutputStream());
 			out.write((token + "\n").getBytes(StandardCharsets.UTF_8));
 			out.flush();
+			if (args[1].equals("export")) {
+				sendOnceSaved(collectProgram(currentProgram), out);
+			}
 			// rêve closing the connection ends the script, and Ghidra exits.
 			for (Engine.Edit edit; (edit = Engine.Edit.parseDelimitedFrom(in)) != null; ) {
 				apply(edit).writeDelimitedTo(out);
 				out.flush();
 			}
 		} finally {
+			// Headless would save an import a second time, as "<name>.0", since the name is taken.
+			currentProgram.setTemporary(true);
 			start();
 		}
+	}
+
+	// A program just imported is saved only after the script ends.
+	private void sendOnceSaved(Engine.Program program, OutputStream out) throws Exception {
+		if (!currentProgram.getDomainFile().isInWritableProject()) {
+			getState().getProject().getProjectData().getRootFolder()
+				.createFile(currentProgram.getName(), currentProgram, monitor);
+		}
+		program.writeDelimitedTo(out);
+		out.flush();
 	}
 
 	// Makes `edit` and saves the program, then decompiles again the functions whose C it changed.
@@ -109,8 +126,9 @@ public class Serve extends Export {
 				}
 			}
 		}
+		ReferenceManager references = currentProgram.getReferenceManager();
 		for (Function target : List.copyOf(named)) {
-			for (Reference reference : getReferencesTo(target.getEntryPoint())) {
+			for (Reference reference : references.getReferencesTo(target.getEntryPoint())) {
 				Function referrer = getFunctionContaining(reference.getFromAddress());
 				if (referrer != null) {
 					named.add(referrer);

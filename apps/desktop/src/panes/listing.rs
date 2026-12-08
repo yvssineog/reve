@@ -422,7 +422,7 @@ impl Listing {
                 let field = commenting.field.clone();
                 field.update(cx, |field, cx| field.set_readonly(false, cx));
             }
-            Status::Starting | Status::Ready | Status::Editing(_) => return,
+            Status::Ready | Status::Editing(_) => return,
         }
         cx.notify();
     }
