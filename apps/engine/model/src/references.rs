@@ -258,6 +258,7 @@ impl References {
             Site::Named(space, _) => (space.0 as usize) < spaces.len(),
             Site::EntryPoint | Site::Memory(_) => true,
         });
+        debug_assert!(references.len() <= u32::MAX as usize);
         let mut made: Vec<(Reference, u32)> = references.into_iter().zip(0..).collect();
         made.sort_unstable();
         let mut by_to: Vec<u32> = (0..made.len() as u32).collect();

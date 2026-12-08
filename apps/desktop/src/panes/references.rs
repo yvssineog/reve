@@ -51,9 +51,9 @@ impl References {
         rows.sort();
         let widest = rows
             .iter()
-            .map(|reference| listing.site_text(reference.from).len())
-            .fold(LOCATION_HEADING.len(), usize::max);
-        self.location_width = CHAR * widest as f32;
+            .map(|reference| listing.site_text(reference.from).chars().count())
+            .fold(LOCATION_HEADING.chars().count(), usize::max);
+        self.location_width = CHAR * (widest + 2) as f32;
         self.rows = rows;
         self.to = Some(to);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);

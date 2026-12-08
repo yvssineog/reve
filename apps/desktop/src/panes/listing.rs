@@ -264,10 +264,13 @@ impl Listing {
     }
 
     fn callee(&self, instruction: &Instruction) -> Option<&Function> {
+        if instruction.operands.contains(',') {
+            return None;
+        }
         let references = &self.program.references;
         let flow = references
             .flow(instruction.address)
-            .filter(|flow| !flow.kind.is_computed())?;
+            .filter(|flow| !flow.kind.is_computed() && flow.operand <= 0)?;
         self.function_at(flow.to)
     }
 
@@ -921,6 +924,19 @@ mod tests {
             "x8",
             "a computed call keeps its operands"
         );
+
+        let mut multi = program();
+        multi.functions[0].instructions[0].operands = "x0, 0x1010".into();
+        let multi = open(cx, multi);
+        cx.read(|cx| {
+            let listing = multi.read(cx);
+            let instruction = &listing.program().functions[0].instructions[0];
+            assert_eq!(
+                listing.operands(instruction),
+                "x0, 0x1010",
+                "a multi-operand branch keeps its non-target operands"
+            );
+        });
 
         let named = |cx: &mut TestAppContext, address| {
             listing.update(cx, |listing, cx| {

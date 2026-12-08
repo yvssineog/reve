@@ -143,6 +143,7 @@ public class Export extends GhidraScript {
 			result.addReferences(message);
 		}
 		for (Function function : program.getFunctionManager().getFunctions(true)) {
+			monitor.checkCancelled();
 			Address[] thunks = function.getFunctionThunkAddresses(false);
 			if (thunks == null) {
 				continue;
