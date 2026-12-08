@@ -43,13 +43,13 @@ The bundled JDK is under `.tools/java/temurin-25/`. The parser can use these pat
 
 Run `cargo run -p reve-desktop` to start the GPUI application. Opening a binary analyzes it with the bundled Ghidra, so run `scripts/bootstrap.py` first.
 
-Press `I` on the empty screen to pick a binary. Once Ghidra finishes, the workspace shows:
+Press `I` on the empty screen to pick a binary. Once Ghidra finishes, the cursor is where Ghidra's Listing would open: on the first of Ghidra's starting symbols the binary has, `main` first, else on its first executable code. The workspace shows:
 
-- Listing: every function's instructions with address, bytes, mnemonic, operands and end-of-line comment. A call or jump to a function names it after its namespaces, the way Ghidra's Listing writes `ghidra::Sleigh::reset`. Names shorten long template arguments to `<>` as Ghidra's Listing does, so `std::vector<>::~vector` reads as it does there. A call or jump to an imported function, through a thunk like its PLT entry, reads in the import hue, and so does that thunk's label, as Ghidra draws them. Arrows or `j`/`k` step one instruction, page keys a page, `ctrl-d`/`ctrl-u` half a screen, and `enter` or a double click follows the instruction's call or jump, or else the one instruction it refers to. A bar in the gutter marks a bookmark. Each function's label ends with Ghidra's `XREF[n]:` and up to 20 of the places that refer to it, each after the function it's in unless that's this one. Pressing one goes there. Above the label sit Ghidra's plate comment for the function, when it has one, and its signature as Ghidra's Listing writes it.
+- Listing: instructions with address, bytes, mnemonic, operands, EOL comments, and automatic string previews (`= "…"`, hidden while a manual comment is set). Function headers show plate comments, signatures, simplified template names, and clickable `XREF[n]:` lists; calls resolve qualified names and highlight imports. Navigate with arrows or `j`/`k`, page keys, `ctrl-d`/`ctrl-u`, and `enter` or double-click to follow references. A gutter bar marks bookmarks.
 - Decompile: the cursor's function as Ghidra's C, colored by Ghidra's syntax classes. The lines the cursor's instruction became are marked and scrolled into view, and pressing a line moves the cursor to its instruction.
-- Symbol Tree: Ghidra's Imports, then Functions, in the order Ghidra's Symbol Tree gives them. Imports holds each library Ghidra knows and, in each, its namespaces and imports, nested and ordered as Ghidra lists them, and any PLT entry renamed from its default name, which Ghidra files there too. Pressing that entry puts the Listing on it. It starts closed, as Ghidra's does. An import wears the import glyph in the import hue and, on the right, the name Ghidra imported it by when analysis has renamed it. Pressing an import lists the references to it in References, as Ghidra lists them at its PLT entry, where its calls and jumps go. The Listing stays where it is. Functions holds every function grouped by namespace, each namespace a folder inside its parent's, folders before functions and each by name. Unnamed `FUN_<address>` ones stay muted.
+- Symbol Tree: Ghidra's Imports (grouped by library and namespace, showing original names and opening References on click) and Functions (grouped by namespace, with unnamed `FUN_<address>` muted).
 - Functions: every function in address order with its address, decompiled signature and size.
-- References, in a tab between Functions and Bookmarks: press `X` or `⌘⇧F` to list Ghidra's references to where the cursor's instruction points. An instruction that points nowhere lists the references to itself, or to its function when nothing refers to it. Each row has the location the reference is made from, its function, the instruction there and Ghidra's Ref Type.
+- References, in a tab between Functions and Bookmarks: press `X` or `⌘⇧F` to list Ghidra's references to the cursor's target, instruction, or function, with source location, function, instruction, and Ref Type.
 - Bookmarks, in a tab beside References: every bookmarked instruction with its function and comment.
 
 Pressing a function in Symbol Tree or Functions, a reference in References, or a bookmark in Bookmarks, takes every pane to it.
@@ -76,10 +76,3 @@ cd apps/website && bun run dev
 ```
 
 Nx sits on top of Cargo and Bun. `bunx nx affected -t lint test build` checks only the projects a change touches. Cargo commands work without it.
-
-## TODO
-
-`reve-model` doesn't carry these yet, so the UI leaves them out:
-
-- The strings instructions load
-- The program's start address

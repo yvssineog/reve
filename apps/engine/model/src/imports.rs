@@ -205,6 +205,7 @@ mod tests {
                     operands: "qword ptr [0x006b9018]".into(),
                     bytes: vec![0; 6],
                     comment: None,
+                    strings: Vec::new(),
                 }]
             } else {
                 Vec::new()
@@ -227,6 +228,7 @@ mod tests {
             references: References::default(),
             imports: Imports::default(),
             sha256: [0; 32],
+            start: None,
         };
         let target = |thunks: &[u64]| {
             program.import_target(&Import {

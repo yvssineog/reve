@@ -31,6 +31,11 @@ pub struct Program {
     pub references: References,
     /// Ghidra's Imports, from the export or the latest rename.
     pub imports: Imports,
+    /// Where Ghidra's Listing puts the cursor in a program it has no last location for: the
+    /// first of Ghidra's starting symbols the program has, `main` first, else its lowest
+    /// executable address, else its lowest address. A rename can move it. `None` for a program
+    /// with no memory.
+    pub start: Option<Address>,
     /// SHA-256 of the binary's bytes Ghidra analyzed, which names the Ghidra
     /// project its edits go to. Zero until the analysis that read them sets it.
     pub sha256: [u8; 32],
@@ -146,6 +151,10 @@ pub struct Instruction {
     pub bytes: Vec<u8>,
     /// End-of-line comment, when the instruction has one.
     pub comment: Option<String>,
+    /// The lines of Ghidra's automatic end-of-line comment that show a string the instruction
+    /// refers to, in Ghidra's order, each as Ghidra writes it: `= "Error: "`. Ghidra shows none
+    /// while the instruction has a comment, so a comment edit changes them.
+    pub strings: Vec<String>,
 }
 
 /// A change the user asks the analysis engine to make to the program.
@@ -170,6 +179,10 @@ pub struct Changes {
     pub bookmarks: Vec<(Address, bool)>,
     /// Ghidra's Imports after a rename, which can change what they hold. None for other edits.
     pub imports: Option<Imports>,
+    /// Instructions whose comment changed, with the strings they show now.
+    pub strings: Vec<(Address, Vec<String>)>,
+    /// The program's start now, when the edit could move it.
+    pub start: Option<Address>,
 }
 
 /// A function's name and decompilation after an edit.
@@ -195,13 +208,13 @@ impl Program {
             }
         }
         for (address, comment) in &changes.comments {
-            let instruction = self
-                .functions
-                .iter_mut()
-                .flat_map(|function| &mut function.instructions)
-                .find(|instruction| instruction.address == *address);
-            if let Some(instruction) = instruction {
+            if let Some(instruction) = self.instruction_mut(*address) {
                 instruction.comment.clone_from(comment);
+            }
+        }
+        for (address, strings) in &changes.strings {
+            if let Some(instruction) = self.instruction_mut(*address) {
+                instruction.strings.clone_from(strings);
             }
         }
         for &(address, on) in &changes.bookmarks {
@@ -216,6 +229,16 @@ impl Program {
         if let Some(imports) = &changes.imports {
             self.imports.clone_from(imports);
         }
+        if changes.start.is_some() {
+            self.start = changes.start;
+        }
+    }
+
+    fn instruction_mut(&mut self, address: Address) -> Option<&mut Instruction> {
+        self.functions
+            .iter_mut()
+            .flat_map(|function| &mut function.instructions)
+            .find(|instruction| instruction.address == address)
     }
 }
 
@@ -235,12 +258,77 @@ mod tests {
                 operands: String::new(),
                 bytes: vec![0; 4],
                 comment: None,
+                strings: Vec::new(),
             }],
             namespace: Vec::new(),
             plate: None,
             signature: None,
             decompilation: None,
         }
+    }
+
+    #[test]
+    fn apply_takes_the_strings_ghidra_shows_now() {
+        let mut program = Program {
+            name: "demo".into(),
+            format: "ELF".into(),
+            architecture: "x86:LE:64:default".into(),
+            address_size_bits: 64,
+            functions: vec![function("FUN_1000", 0x1000)],
+            bookmarks: Vec::new(),
+            references: References::default(),
+            imports: Imports::default(),
+            sha256: [0; 32],
+            start: None,
+        };
+        program.functions[0].instructions[0].strings = vec!["= \"Error: \"".into()];
+
+        program.apply(&Changes {
+            comments: vec![(Address(0x1000), Some("checks the magic".into()))],
+            strings: vec![(Address(0x1000), Vec::new()), (Address(0x3000), Vec::new())],
+            ..Changes::default()
+        });
+        let instruction = &program.functions[0].instructions[0];
+        assert_eq!(instruction.comment.as_deref(), Some("checks the magic"));
+        assert!(instruction.strings.is_empty(), "a comment hides them");
+
+        program.apply(&Changes {
+            comments: vec![(Address(0x1000), None)],
+            strings: vec![(Address(0x1000), vec!["= \"Error: \"".into()])],
+            ..Changes::default()
+        });
+        assert_eq!(
+            program.functions[0].instructions[0].strings,
+            ["= \"Error: \""],
+            "removing the comment brings them back"
+        );
+    }
+
+    #[test]
+    fn apply_moves_the_start_only_when_told() {
+        let mut program = Program {
+            name: "demo".into(),
+            format: "ELF".into(),
+            architecture: "x86:LE:64:default".into(),
+            address_size_bits: 64,
+            functions: Vec::new(),
+            bookmarks: Vec::new(),
+            references: References::default(),
+            imports: Imports::default(),
+            sha256: [0; 32],
+            start: Some(Address(0x1000)),
+        };
+        program.apply(&Changes::default());
+        assert_eq!(
+            program.start,
+            Some(Address(0x1000)),
+            "no start is no change"
+        );
+        program.apply(&Changes {
+            start: Some(Address(0x2000)),
+            ..Changes::default()
+        });
+        assert_eq!(program.start, Some(Address(0x2000)));
     }
 
     #[test]
@@ -255,6 +343,7 @@ mod tests {
             references: References::default(),
             imports: Imports::default(),
             sha256: [0; 32],
+            start: None,
         };
         let decompilation = Decompilation {
             status: DecompilationStatus::Succeeded,
@@ -285,6 +374,8 @@ mod tests {
             comments: vec![(Address(0x1000), Some("checks the magic".into()))],
             bookmarks: vec![(Address(0x1000), false), (Address(0x2000), true)],
             imports: Some(imports.clone()),
+            strings: Vec::new(),
+            start: None,
         });
 
         assert_eq!(program.functions[0].name, "FUN_1000");

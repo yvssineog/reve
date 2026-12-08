@@ -81,6 +81,7 @@ pub fn into_model(message: wire::Program) -> Program {
         ),
         imports: imports_into_model(message.libraries),
         sha256: [0; 32],
+        start: message.start.map(Address),
     }
 }
 
@@ -115,6 +116,12 @@ pub(crate) fn changes_into_model(message: wire::Changes) -> Result<Changes, Stri
         imports: message
             .imports
             .map(|imports| imports_into_model(imports.libraries)),
+        strings: message
+            .strings
+            .into_iter()
+            .map(|at| (Address(at.address), at.lines))
+            .collect(),
+        start: message.start.map(Address),
     })
 }
 
@@ -210,6 +217,7 @@ fn instruction_into_model(message: wire::Instruction) -> Instruction {
         operands: message.operands,
         bytes: message.bytes,
         comment: message.comment,
+        strings: message.strings,
     }
 }
 
@@ -304,6 +312,7 @@ mod tests {
                     operands: "rax, rbx".into(),
                     bytes: vec![0x48, 0x89],
                     comment: None,
+                    strings: Vec::new(),
                 }],
                 decompilation: None,
                 plate: None,
@@ -315,6 +324,7 @@ mod tests {
             spaces: Vec::new(),
             namespaces: Vec::new(),
             libraries: Vec::new(),
+            start: None,
         }
     }
 
@@ -366,6 +376,28 @@ mod tests {
             Some("checks the magic")
         );
         assert_eq!(model.bookmarks, [Address(0x1000), Address(u64::MAX - 1)]);
+    }
+
+    #[test]
+    fn into_model_keeps_strings_in_ghidras_order() {
+        let mut message = sample_message();
+        let lines = ["= \"INT_AND\"", "= \"INT_SREM\"", "= \"\""];
+        message.functions[0].instructions[0].strings = lines.map(String::from).to_vec();
+
+        let model = into_model(message);
+
+        assert_eq!(model.functions[0].instructions[0].strings, lines);
+    }
+
+    #[test]
+    fn into_model_keeps_a_start_of_zero_apart_from_none() {
+        assert_eq!(into_model(sample_message()).start, None);
+        let mut message = sample_message();
+        message.start = Some(0);
+        assert_eq!(into_model(message).start, Some(Address(0)));
+        message = sample_message();
+        message.start = Some(0x413540);
+        assert_eq!(into_model(message).start, Some(Address(0x413540)));
     }
 
     #[test]
@@ -613,6 +645,17 @@ mod tests {
                     entries: Vec::new(),
                 }],
             }),
+            strings: vec![
+                wire::Strings {
+                    address: 0x1000,
+                    lines: Vec::new(),
+                },
+                wire::Strings {
+                    address: 0x1004,
+                    lines: vec!["= \"off\"".into(), "= \"on\"".into()],
+                },
+            ],
+            start: Some(0x415160),
         })
         .unwrap();
 
@@ -635,6 +678,14 @@ mod tests {
                 entries: Vec::new(),
             }]))
         );
+        assert_eq!(
+            changes.strings,
+            [
+                (Address(0x1000), Vec::new()),
+                (Address(0x1004), vec!["= \"off\"".into(), "= \"on\"".into()])
+            ]
+        );
+        assert_eq!(changes.start, Some(Address(0x415160)));
 
         let refused = changes_into_model(wire::Changes {
             error: Some("Duplicate name: parse".into()),

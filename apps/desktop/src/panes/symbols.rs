@@ -372,6 +372,7 @@ mod tests {
             references: References::default(),
             imports,
             sha256: [0; 32],
+            start: None,
         }
     }
 
@@ -474,6 +475,7 @@ mod tests {
                 operands: "qword ptr [0x6b9018]".into(),
                 bytes: vec![0; 6],
                 comment: None,
+                strings: Vec::new(),
             }],
             ..function("probe_name", &["<EXTERNAL>"], 0x1000)
         };

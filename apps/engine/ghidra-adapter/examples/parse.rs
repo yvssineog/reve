@@ -151,6 +151,7 @@ mod tests {
             references: reve_model::References::default(),
             imports: reve_model::Imports::default(),
             sha256: [0; 32],
+            start: None,
         };
         let mut summary = Vec::new();
 
@@ -221,6 +222,7 @@ mod tests {
             references: reve_model::References::default(),
             imports: reve_model::Imports::default(),
             sha256: [0; 32],
+            start: None,
         };
         let mut summary = Vec::new();
 

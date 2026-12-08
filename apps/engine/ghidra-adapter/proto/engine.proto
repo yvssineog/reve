@@ -40,6 +40,12 @@ message Program {
   // Ghidra's Imports: each library in the global namespace, in the order
   // Ghidra's Symbol Tree lists them.
   repeated Library libraries = 10;
+
+  // Where Ghidra's Listing puts the cursor in a program it has no last
+  // location for: the first of its starting symbols the program has, else the
+  // lowest executable address, else the lowest address. Absent for a program
+  // with no memory.
+  optional uint64 start = 11;
 }
 
 message Namespace {
@@ -202,6 +208,17 @@ message Instruction {
 
   // End-of-line comment, when the instruction has one.
   optional string comment = 6;
+
+  // The lines of Ghidra's automatic end-of-line comment that show a string
+  // this instruction refers to, in Ghidra's order and as Ghidra writes them:
+  // `= "Error: "`. Ghidra shows none while the instruction has a comment.
+  repeated string strings = 7;
+}
+
+// The strings Ghidra shows at an instruction, as Instruction.strings.
+message Strings {
+  uint64 address = 1;
+  repeated string lines = 2;
 }
 
 message Reference {
@@ -312,6 +329,12 @@ message Changes {
   // Ghidra's Imports after a rename, which can change what they hold. Absent
   // for other edits.
   Imports imports = 5;
+
+  // For each instruction in `comments`, the strings it shows now.
+  repeated Strings strings = 6;
+
+  // Program.start after a rename, which can move it.
+  optional uint64 start = 7;
 }
 
 message Imports {

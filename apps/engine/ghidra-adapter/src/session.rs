@@ -273,6 +273,19 @@ fn save_changes(
             instruction.comment = (!comment.text.is_empty()).then(|| comment.text.clone());
         }
     }
+    for strings in &changes.strings {
+        let instruction = program
+            .functions
+            .iter_mut()
+            .flat_map(|function| &mut function.instructions)
+            .find(|instruction| instruction.address == strings.address);
+        if let Some(instruction) = instruction {
+            instruction.strings.clone_from(&strings.lines);
+        }
+    }
+    if changes.start.is_some() {
+        program.start = changes.start;
+    }
     for bookmark in &changes.bookmarks {
         match (
             program.bookmarks.binary_search(&bookmark.address),
@@ -776,6 +789,86 @@ mod tests {
     }
 
     #[test]
+    fn save_changes_saves_what_apply_applies() {
+        let temp = TempDirectory::new("session-save-strings").unwrap();
+        let saved = temp.path().join("saved.pb");
+        let instruction = |address, strings: &[&str]| wire::Instruction {
+            address,
+            strings: strings.iter().map(|&line| line.into()).collect(),
+            ..wire::Instruction::default()
+        };
+        let program = wire::Program {
+            functions: vec![wire::Function {
+                name: "FUN_00001000".into(),
+                entry: 0x1000,
+                instructions: vec![
+                    instruction(0x1000, &[]),
+                    instruction(0x1004, &["= \"Error: \""]),
+                ],
+                ..wire::Function::default()
+            }],
+            bookmarks: vec![0x1000],
+            start: Some(0x1004),
+            ..wire::Program::default()
+        };
+        let strings = |address, lines: &[&str]| wire::Strings {
+            address,
+            lines: lines.iter().map(|&line| line.into()).collect(),
+        };
+        let changes = wire::Changes {
+            functions: vec![wire::Function {
+                name: "parse".into(),
+                entry: 0x1000,
+                decompilation: Some(wire::Decompilation::default()),
+                ..wire::Function::default()
+            }],
+            comments: vec![
+                wire::Comment {
+                    address: 0x1000,
+                    text: String::new(),
+                },
+                wire::Comment {
+                    address: 0x1004,
+                    text: "checks the magic".into(),
+                },
+            ],
+            bookmarks: vec![wire::Bookmark {
+                address: 0x1004,
+                on: true,
+            }],
+            imports: Some(wire::Imports {
+                libraries: vec![wire::Library {
+                    name: "<EXTERNAL>".into(),
+                    ..wire::Library::default()
+                }],
+            }),
+            strings: vec![
+                strings(0x1000, &["= \"off\"", "= \"on\""]),
+                strings(0x1004, &[]),
+            ],
+            start: Some(0x1000),
+            ..wire::Changes::default()
+        };
+
+        save_changes(&saved, program.clone(), &changes).unwrap();
+
+        let saved = crate::export::read_export(&saved).unwrap();
+        let instructions = &saved.functions[0].instructions;
+        assert_eq!(instructions[0].strings, ["= \"off\"", "= \"on\""]);
+        assert!(
+            instructions[1].strings.is_empty(),
+            "the comment hides the string, as in a fresh export"
+        );
+        assert_eq!(saved.start, Some(Address(0x1000)));
+        let mut applied = crate::export::into_model(program);
+        applied.apply(&crate::export::changes_into_model(changes).unwrap());
+        assert!(
+            saved == applied,
+            "the saved export holds every change, as the open program does"
+        );
+    }
+
+    #[test]
     fn start_reports_a_ghidra_that_exits_before_connecting() {
         let (_temp, config, project) = setup("fail");
 
@@ -935,6 +1028,65 @@ mod tests {
                 name: String::new(),
             })
             .unwrap();
+        let (loads, strings) = program
+            .functions
+            .iter()
+            .flat_map(|function| &function.instructions)
+            .find(|instruction| !instruction.strings.is_empty() && instruction.address != at)
+            .map(|instruction| (instruction.address, instruction.strings.clone()))
+            .expect("some instruction loads a string");
+        let hidden = session
+            .edit(&Edit::Comment {
+                address: loads,
+                text: "hides the strings".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            hidden.strings,
+            [(loads, Vec::new())],
+            "a comment hides them"
+        );
+        let shown = session
+            .edit(&Edit::Comment {
+                address: loads,
+                text: String::new(),
+            })
+            .unwrap();
+        assert_eq!(
+            shown.strings,
+            [(loads, strings.clone())],
+            "removing it brings them back"
+        );
+        let starts = program.start.expect("the binary has a start");
+        assert_ne!(callee.entry, starts, "the callee isn't the start");
+        assert_eq!(
+            renamed.start,
+            Some(starts),
+            "renaming another function leaves the start alone"
+        );
+        let opener = program
+            .functions
+            .iter()
+            .find(|function| function.entry == starts)
+            .expect("a function starts there");
+        let moved = session
+            .edit(&Edit::Rename {
+                entry: starts,
+                name: "reve_moved".into(),
+            })
+            .unwrap();
+        assert!(
+            moved.start.is_some_and(|start| start != starts),
+            "the next starting symbol: {:?}",
+            moved.start
+        );
+        let back = session
+            .edit(&Edit::Rename {
+                entry: starts,
+                name: opener.name.clone(),
+            })
+            .unwrap();
+        assert_eq!(back.start, Some(starts), "naming it back moves it back");
         session
             .edit(&Edit::Rename {
                 entry: callee.entry,
@@ -955,6 +1107,14 @@ mod tests {
                 Some("checks the magic")
             );
             assert!(program.bookmarks.contains(&at));
+            let loading = program
+                .functions
+                .iter()
+                .flat_map(|function| &function.instructions)
+                .find(|instruction| instruction.address == loads)
+                .unwrap();
+            assert_eq!(loading.strings, strings);
+            assert_eq!(program.start, Some(starts));
         };
         check(adapter.analyze(&input).unwrap());
         let saved = adapter.analyze(&input).unwrap();

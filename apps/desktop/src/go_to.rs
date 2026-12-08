@@ -173,6 +173,7 @@ mod tests {
             operands: String::new(),
             bytes: vec![0; 4],
             comment: None,
+            strings: Vec::new(),
         };
         Function {
             name: name.into(),
@@ -242,6 +243,7 @@ mod tests {
                 ],
             }]),
             sha256: [0; 32],
+            start: None,
         };
 
         let found: Vec<_> = imported(&program, "STR")

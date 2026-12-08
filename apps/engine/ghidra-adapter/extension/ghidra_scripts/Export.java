@@ -1,5 +1,7 @@
 // Export the analyzed program currently open in Ghidra as a reve.engine.v1.Program.
 import ghidra.app.script.GhidraScript;
+import ghidra.app.util.EolComments;
+import ghidra.app.util.viewer.field.EolExtraCommentsOption;
 import ghidra.app.decompiler.ClangLine;
 import ghidra.app.decompiler.ClangToken;
 import ghidra.app.decompiler.ClangTokenGroup;
@@ -13,10 +15,12 @@ import ghidra.app.util.viewer.field.CommentUtils;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
+import ghidra.program.model.data.StringDataInstance;
 import ghidra.program.model.listing.Bookmark;
 import ghidra.program.model.listing.BookmarkType;
 import ghidra.program.model.listing.CodeUnit;
 import ghidra.program.model.listing.CommentType;
+import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.FunctionIterator;
 import ghidra.program.model.listing.FunctionSignature;
@@ -52,10 +56,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -64,6 +71,17 @@ import java.util.stream.Stream;
 public class Export extends GhidraScript {
 	private static final int DECOMPILATION_TIMEOUT_SECONDS = 30;
 	private static final String ORDINAL_PREFIX = "Ordinal_";
+	// EolCommentFieldFactory's registered "Maximum Lines", EolCommentFieldFactory.java 97 in
+	// Ghidra 12.2, and BrowserCodeUnitFormatOptions' "Follow Read or Indirect Pointer
+	// References", BrowserCodeUnitFormatOptions.java 139.
+	private static final int EOL_LINES = 6;
+	private static final boolean OPERANDS_FOLLOW_POINTERS = true;
+	// ProgramStartingLocationOptions.DEFAULT_STARTING_SYMBOLS, which is private:
+	// ProgramStartingLocationOptions.java 62-63 in Ghidra 12.2.
+	private static final List<String> STARTING_SYMBOLS = List.of(
+		"main.main", "main", "wmain", "WinMain", "wWinMain", "DriverEntry", "libc_start_main",
+		"WinMainStartup", "start", "entry");
+	private static final List<String> STARTING_PREFIXES = List.of("", "_", "__");
 
 	@Override
 	public void run() throws Exception {
@@ -117,6 +135,10 @@ public class Export extends GhidraScript {
 		}
 		addReferences(program, result);
 		result.addAllLibraries(libraries(program));
+		Address start = startAddress(program);
+		if (start != null) {
+			result.setStart(start.getUnsignedOffset());
+		}
 		return result.addAllBookmarks(bookmarks(program)).build();
 	}
 
@@ -685,6 +707,98 @@ public class Export extends GhidraScript {
 		if (comment != null) {
 			result.setComment(comment);
 		}
+		result.addAllStrings(strings(instruction));
 		return result.build();
+	}
+
+	// The lines of Ghidra's automatic end-of-line comment at `instruction` that show a string it
+	// refers to, in Ghidra's order. EolComments, built as EolCommentFieldFactory.getField builds it
+	// with default options (EolCommentFieldFactory.java 255-256 in Ghidra 12.2), decides which
+	// show: none while the instruction has a comment. `previews` only picks the string lines out
+	// of the rest, from the references EolComments reads (every address of the instruction,
+	// EolComments.java 192-212) written the way it writes them (EolComments.java 318-362).
+	protected List<String> strings(Instruction instruction) {
+		Listing listing = instruction.getProgram().getListing();
+		ReferenceManager references = instruction.getProgram().getReferenceManager();
+		Address min = instruction.getMinAddress();
+		Address max = instruction.getMaxAddress();
+		Set<String> previews = null;
+		for (Address from : references.getReferenceSourceIterator(min, true)) {
+			if (!from.getAddressSpace().equals(max.getAddressSpace()) || from.compareTo(max) > 0) {
+				break;
+			}
+			for (Reference reference : references.getReferencesFrom(from)) {
+				if (!reference.isMemoryReference() || reference.getReferenceType().isFlow()) {
+					continue;
+				}
+				String preview = stringPreview(listing, references, reference.getToAddress());
+				if (preview != null) {
+					if (previews == null) {
+						previews = new HashSet<>();
+					}
+					previews.add("= " + preview);
+				}
+			}
+		}
+		if (previews == null) {
+			return List.of();
+		}
+		List<String> shown = new ArrayList<>(new EolComments(
+			instruction, OPERANDS_FOLLOW_POINTERS, EOL_LINES, new EolExtraCommentsOption())
+			.getAutomaticComment());
+		shown.retainAll(previews);
+		return shown;
+	}
+
+	private static String stringPreview(Listing listing, ReferenceManager references, Address to) {
+		Data data = listing.getDataContaining(to);
+		if (data == null) {
+			return null;
+		}
+		if (StringDataInstance.isString(data)) {
+			return formatStringData(data, to);
+		}
+		if (OPERANDS_FOLLOW_POINTERS && data.isPointer()) {
+			Reference primary = references.getPrimaryReferenceFrom(data.getMinAddress(), 0);
+			if (primary != null && primary.isMemoryReference()) {
+				Address target = primary.getToAddress();
+				Data pointed = listing.getDataContaining(target);
+				if (StringDataInstance.isString(pointed)) {
+					return formatStringData(pointed, target);
+				}
+			}
+		}
+		return null;
+	}
+
+	private static String formatStringData(Data data, Address to) {
+		return to.equals(data.getMinAddress())
+			? data.getDefaultValueRepresentation()
+			: StringDataInstance.getStringDataInstance(data)
+				.getByteOffcut((int) to.subtract(data.getMinAddress()))
+				.getStringRepresentation();
+	}
+
+	// Where Ghidra's CodeBrowser puts the cursor in a program it has no last location for, with
+	// default options (ProgramStartingLocationPlugin.getStartingProgramLocation,
+	// ProgramStartingLocationPlugin.java 209-292 in Ghidra 12.2): the lowest label or function in
+	// the global namespace named after the first starting symbol the program has, each tried bare,
+	// then after "_", then after "__"; else the lowest executable address; else the lowest
+	// address, where its Listing sits. Null for a program with no memory. The plugin needs a
+	// PluginTool, which headless has none of.
+	// ponytail: an overlay's address reads as its offset, as function entries do; export the space
+	// if a binary starts in one.
+	protected Address startAddress(Program program) {
+		SymbolTable symbols = program.getSymbolTable();
+		for (String name : STARTING_SYMBOLS) {
+			for (String prefix : STARTING_PREFIXES) {
+				List<Symbol> named = symbols.getLabelOrFunctionSymbols(prefix + name, null);
+				if (!named.isEmpty()) {
+					return Collections.min(named, Comparator.comparing(Symbol::getAddress)).getAddress();
+				}
+			}
+		}
+		AddressSetView executable = program.getMemory().getExecuteSet();
+		return executable.isEmpty() ? program.getMinAddress() : executable.getMinAddress();
 	}
 }

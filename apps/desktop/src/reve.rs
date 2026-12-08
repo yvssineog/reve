@@ -947,6 +947,7 @@ mod tests {
             operands: String::new(),
             bytes: vec![0; 4],
             comment: None,
+            strings: Vec::new(),
         };
         Program {
             name: "demo".into(),
@@ -967,6 +968,7 @@ mod tests {
             references: reve_model::References::default(),
             imports: reve_model::Imports::default(),
             sha256: [0; 32],
+            start: None,
         }
     }
 
@@ -1105,6 +1107,7 @@ mod tests {
                     operands: "qword ptr [0x6b9018]".into(),
                     bytes: vec![0; 6],
                     comment: None,
+                    strings: Vec::new(),
                 }],
                 namespace: vec!["<EXTERNAL>".into()],
                 plate: None,
