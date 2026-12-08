@@ -73,6 +73,16 @@ impl ProjectDir {
             .map_err(|source| ParserError::ProjectDirectory { path, source })
     }
 
+    /// Look up an existing `<projects_dir>/binaries/<hex>` without creating it.
+    pub(crate) fn existing(projects_dir: &Path, hex: &str) -> Option<Self> {
+        let path = projects_dir
+            .join("binaries")
+            .join(hex)
+            .canonicalize()
+            .ok()?;
+        Some(Self { path })
+    }
+
     /// The binary's lease, or `None` while another window or rêve holds it. Never blocks.
     pub(crate) fn lease(&self) -> Result<Option<Lease>, ParserError> {
         let path = self.path.join(LEASE);

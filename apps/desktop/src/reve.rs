@@ -5,7 +5,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_ghidra_adapter::{CancellationToken, GhidraAdapter, GhidraConfig, Opened, ParserError};
+use reve_ghidra_adapter::{CancellationToken, ParserError};
 use reve_model::{Address, EngineSession, Program};
 
 use crate::ShowReferences;
@@ -362,7 +362,8 @@ impl Reve {
         }
     }
 
-    // Runs Ghidra on `binary` off the main thread, then shows the result.
+    // Opens `binary` off the main thread (instantly via `reve-native` on cold x86-64 ELF opens
+    // while Ghidra finishes in the background), then shows the result.
     fn analyze(
         binary: PathBuf,
         name: SharedString,
@@ -372,11 +373,8 @@ impl Reve {
         cx: &mut Context<Self>,
     ) {
         let analysis = cx.background_spawn(async move {
-            match GhidraAdapter::new(GhidraConfig::from_environment()).open(binary, &cancellation) {
-                Ok(Opened { program, session }) => (
-                    Ok(program),
-                    Some(Box::new(session) as Box<dyn EngineSession>),
-                ),
+            match crate::hybrid::open_binary(binary, &cancellation) {
+                Ok((program, session)) => (Ok(program), Some(session)),
                 Err(error) => (Err(error), None),
             }
         });

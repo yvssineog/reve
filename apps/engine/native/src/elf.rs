@@ -471,14 +471,44 @@ impl LoadedElf {
         seg.contains(addr).then_some(seg)
     }
 
+    /// Find the allocated ELF section containing `addr`.
+    pub fn section_at(&self, addr: u64) -> Option<&Section> {
+        let ix = self
+            .sections
+            .partition_point(|s| s.vaddr <= addr)
+            .checked_sub(1)?;
+        let sec = &self.sections[ix];
+        (addr >= sec.vaddr && addr < sec.vaddr.saturating_add(sec.size)).then_some(sec)
+    }
+
     /// Whether `addr` lies in any loaded `PT_LOAD` segment.
     pub fn contains(&self, addr: u64) -> bool {
         self.segment_at(addr).is_some()
     }
 
-    /// Whether `addr` lies in an executable `PT_LOAD` segment.
+    /// Whether `addr` lies in executable code (preferring `SHF_EXECINSTR` section headers over
+    /// `PT_LOAD` segment flags because `.rodata` frequently shares the `PF_R|PF_X` segment).
     pub fn is_executable(&self, addr: u64) -> bool {
-        self.segment_at(addr).is_some_and(|seg| seg.exec)
+        if !self.sections.is_empty() {
+            self.section_at(addr).is_some_and(|sec| sec.exec)
+        } else {
+            self.segment_at(addr).is_some_and(|seg| seg.exec)
+        }
+    }
+
+    /// Whether `addr` lies in readable non-executable data memory (e.g., `.rodata`, `.data`).
+    pub fn is_readable_data(&self, addr: u64) -> bool {
+        let Some(seg) = self.segment_at(addr) else {
+            return false;
+        };
+        if !seg.read {
+            return false;
+        }
+        if !self.sections.is_empty() {
+            self.section_at(addr).is_some_and(|sec| !sec.exec)
+        } else {
+            !seg.exec
+        }
     }
 
     /// Find a section by name.

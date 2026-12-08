@@ -67,6 +67,28 @@ impl GhidraAdapter {
         Self { config }
     }
 
+    /// Whether `input` already has a readable saved export on disk so [`Self::open`] can return
+    /// immediately without waiting on Ghidra analysis.
+    pub fn is_cached(&self, input: impl AsRef<Path>) -> bool {
+        let Ok(input) = fs::canonicalize(input.as_ref()) else {
+            return false;
+        };
+        let Ok(digest) = digest(&input) else {
+            return false;
+        };
+        let Some(projects) = ProjectDir::existing(&self.config.projects_dir, &hex(&digest)) else {
+            return false;
+        };
+        let Ok(Some((kept, _))) = projects.kept() else {
+            return false;
+        };
+        let Some(exports) = SavedExports::new(&self.config, &digest) else {
+            return false;
+        };
+        let stem = hex(&exports.key.clone().chain_update(kept.attempt()).finalize());
+        exports.directory.join(format!("{stem}.pb")).is_file()
+    }
+
     /// Open `input` for one window, and return once its program can be shown: before Ghidra
     /// has decompiled it, unless a saved export had it whole.
     ///
