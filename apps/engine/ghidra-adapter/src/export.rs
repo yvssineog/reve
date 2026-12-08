@@ -5,8 +5,9 @@ use std::{fs, io, path::Path};
 use prost::Message;
 use reve_model::{
     Address, Changes, Decompilation, DecompilationStatus, Function, FunctionChange, Instruction,
-    Line, Program, Reference, ReferenceKind, References, Site, Space, Token, TokenKind,
+    Line, Program, Reference, ReferenceKind, References, Signature, Site, Space, Token, TokenKind,
 };
+use reve_model::{Import, Imports, Library, LibraryEntry};
 
 use crate::proto::reve::engine::v1 as wire;
 
@@ -58,6 +59,7 @@ pub fn read_export(path: impl AsRef<Path>) -> Result<Program, ExportError> {
 
 /// Convert generated protobuf wire types into the model shared with the UI.
 pub fn into_model(message: wire::Program) -> Program {
+    let namespaces = namespace_paths(message.namespaces);
     Program {
         name: message.name,
         format: message.format,
@@ -66,7 +68,7 @@ pub fn into_model(message: wire::Program) -> Program {
         functions: message
             .functions
             .into_iter()
-            .map(function_into_model)
+            .map(|function| function_into_model(function, &namespaces))
             .collect(),
         bookmarks: message.bookmarks.into_iter().map(Address).collect(),
         references: References::new(
@@ -77,7 +79,9 @@ pub fn into_model(message: wire::Program) -> Program {
                 .collect(),
             message.spaces,
         ),
+        imports: imports_into_model(message.libraries),
         sha256: [0; 32],
+        start: message.start.map(Address),
     }
 }
 
@@ -109,12 +113,40 @@ pub(crate) fn changes_into_model(message: wire::Changes) -> Result<Changes, Stri
             .into_iter()
             .map(|bookmark| (Address(bookmark.address), bookmark.on))
             .collect(),
+        imports: message
+            .imports
+            .map(|imports| imports_into_model(imports.libraries)),
+        strings: message
+            .strings
+            .into_iter()
+            .map(|at| (Address(at.address), at.lines))
+            .collect(),
+        start: message.start.map(Address),
     })
 }
 
-fn function_into_model(message: wire::Function) -> Function {
+fn namespace_paths(namespaces: Vec<wire::Namespace>) -> Vec<Vec<String>> {
+    let mut paths: Vec<Vec<String>> = Vec::with_capacity(namespaces.len());
+    for namespace in namespaces {
+        let mut path = namespace
+            .parent
+            .and_then(|parent| paths.get(parent as usize))
+            .cloned()
+            .unwrap_or_default();
+        path.push(namespace.name);
+        paths.push(path);
+    }
+    paths
+}
+
+fn function_into_model(message: wire::Function, namespaces: &[Vec<String>]) -> Function {
     Function {
         name: message.name,
+        namespace: message
+            .namespace
+            .and_then(|ix| namespaces.get(ix as usize))
+            .cloned()
+            .unwrap_or_default(),
         entry: Address(message.entry),
         size: message.size,
         instructions: message
@@ -122,6 +154,11 @@ fn function_into_model(message: wire::Function) -> Function {
             .into_iter()
             .map(instruction_into_model)
             .collect(),
+        plate: message.plate,
+        signature: message.signature.map(|signature| Signature {
+            head: signature.head,
+            parameters: signature.parameters,
+        }),
         decompilation: message.decompilation.map(decompilation_into_model),
     }
 }
@@ -180,6 +217,7 @@ fn instruction_into_model(message: wire::Instruction) -> Instruction {
         operands: message.operands,
         bytes: message.bytes,
         comment: message.comment,
+        strings: message.strings,
     }
 }
 
@@ -205,6 +243,40 @@ fn reference_into_model(message: wire::Reference) -> Option<Reference> {
         to,
         kind: kind_into_model(message.kind),
     })
+}
+
+fn imports_into_model(libraries: Vec<wire::Library>) -> Imports {
+    Imports::new(libraries.into_iter().map(library_into_model).collect())
+}
+
+fn library_into_model(message: wire::Library) -> Library {
+    use wire::library_entry::Entry;
+    Library {
+        name: message.name,
+        entries: message
+            .entries
+            .into_iter()
+            .filter_map(|entry| match entry.entry? {
+                Entry::Namespace(inner) => Some(LibraryEntry::Namespace(library_into_model(inner))),
+                Entry::Import(import) => Some(LibraryEntry::Import(import_into_model(import))),
+                Entry::Symbol(symbol) => Some(LibraryEntry::Symbol {
+                    name: symbol.name,
+                    address: Address(symbol.address),
+                }),
+            })
+            .collect(),
+    }
+}
+
+fn import_into_model(message: wire::Import) -> Import {
+    let mut thunks: Vec<Address> = message.thunks.into_iter().map(Address).collect();
+    thunks.sort_unstable();
+    thunks.dedup();
+    Import {
+        name: message.name,
+        original: message.original,
+        thunks,
+    }
 }
 
 fn kind_into_model(kind: i32) -> ReferenceKind {
@@ -240,12 +312,19 @@ mod tests {
                     operands: "rax, rbx".into(),
                     bytes: vec![0x48, 0x89],
                     comment: None,
+                    strings: Vec::new(),
                 }],
                 decompilation: None,
+                plate: None,
+                signature: None,
+                namespace: None,
             }],
             bookmarks: Vec::new(),
             references: Vec::new(),
             spaces: Vec::new(),
+            namespaces: Vec::new(),
+            libraries: Vec::new(),
+            start: None,
         }
     }
 
@@ -297,6 +376,163 @@ mod tests {
             Some("checks the magic")
         );
         assert_eq!(model.bookmarks, [Address(0x1000), Address(u64::MAX - 1)]);
+    }
+
+    #[test]
+    fn into_model_keeps_strings_in_ghidras_order() {
+        let mut message = sample_message();
+        let lines = ["= \"INT_AND\"", "= \"INT_SREM\"", "= \"\""];
+        message.functions[0].instructions[0].strings = lines.map(String::from).to_vec();
+
+        let model = into_model(message);
+
+        assert_eq!(model.functions[0].instructions[0].strings, lines);
+    }
+
+    #[test]
+    fn into_model_keeps_a_start_of_zero_apart_from_none() {
+        assert_eq!(into_model(sample_message()).start, None);
+        let mut message = sample_message();
+        message.start = Some(0);
+        assert_eq!(into_model(message).start, Some(Address(0)));
+        message = sample_message();
+        message.start = Some(0x413540);
+        assert_eq!(into_model(message).start, Some(Address(0x413540)));
+    }
+
+    #[test]
+    fn into_model_reads_namespace_paths_plates_and_signatures() {
+        let mut message = sample_message();
+        let namespace = |name: &str, parent| wire::Namespace {
+            name: name.into(),
+            parent,
+        };
+        message.namespaces = vec![
+            namespace("ghidra", None),
+            namespace("Sleigh", Some(0)),
+            namespace("ahead", Some(3)),
+            namespace("std", None),
+        ];
+        let function = |namespace| wire::Function {
+            namespace,
+            ..message.functions[0].clone()
+        };
+        message.functions = vec![
+            wire::Function {
+                plate: Some("ghidra::Sleigh::reset".into()),
+                signature: Some(wire::Signature {
+                    head: "int __stdcall ".into(),
+                    parameters: "EVP_PKEY_CTX * ctx".into(),
+                }),
+                ..function(Some(1))
+            },
+            function(None),
+            function(Some(2)),
+            function(Some(4)),
+        ];
+
+        let model = into_model(message);
+
+        let namespaces: Vec<_> = model
+            .functions
+            .iter()
+            .map(|f| f.namespace.clone())
+            .collect();
+        assert_eq!(
+            namespaces,
+            [vec!["ghidra", "Sleigh"], vec![], vec!["ahead"], vec![]],
+            "a parent that isn't earlier, or an index past the table, reads as the global namespace"
+        );
+        assert_eq!(
+            model.functions[0].plate.as_deref(),
+            Some("ghidra::Sleigh::reset")
+        );
+        assert_eq!(model.functions[1].plate, None);
+        assert_eq!(
+            model.functions[0].signature,
+            Some(Signature {
+                head: "int __stdcall ".into(),
+                parameters: "EVP_PKEY_CTX * ctx".into(),
+            })
+        );
+        assert_eq!(
+            model.functions[1].signature, None,
+            "an older export has none"
+        );
+    }
+
+    #[test]
+    fn into_model_reads_imports_as_ghidra_nests_them() {
+        use wire::library_entry::Entry;
+        let import = |name: &str, original: Option<&str>, thunks: &[u64]| wire::LibraryEntry {
+            entry: Some(Entry::Import(wire::Import {
+                name: name.into(),
+                original: original.map(str::to_owned),
+                thunks: thunks.to_vec(),
+            })),
+        };
+        let mut message = sample_message();
+        message.libraries = vec![
+            wire::Library {
+                name: "<EXTERNAL>".into(),
+                entries: vec![
+                    import("sqrt", None, &[0x404790]),
+                    wire::LibraryEntry {
+                        entry: Some(Entry::Namespace(wire::Library {
+                            name: "std".into(),
+                            entries: vec![import("operator.delete", Some("_ZdlPv"), &[])],
+                        })),
+                    },
+                    wire::LibraryEntry { entry: None },
+                    import("strlen", None, &[0x6be120, 0x4047a0, 0x4047a0]),
+                    wire::LibraryEntry {
+                        entry: Some(Entry::Symbol(wire::LibrarySymbol {
+                            name: "probe_name".into(),
+                            address: 0x4043d0,
+                        })),
+                    },
+                ],
+            },
+            wire::Library {
+                name: "libc.so.6".into(),
+                entries: Vec::new(),
+            },
+        ];
+
+        let model = into_model(message);
+
+        let import = |name: &str, original: Option<&str>, thunks: &[u64]| {
+            LibraryEntry::Import(Import {
+                name: name.into(),
+                original: original.map(str::to_owned),
+                thunks: thunks.iter().copied().map(Address).collect(),
+            })
+        };
+        assert_eq!(
+            model.imports.libraries(),
+            [
+                Library {
+                    name: "<EXTERNAL>".into(),
+                    entries: vec![
+                        import("sqrt", None, &[0x404790]),
+                        LibraryEntry::Namespace(Library {
+                            name: "std".into(),
+                            entries: vec![import("operator.delete", Some("_ZdlPv"), &[])],
+                        }),
+                        import("strlen", None, &[0x4047a0, 0x6be120]),
+                        LibraryEntry::Symbol {
+                            name: "probe_name".into(),
+                            address: Address(0x4043d0),
+                        },
+                    ],
+                },
+                Library {
+                    name: "libc.so.6".into(),
+                    entries: Vec::new(),
+                },
+            ],
+            "in the order given, an entry with neither dropped, thunks ascending and unique"
+        );
     }
 
     #[test]
@@ -403,6 +639,23 @@ mod tests {
                 address: 0x1000,
                 on: true,
             }],
+            imports: Some(wire::Imports {
+                libraries: vec![wire::Library {
+                    name: "<EXTERNAL>".into(),
+                    entries: Vec::new(),
+                }],
+            }),
+            strings: vec![
+                wire::Strings {
+                    address: 0x1000,
+                    lines: Vec::new(),
+                },
+                wire::Strings {
+                    address: 0x1004,
+                    lines: vec!["= \"off\"".into(), "= \"on\"".into()],
+                },
+            ],
+            start: Some(0x415160),
         })
         .unwrap();
 
@@ -418,6 +671,21 @@ mod tests {
             "empty text is no comment"
         );
         assert_eq!(changes.bookmarks, [(Address(0x1000), true)]);
+        assert_eq!(
+            changes.imports,
+            Some(Imports::new(vec![Library {
+                name: "<EXTERNAL>".into(),
+                entries: Vec::new(),
+            }]))
+        );
+        assert_eq!(
+            changes.strings,
+            [
+                (Address(0x1000), Vec::new()),
+                (Address(0x1004), vec!["= \"off\"".into(), "= \"on\"".into()])
+            ]
+        );
+        assert_eq!(changes.start, Some(Address(0x415160)));
 
         let refused = changes_into_model(wire::Changes {
             error: Some("Duplicate name: parse".into()),

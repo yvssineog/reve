@@ -141,12 +141,17 @@ mod tests {
                     entry: Address(index),
                     size: 3,
                     instructions: Vec::new(),
+                    namespace: Vec::new(),
+                    plate: None,
+                    signature: None,
                     decompilation: None,
                 })
                 .collect(),
             bookmarks: Vec::new(),
             references: reve_model::References::default(),
+            imports: reve_model::Imports::default(),
             sha256: [0; 32],
+            start: None,
         };
         let mut summary = Vec::new();
 
@@ -170,6 +175,9 @@ mod tests {
             entry: Address(0),
             size: 0,
             instructions: Vec::new(),
+            namespace: Vec::new(),
+            plate: None,
+            signature: None,
             decompilation,
         };
         let program = Program {
@@ -212,7 +220,9 @@ mod tests {
             ],
             bookmarks: Vec::new(),
             references: reve_model::References::default(),
+            imports: reve_model::Imports::default(),
             sha256: [0; 32],
+            start: None,
         };
         let mut summary = Vec::new();
 

@@ -98,7 +98,7 @@ impl References {
                 instruction.mnemonic.as_str(),
                 listing.operands(instruction),
             ),
-            None => ("", "", ""),
+            None => ("", "", "".into()),
         };
         let location = listing.site_text(reference.from);
         let row = h_flex()
@@ -121,7 +121,7 @@ impl References {
                             .text_color(palette.mnemonic)
                             .child(mnemonic.to_owned()),
                     )
-                    .child(div().min_w_0().truncate().child(operands.to_owned())),
+                    .child(div().min_w_0().truncate().child(operands.into_owned())),
             )
             .child(
                 div()
