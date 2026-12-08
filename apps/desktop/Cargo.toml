@@ -17,6 +17,7 @@ tempfile = "3"
 reve-ghidra-adapter = { path = "../engine/ghidra-adapter" }
 reve-model = { path = "../engine/model" }
 reve-native = { path = "../engine/native" }
+reve-sleigh-decompiler = { path = "../engine/sleigh-decompiler" }
 
 [dev-dependencies]
 # gpui-kit's GPUI with its test support: TestAppContext and #[gpui::test]. The bare 0.3

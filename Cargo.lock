@@ -6260,6 +6260,7 @@ dependencies = [
  "reve-ghidra-adapter",
  "reve-model",
  "reve-native",
+ "reve-sleigh-decompiler",
  "serde",
  "serde_json",
  "tempfile",
@@ -6295,6 +6296,19 @@ dependencies = [
  "reve-model",
  "rustc-demangle",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "reve-sleigh-decompiler"
+version = "0.1.0"
+dependencies = [
+ "dirs 7.0.0",
+ "reve-ghidra-adapter",
+ "reve-model",
+ "reve-native",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

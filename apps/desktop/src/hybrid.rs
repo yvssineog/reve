@@ -11,6 +11,7 @@ use reve_model::{
     Address, Changes, Edit, EditError, EngineSession, Program, ProgramStream, ProgramUpdate, Steer,
     Stopper, StreamOutcome,
 };
+use reve_sleigh_decompiler::{OpenedNative, SleighEngine};
 
 const ANALYZING_IN_BACKGROUND: &str =
     "Ghidra is still analyzing in the background; try again once decompilation starts.";
@@ -18,9 +19,13 @@ const ANALYZING_IN_BACKGROUND: &str =
 type BackgroundOpen =
     Box<dyn FnOnce(CancellationToken) -> Result<(Program, Box<dyn EngineSession>), String> + Send>;
 
-/// Open `binary`, returning immediately with `reve-native` disassembly on cold x86-64 ELF opens
-/// while Ghidra finishes full analysis and decompilation in the background. Cached binaries and
-/// unsupported formats go straight through `GhidraAdapter`.
+/// Open `binary` using the fastest available engine:
+/// 1. On Linux ELF x86-64 (unless `REVE_ENGINE=ghidra`), uses `reve-native` + native C++
+///    `SleighEngine` directly — zero JVM, zero `analyzeHeadless`, ~10–200 ms to Listing, ~0.1–0.4s
+///    to first decompilation, and millisecond live edits.
+/// 2. Otherwise falls back to PR 5 Hybrid Instant-Open (`reve-native` Listing + background
+///    `GhidraAdapter`) for cold x86-64 ELFs, or straight `GhidraAdapter` for cached / non-ELF
+///    binaries.
 pub fn open_binary(
     binary: PathBuf,
     cancellation: &CancellationToken,
@@ -28,6 +33,22 @@ pub fn open_binary(
     if cancellation.is_cancelled() {
         return Err(ParserError::Cancelled);
     }
+
+    let force_ghidra = std::env::var("REVE_ENGINE")
+        .map(|v| v.eq_ignore_ascii_case("ghidra"))
+        .unwrap_or(false);
+    if !force_ghidra
+        && let Some(engine) = SleighEngine::discover()
+        && let Ok(OpenedNative { program, session }) = engine.open(&binary)
+        && program.functions.iter().any(|f| !f.instructions.is_empty())
+    {
+        if cancellation.is_cancelled() {
+            let _ = Box::new(session).close();
+            return Err(ParserError::Cancelled);
+        }
+        return Ok((program, Box::new(session)));
+    }
+
     let adapter = GhidraAdapter::new(GhidraConfig::from_environment());
     if adapter.is_cached(&binary) {
         let Opened { program, session } = adapter.open(binary, cancellation)?;

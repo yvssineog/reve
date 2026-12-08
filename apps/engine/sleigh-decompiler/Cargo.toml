@@ -1,0 +1,17 @@
+[package]
+name = "reve-sleigh-decompiler"
+version = "0.1.0"
+edition = "2024"
+authors.workspace = true
+publish = false
+
+[dependencies]
+dirs = "7"
+reve-model = { path = "../model" }
+reve-native = { path = "../native" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+reve-ghidra-adapter = { path = "../ghidra-adapter" }
+tempfile = "3"
