@@ -115,7 +115,7 @@ impl Rename {
                 self.state = State::Refused(why.clone());
                 cx.notify();
             }
-            Status::Starting | Status::Ready | Status::Editing(_) => {}
+            Status::Ready | Status::Editing(_) => {}
         }
     }
 }

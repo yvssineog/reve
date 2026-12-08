@@ -118,7 +118,7 @@ fn function_into_model(message: wire::Function) -> Function {
     }
 }
 
-fn decompilation_into_model(message: wire::Decompilation) -> Decompilation {
+pub(crate) fn decompilation_into_model(message: wire::Decompilation) -> Decompilation {
     let status = match wire::decompilation::Status::try_from(message.status) {
         Ok(wire::decompilation::Status::Succeeded) => DecompilationStatus::Succeeded,
         Ok(wire::decompilation::Status::Failed) => DecompilationStatus::Failed,
