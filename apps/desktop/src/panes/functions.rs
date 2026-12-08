@@ -5,7 +5,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use reve_model::{Address, Function};
 
-use super::listing::{GUTTER, Listing};
+use super::listing::{GUTTER, Listing, in_view};
 use super::{cell, monospace, pressable};
 use crate::palette::Palette;
 
@@ -21,8 +21,8 @@ pub struct Functions {
     listing: Entity<Listing>,
     // The marked function's entry.
     current: Address,
-    // The listing's edits when last drawn.
     edits: usize,
+    filled: usize,
     scroll: UniformListScrollHandle,
     _sync: Subscription,
 }
@@ -32,18 +32,17 @@ impl Functions {
         Self {
             current: listing.read(cx).function().entry,
             edits: listing.read(cx).edits(),
+            filled: listing.read(cx).filled(),
             _sync: cx.observe(&listing, |this, _, cx| this.sync(cx)),
             listing,
             scroll: UniformListScrollHandle::new(),
         }
     }
 
-    // Marks the listing cursor's function, scrolled into view once the cursor leaves the one
-    // marked. Draws again after an edit.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let listing = self.listing.read(cx);
-        let (entry, edits) = (listing.function().entry, listing.edits());
-        if entry == self.current && edits == self.edits {
+        let (entry, edits, filled) = (listing.function().entry, listing.edits(), listing.filled());
+        if entry == self.current && edits == self.edits && filled == self.filled {
             return;
         }
         if entry != self.current {
@@ -52,8 +51,17 @@ impl Functions {
                 self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
             }
         }
-        (self.current, self.edits) = (entry, edits);
+        (self.current, self.edits, self.filled) = (entry, edits, filled);
         cx.notify();
+    }
+
+    fn share_view(&self, cx: &mut Context<Self>) {
+        self.listing.update(cx, |listing, _| {
+            let functions = &listing.program().functions;
+            let view = in_view(&self.scroll, ROW, functions.len());
+            let shown = functions[view].iter().map(|function| function.entry);
+            listing.set_functions_view(shown.collect());
+        });
     }
 
     // Goes to the function at `entry` and hands the keyboard to the listing, so arrows walk
@@ -102,6 +110,7 @@ impl Functions {
 
 impl Render for Functions {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.share_view(cx);
         let palette = Palette::of(cx);
         let listing = self.listing.read(cx);
         let (count, location) = (listing.program().functions.len(), listing.address_width());

@@ -1,40 +1,31 @@
-//! Ghidra kept running on one binary's project, making the user's edits to it.
-//!
-//! Edits and the changes Ghidra answers with are length-delimited protobuf
-//! messages on the connection `Serve.java` made back to rêve.
-
 use std::{
-    fmt,
-    io::{self, Write},
-    mem,
-    net::TcpStream,
+    fmt, io, mem,
     path::Path,
-    sync::Arc,
-    time::Instant,
+    sync::{Arc, Mutex},
 };
 
-use prost::Message;
-use reve_model::{Changes, Edit};
+use reve_model::{Changes, Edit, Program};
 
 use crate::{
-    CancellationToken,
+    CancellationToken, ParserError,
     adapter::Binary,
-    export::changes_into_model,
-    headless::{Launch, Mode, Shared, StopReader, read_delimited},
+    export::{ExportError, changes_into_model},
+    headless::{Launch, Mode, Shared, lock},
     project::{Kept, Lease},
     proto::reve::engine::v1 as wire,
+    stream::{Decompilations, Link, Outcome, Reader, done_editing},
 };
 
 const ELSEWHERE: &str = "Another rêve window is editing this binary.";
 const CHANGED: &str = "Another window changed this binary; reopen it to edit it.";
 const LOST: &str = "Lost Ghidra; reopen the binary to edit it.";
 
-/// Ghidra on one binary's kept project, making this window's edits until the
-/// session is dropped or closed. Every edit is saved to the project and to the
-/// saved export before it returns.
+/// Ghidra on one binary's kept project, sending the decompilations its program came without
+/// and making this window's edits, until the session is dropped or closed. Every edit is saved
+/// to the project before it returns, and to the saved export once that holds every
+/// decompilation.
 #[derive(Debug)]
 pub struct GhidraSession {
-    // Shared with the session's stoppers.
     shared: Arc<Shared>,
     state: State,
 }
@@ -49,13 +40,29 @@ enum State {
     Refused(String),
 }
 
-/// Ghidra on the binary's kept project, under its lease.
 #[derive(Debug)]
 pub(crate) struct Ghidra {
-    pub(crate) launch: Launch,
-    pub(crate) binary: Binary,
-    pub(crate) kept: Kept,
-    pub(crate) lease: Lease,
+    launch: Launch,
+    link: Arc<Mutex<Link>>,
+    reader: Option<Reader>,
+    decompilations: Option<Decompilations>,
+    binary: Binary,
+    kept: Kept,
+    lease: Arc<Mutex<Lease>>,
+}
+
+impl Ghidra {
+    pub(crate) fn new(launch: Launch, binary: Binary, kept: Kept, lease: Lease) -> Self {
+        Self {
+            launch,
+            link: Arc::default(),
+            reader: None,
+            decompilations: None,
+            binary,
+            kept,
+            lease: Arc::new(Mutex::new(lease)),
+        }
+    }
 }
 
 /// Ends a session from any thread, even while the session waits on an edit.
@@ -91,14 +98,14 @@ impl fmt::Display for EditError {
 impl std::error::Error for EditError {}
 
 impl GhidraSession {
-    /// The Ghidra that just sent `program`, kept open on its project to make edits. Writes the
-    /// saved export.
-    pub(crate) fn serving(ghidra: Ghidra, program: &wire::Program) -> Self {
-        if let Some(saved) = ghidra.binary.saved(&ghidra.kept) {
-            ghidra.lease.save(&saved, program);
-        }
+    pub(crate) fn serving(mut ghidra: Ghidra, program: wire::Program) -> Self {
+        let shared = ghidra.launch.shared();
+        let saved = ghidra.binary.saved(&ghidra.kept);
+        let decompilations = Decompilations::start(&ghidra.link, &ghidra.lease, program, saved);
+        ghidra.decompilations = Some(decompilations);
+        ghidra.reader = Some(Reader::start(&shared, &ghidra.link, &ghidra.lease));
         Self {
-            shared: ghidra.launch.shared(),
+            shared,
             state: State::Serving(Box::new(ghidra)),
         }
     }
@@ -113,12 +120,13 @@ impl GhidraSession {
 
     /// No Ghidra while another window has the binary; see [`Self::edit`].
     pub(crate) fn held_elsewhere(binary: Binary, on_screen: Kept) -> Self {
+        let state = State::HeldElsewhere {
+            binary: Box::new(binary),
+            on_screen,
+        };
         Self {
             shared: Arc::default(),
-            state: State::HeldElsewhere {
-                binary: Box::new(binary),
-                on_screen,
-            },
+            state,
         }
     }
 
@@ -129,7 +137,18 @@ impl GhidraSession {
         }
     }
 
-    /// Ask Ghidra to make `edit`, and return what changed once Ghidra has saved it.
+    /// The decompilations still to come for a program that arrived without them, handed out
+    /// once. `None` for a program that arrived whole, and once handed out.
+    pub fn decompilations(&mut self) -> Option<Decompilations> {
+        match &mut self.state {
+            State::Serving(ghidra) => ghidra.decompilations.take(),
+            _ => None,
+        }
+    }
+
+    /// Ask Ghidra to make `edit`, and return what changed once Ghidra has saved it. Works
+    /// while decompilations still stream: apply the changes with
+    /// [`reve_model::Program::apply`], which replaces what the stream filled in.
     ///
     /// Waits while Ghidra starts. While another window has the binary, the edit is refused; once
     /// that window lets go, the session takes the binary over, as long as the project is still in
@@ -144,7 +163,7 @@ impl GhidraSession {
             state => state,
         };
         let ghidra = match &mut self.state {
-            State::Serving(ghidra) => ghidra,
+            State::Serving(ghidra) => &mut **ghidra,
             State::HeldElsewhere { .. } => return Err(EditError::Refused(ELSEWHERE.into())),
             State::Refused(why) => return Err(EditError::Refused(why.clone())),
         };
@@ -157,45 +176,48 @@ impl GhidraSession {
             self.state = State::Refused(LOST.into());
             return Err(EditError::Lost(io::ErrorKind::Interrupted.into()));
         }
-        let mut stream: &TcpStream = self.shared.stream().expect("accept connected Serve.java");
-        let program = ghidra
+        let shared = &self.shared;
+        let reader = ghidra
+            .reader
+            .get_or_insert_with(|| Reader::start(shared, &ghidra.link, &ghidra.lease));
+
+        let streaming = lock(&ghidra.link).begin_edit();
+        let taken = match ghidra.binary.saved(&ghidra.kept) {
+            Some(saved) if !streaming => lock(&ghidra.lease).take(&saved),
+            _ => None,
+        };
+        let counted = ghidra
             .binary
-            .saved(&ghidra.kept)
-            .and_then(|saved| ghidra.lease.take(&saved));
-        match ghidra.binary.projects.bump(&ghidra.lease, &ghidra.kept) {
-            Ok(kept) => ghidra.kept = kept,
+            .projects
+            .bump(&lock(&ghidra.lease), &ghidra.kept);
+        let kept = match counted {
+            Ok(kept) => kept,
             Err(error) => {
-                if let (Some(saved), Some(program)) = (ghidra.binary.saved(&ghidra.kept), &program)
-                {
-                    ghidra.lease.save(&saved, program);
+                if let (Some(saved), Some(program)) = (ghidra.binary.saved(&ghidra.kept), &taken) {
+                    lock(&ghidra.lease).save(&saved, program);
                 }
+                done_editing(&ghidra.link, &ghidra.lease);
                 return Err(EditError::Refused(format!(
                     "rêve couldn't count the edit: {error}"
                 )));
             }
-        }
-        let deadline = Instant::now() + ghidra.binary.config.timeout;
-        let reply = stream
-            .write_all(&edit_into_wire(edit).encode_length_delimited_to_vec())
-            .and_then(|()| {
-                let mut reader = StopReader::new(stream, &self.shared, Some(deadline));
-                read_delimited::<wire::Changes>(&mut reader)
-            });
+        };
+        ghidra.kept = kept;
+        let saved = ghidra.binary.saved(&ghidra.kept);
+        let sent = lock(&ghidra.link).send_edit(edit_into_wire(edit), taken, saved);
+        // An edit gets as long as a whole analysis: a rename decompiles at most every function
+        // again, which an analysis does after analyzing the binary.
+        let timeout = ghidra.binary.config.timeout;
+        let reply = sent.and_then(|()| reader.reply(timeout));
         let changes = match reply {
             Ok(changes) => changes,
             Err(error) => {
-                self.shared.stop();
+                shared.stop();
                 self.state = State::Refused(LOST.into());
                 return Err(EditError::Lost(error));
             }
         };
-        if let (Some(saved), Some(program)) = (ghidra.binary.saved(&ghidra.kept), program) {
-            let program = match changes.error {
-                Some(_) => program,
-                None => patched(program, &changes),
-            };
-            ghidra.lease.save(&saved, &program);
-        }
+        done_editing(&ghidra.link, &ghidra.lease);
         changes_into_model(changes).map_err(EditError::Refused)
     }
 
@@ -206,10 +228,33 @@ impl GhidraSession {
     }
 
     /// End the session: kill Ghidra, wait for it, then let the binary go. Every edit was saved
-    /// before it returned, so nothing is lost. Dropping the session does the same.
+    /// to the project before it returned, so nothing is lost; a stream still running ends
+    /// [`Outcome::Lost`] and saves no export. Dropping the session does the same.
     pub fn close(self) -> io::Result<()> {
         self.shared.stop();
         self.shared.reap().transpose().map(|_| ())
+    }
+
+    pub(crate) fn complete(mut self, mut program: Program) -> Result<Program, ParserError> {
+        let State::Serving(ghidra) = &mut self.state else {
+            return Ok(program);
+        };
+        let Some(mut decompilations) = ghidra.decompilations.take() else {
+            return Ok(program);
+        };
+        let ((), stopped) = ghidra.launch.watched(&CancellationToken::new(), || {
+            for batch in &mut decompilations {
+                program.fill(batch);
+            }
+        });
+        match (decompilations.outcome(), stopped) {
+            (Some(Outcome::Whole), _) => Ok(program),
+            (Some(Outcome::Lost(why)), _) if why.kind() == io::ErrorKind::InvalidData => Err(
+                ParserError::Export(ExportError::Io(io::Error::new(why.kind(), why.to_string()))),
+            ),
+            (_, Some(stopped)) => Err(stopped),
+            _ => Err(ghidra.launch.stop_and_report()),
+        }
     }
 }
 
@@ -235,53 +280,11 @@ fn take_over(shared: &Arc<Shared>, binary: Binary, on_screen: Kept) -> State {
 
 fn serve(shared: &Arc<Shared>, binary: Binary, lease: Lease, kept: Kept, location: &Path) -> State {
     match Launch::start(&binary.config, location, Mode::Edit, shared) {
-        Ok(launch) => State::Serving(Box::new(Ghidra {
-            launch,
-            binary,
-            kept,
-            lease,
-        })),
+        Ok(launch) => State::Serving(Box::new(Ghidra::new(launch, binary, kept, lease))),
         Err(error) => State::Refused(format!(
             "Ghidra couldn't open the binary for edits: {error}"
         )),
     }
-}
-
-// ponytail: rewrites the whole export per edit; keep a log of edits beside it if that gets slow.
-fn patched(mut program: wire::Program, changes: &wire::Changes) -> wire::Program {
-    for change in &changes.functions {
-        if let Ok(ix) = program
-            .functions
-            .binary_search_by_key(&change.entry, |function| function.entry)
-        {
-            let function = &mut program.functions[ix];
-            function.name.clone_from(&change.name);
-            function.decompilation.clone_from(&change.decompilation);
-        }
-    }
-    for comment in &changes.comments {
-        let instruction = program
-            .functions
-            .iter_mut()
-            .flat_map(|function| &mut function.instructions)
-            .find(|instruction| instruction.address == comment.address);
-        if let Some(instruction) = instruction {
-            instruction.comment = (!comment.text.is_empty()).then(|| comment.text.clone());
-        }
-    }
-    for bookmark in &changes.bookmarks {
-        match (
-            program.bookmarks.binary_search(&bookmark.address),
-            bookmark.on,
-        ) {
-            (Err(ix), true) => program.bookmarks.insert(ix, bookmark.address),
-            (Ok(ix), false) => {
-                program.bookmarks.remove(ix);
-            }
-            _ => {}
-        }
-    }
-    program
 }
 
 fn edit_into_wire(edit: &Edit) -> wire::Edit {
@@ -311,34 +314,37 @@ mod tests {
         export::read_export,
         headless::SCRIPTS_DIR,
         test_support::{
-            TempDirectory, binary, fake_headless, kept, open, open_and_close, saved, setup,
+            TempDirectory, binary, bookmark, changed, fake_headless, kept, open, open_and_close,
+            rename, saved, setup,
         },
     };
-    use reve_model::{Address, TokenKind};
+    use reve_model::{Address, Function, TokenKind};
     use std::{fs, thread, time::Duration};
 
-    fn bookmark() -> Edit {
-        Edit::Bookmark {
-            address: Address(0x1000),
-            on: true,
-        }
+    #[test]
+    fn a_program_opened_from_its_saved_export_has_nothing_to_stream() {
+        let (_temp, config, input) = setup("serve");
+        open_and_close(&config, &input);
+
+        let mut opened = GhidraAdapter::new(config)
+            .open(&input, &CancellationToken::new())
+            .unwrap();
+
+        assert!(opened.session.decompilations().is_none());
+        assert!(
+            opened.program.functions[0].decompilation.is_some(),
+            "{:?}",
+            opened.program.functions
+        );
     }
 
     #[test]
     fn edits_go_to_ghidra_and_its_changes_come_back() {
         let (_temp, config, input) = setup("serve");
         let (mut opened, mut ghidra) = open(&config, &input);
-        let rename = Edit::Rename {
-            entry: Address(0x1000),
-            name: "parse".into(),
-        };
         let answering = thread::spawn(move || {
             let renamed = ghidra.answer(&wire::Changes {
-                functions: vec![wire::Function {
-                    name: "parse".into(),
-                    entry: 0x1000,
-                    ..wire::Function::default()
-                }],
+                functions: vec![changed(0x1000, "parse", "void parse(void)")],
                 ..wire::Changes::default()
             });
             ghidra.answer(&wire::Changes {
@@ -352,7 +358,7 @@ mod tests {
             (ghidra, renamed)
         });
 
-        let renamed = opened.session.edit(&rename).unwrap();
+        let renamed = opened.session.edit(&rename()).unwrap();
         let refused = opened.session.edit(&Edit::Comment {
             address: Address(0x1002),
             text: "checks the magic".into(),
@@ -366,7 +372,7 @@ mod tests {
             matches!(&refused, Err(EditError::Refused(why)) if why == "No instruction at 00001002."),
             "{refused:?}"
         );
-        assert_eq!(edit, edit_into_wire(&rename));
+        assert_eq!(edit, edit_into_wire(&rename()));
         let saved = saved(&config);
         assert_eq!(saved.len(), 1);
         assert_eq!(
@@ -461,8 +467,7 @@ mod tests {
         opened.session.close().unwrap();
 
         assert!(
-            matches!(&lost, Err(EditError::Lost(error))
-                if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)),
+            matches!(&lost, Err(EditError::Lost(error)) if error.kind() == io::ErrorKind::TimedOut),
             "{lost:?}"
         );
         assert!(stuck.join().unwrap(), "rêve hangs up");
@@ -491,87 +496,37 @@ mod tests {
         assert!(matches!(refused, Err(EditError::Refused(_))), "{refused:?}");
     }
 
-    #[test]
-    fn patched_writes_names_decompilations_comments_and_bookmarks() {
-        let instruction = |address| wire::Instruction {
-            address,
-            ..wire::Instruction::default()
-        };
-        let program = wire::Program {
-            functions: vec![
-                wire::Function {
-                    name: "FUN_00001000".into(),
-                    entry: 0x1000,
-                    instructions: vec![instruction(0x1000), instruction(0x1004)],
-                    ..wire::Function::default()
-                },
-                wire::Function {
-                    name: "FUN_00002000".into(),
-                    entry: 0x2000,
-                    instructions: vec![instruction(0x2000)],
-                    ..wire::Function::default()
-                },
-            ],
-            bookmarks: vec![0x1000],
-            ..wire::Program::default()
-        };
-        let decompilation = wire::Decompilation {
-            signature: "void parse(void)".into(),
-            ..wire::Decompilation::default()
-        };
+    fn is_thunk(function: &Function) -> bool {
+        function.instructions.len() <= 3
+    }
 
-        let program = crate::export::into_model(patched(
-            program,
-            &wire::Changes {
-                functions: vec![wire::Function {
-                    name: "parse".into(),
-                    entry: 0x2000,
-                    decompilation: Some(decompilation),
-                    ..wire::Function::default()
-                }],
-                comments: vec![wire::Comment {
-                    address: 0x1004,
-                    text: "checks the magic".into(),
-                }],
-                bookmarks: vec![
-                    wire::Bookmark {
-                        address: 0x1000,
-                        on: false,
-                    },
-                    wire::Bookmark {
-                        address: 0x2000,
-                        on: true,
-                    },
-                ],
-                ..wire::Changes::default()
-            },
-        ));
+    fn calls(caller: &Function, callee: Address) -> bool {
+        caller.instructions.iter().any(|instruction| {
+            let target = instruction.operands.strip_prefix("0x");
+            instruction.mnemonic == "CALL"
+                && target.and_then(|hex| u64::from_str_radix(hex, 16).ok()) == Some(callee.0)
+        })
+    }
 
-        assert_eq!(program.functions[0].name, "FUN_00001000");
-        assert_eq!(program.functions[1].name, "parse");
-        assert_eq!(
-            program.functions[1]
-                .decompilation
-                .as_ref()
-                .unwrap()
-                .signature,
-            "void parse(void)"
-        );
-        assert_eq!(
-            program.functions[1].instructions.len(),
-            1,
-            "instructions stay"
-        );
-        assert_eq!(
-            program.functions[0].instructions[1].comment.as_deref(),
-            Some("checks the magic")
-        );
-        assert_eq!(program.bookmarks, [Address(0x2000)]);
+    fn names(function: &Function, name: &str) -> bool {
+        function
+            .decompilation
+            .iter()
+            .flat_map(|decompilation| &decompilation.lines)
+            .flat_map(|line| &line.tokens)
+            .any(|token| token.kind == TokenKind::Function && token.text == name)
+    }
+
+    fn at(program: &reve_model::Program, entry: Address) -> &Function {
+        let ix = program
+            .functions
+            .binary_search_by_key(&entry, |function| function.entry);
+        &program.functions[ix.unwrap()]
     }
 
     #[test]
-    #[ignore = "runs the Ghidra from scripts/bootstrap.py for about a minute"]
-    fn real_ghidra_makes_and_saves_edits() {
+    #[ignore = "runs the Ghidra from scripts/bootstrap.py for a few minutes"]
+    fn real_ghidra_streams_decompilations_and_makes_and_saves_edits() {
         let temp = TempDirectory::new("session-real").unwrap();
         let mut config = GhidraConfig::from_environment();
         config.projects_dir = temp.path().join("projects");
@@ -582,32 +537,55 @@ mod tests {
         );
         let adapter = GhidraAdapter::new(config.clone());
         let Opened {
-            program,
+            mut program,
             mut session,
         } = adapter.open(&input, &CancellationToken::new()).unwrap();
-
-        // A function another function's C calls by name, with more code than a thunk's jump.
-        let calls = |caller: &reve_model::Function, name: &str| {
-            caller
-                .decompilation
+        let count = program.functions.len();
+        assert!(
+            program
+                .functions
                 .iter()
-                .flat_map(|d| &d.lines)
-                .flat_map(|l| &l.tokens)
-                .any(|token| token.kind == TokenKind::Function && token.text == name)
-        };
+                .all(|function| function.decompilation.is_none()),
+            "the program comes before any decompilation"
+        );
+
         let (callee, caller) = program
             .functions
             .iter()
-            .filter(|function| function.instructions.len() > 3)
-            .find_map(|callee| {
-                let caller = program
-                    .functions
-                    .iter()
-                    .find(|caller| caller.entry != callee.entry && calls(caller, &callee.name))?;
+            .rev()
+            .find_map(|caller| {
+                let callee = program.functions.iter().find(|callee| {
+                    callee.entry != caller.entry && !is_thunk(callee) && calls(caller, callee.entry)
+                })?;
                 Some((callee, caller))
             })
             .expect("some function has a caller");
-        let (entry, at) = (callee.entry, callee.instructions[0].address);
+        let (entry, calling, at_first) =
+            (callee.entry, caller.entry, callee.instructions[0].address);
+        let late = program
+            .functions
+            .iter()
+            .rev()
+            .map(|function| function.entry)
+            .find(|late| ![entry, calling].contains(late))
+            .unwrap();
+
+        let mut stream = session.decompilations().unwrap();
+        stream.steer().focus(&[late]);
+        let (mut arrived, mut before_late) = (0, None);
+        while before_late.is_none() {
+            let batch = stream.next().expect("the stream reaches the focus");
+            let at = batch.iter().position(|(entry, _)| *entry == late);
+            before_late = at.map(|at| arrived + at);
+            arrived += batch.len();
+            program.fill(batch);
+        }
+        assert!(
+            before_late.unwrap() < count / 2,
+            "the last function in address order came {before_late:?} into {count}, ahead of its turn"
+        );
+        assert!(stream.outcome().is_none(), "the rename lands mid-stream");
+        assert!(saved(&config).is_empty(), "nothing is saved mid-stream");
 
         let renamed = session
             .edit(&Edit::Rename {
@@ -618,16 +596,34 @@ mod tests {
         let shown = renamed
             .functions
             .iter()
-            .find(|change| change.entry == caller.entry)
+            .find(|change| change.entry == calling)
             .expect("the caller is decompiled again");
-        let caller_now = reve_model::Function {
-            decompilation: shown.decompilation.clone(),
-            ..caller.clone()
-        };
+        assert!(shown.decompilation.is_some());
+        program.apply(&renamed);
+        for batch in &mut stream {
+            program.fill(batch);
+        }
+
+        assert!(matches!(stream.outcome(), Some(Outcome::Whole)));
         assert!(
-            calls(&caller_now, "reve_renamed"),
-            "the caller's C shows the new name"
+            program
+                .functions
+                .iter()
+                .all(|function| function.decompilation.is_some()),
+            "every function has its decompilation"
         );
+        assert!(
+            names(at(&program, calling), "reve_renamed"),
+            "the caller's C shows the new name, whenever the stream decompiled it"
+        );
+        let export = saved(&config);
+        assert_eq!(export.len(), 1, "saved once the stream ended");
+        assert_eq!(
+            read_export(&export[0]).unwrap().functions,
+            program.functions,
+            "the saved export holds the stream and the rename"
+        );
+
         let refused = session.edit(&Edit::Rename {
             entry,
             name: "has space".into(),
@@ -635,18 +631,21 @@ mod tests {
         assert!(matches!(refused, Err(EditError::Refused(_))), "{refused:?}");
         let commented = session
             .edit(&Edit::Comment {
-                address: at,
+                address: at_first,
                 text: "checks the magic".into(),
             })
             .unwrap();
-        assert_eq!(commented.comments, [(at, Some("checks the magic".into()))]);
+        assert_eq!(
+            commented.comments,
+            [(at_first, Some("checks the magic".into()))]
+        );
         let marked = session
             .edit(&Edit::Bookmark {
-                address: at,
+                address: at_first,
                 on: true,
             })
             .unwrap();
-        assert_eq!(marked.bookmarks, [(at, true)]);
+        assert_eq!(marked.bookmarks, [(at_first, true)]);
         session.close().unwrap();
 
         let kept_now = kept(&config).unwrap();
@@ -661,23 +660,27 @@ mod tests {
         assert_eq!(generation, "4", "four edits sent, one refused");
 
         let check = |program: &reve_model::Program, name: &str| {
-            let function = program
-                .functions
-                .iter()
-                .find(|function| function.entry == entry)
-                .unwrap();
+            let function = at(program, entry);
             assert_eq!(function.name, name);
             assert_eq!(
                 function.instructions[0].comment.as_deref(),
                 Some("checks the magic")
             );
-            assert!(program.bookmarks.contains(&at));
+            assert!(program.bookmarks.contains(&at_first));
         };
         let Opened {
-            program,
+            program: mut reopened,
             mut session,
         } = adapter.open(&input, &CancellationToken::new()).unwrap();
-        check(&program, "reve_renamed");
+        check(&reopened, "reve_renamed");
+        assert!(
+            names(at(&reopened, calling), "reve_renamed"),
+            "the saved export holds the caller's new C"
+        );
+        assert!(
+            session.decompilations().is_none(),
+            "a saved export has nothing to stream"
+        );
         let restored = session
             .edit(&Edit::Rename {
                 entry,
@@ -689,15 +692,28 @@ mod tests {
             restored.functions[0].name, default,
             "an empty name is Ghidra's default"
         );
+        reopened.apply(&restored);
         session.close().unwrap();
         assert_eq!(kept(&config).unwrap(), format!("{attempt} 5"));
 
         fs::remove_dir_all(&cache).unwrap();
-        check(&adapter.analyze(&input).unwrap(), &default);
+        let exported = adapter.analyze(&input).unwrap();
+        check(&exported, &default);
         assert_eq!(
             kept(&config).unwrap(),
             format!("{attempt} 5"),
             "the project is exported, not imported again"
+        );
+        let differing: Vec<_> = exported
+            .functions
+            .iter()
+            .zip(&reopened.functions)
+            .filter(|(exported, reopened)| exported != reopened)
+            .map(|(exported, _)| format!("{:x}", exported.entry.0))
+            .collect();
+        assert!(
+            differing.is_empty() && exported.functions.len() == reopened.functions.len(),
+            "the project exported again differs from what the stream and the edits left, at {differing:?}"
         );
     }
 }

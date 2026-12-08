@@ -50,7 +50,9 @@ pub struct GhidraAdapter {
 /// A binary open in rêve: the program to show, and the Ghidra that makes this window's edits to it.
 #[derive(Debug)]
 pub struct Opened {
-    /// The binary's functions, instructions and decompilations, with the user's edits so far.
+    /// The binary's functions and instructions, with the user's edits so far. Loaded from a
+    /// saved export, it has every decompilation; straight from Ghidra it has none yet, and
+    /// [`GhidraSession::decompilations`] brings them.
     pub program: Program,
     /// Ghidra on the binary's kept project. Edits wait while it starts, and are refused while
     /// another window has the binary.
@@ -65,7 +67,8 @@ impl GhidraAdapter {
         Self { config }
     }
 
-    /// Open `input` for one window, and return once its program can be shown.
+    /// Open `input` for one window, and return once its program can be shown: before Ghidra
+    /// has decompiled it, unless a saved export had it whole.
     ///
     /// Cancellation and `config.timeout` kill Ghidra's process group.
     pub fn open(
@@ -76,12 +79,13 @@ impl GhidraAdapter {
         self.open_with(input.as_ref(), cancellation, true)
     }
 
-    /// The program alone, for a tool that shows it once: [`Self::open`], without starting Ghidra
-    /// for edits on a saved export, and closed again.
+    /// The whole program alone, for a tool that shows it once: [`Self::open`], without starting
+    /// Ghidra for edits on a saved export, waited on until every decompilation is in, and closed
+    /// again. Fails with Ghidra's exit and the end of its log when Ghidra stops before that.
     pub fn analyze(&self, input: impl AsRef<Path>) -> Result<Program, ParserError> {
-        Ok(self
-            .open_with(input.as_ref(), &CancellationToken::new(), false)?
-            .program)
+        let Opened { program, session } =
+            self.open_with(input.as_ref(), &CancellationToken::new(), false)?;
+        session.complete(program)
     }
 
     fn open_with(
@@ -163,40 +167,27 @@ impl GhidraAdapter {
             Some((kept, location)) => {
                 let mut launch = Launch::start(&self.config, &location, Mode::Export, &shared)?;
                 let program = launch.program(cancellation)?;
-                let ghidra = Ghidra {
-                    launch,
-                    binary,
-                    kept,
-                    lease,
-                };
-                (ghidra, program)
+                (Ghidra::new(launch, binary, kept, lease), program)
             }
             None => {
                 let mut attempt = binary.projects.attempt(&lease)?;
                 let mut launch =
                     Launch::start(&self.config, attempt.path(), Mode::Import(input), &shared)?;
                 let program = launch.program(cancellation)?;
-                match binary.projects.keep(&lease, &mut attempt) {
-                    Ok(kept) => {
-                        let ghidra = Ghidra {
-                            launch,
-                            binary,
-                            kept,
-                            lease,
-                        };
-                        (ghidra, program)
-                    }
-                    Err(error) => {
-                        let why = format!("rêve couldn't keep Ghidra's project: {error}");
-                        return Ok(Opened {
-                            program: model(program, digest),
-                            session: GhidraSession::refused(why),
+                let kept = match binary.projects.keep(&lease, &mut attempt) {
+                    Ok(kept) => kept,
+                    Err(source) => {
+                        drop(launch);
+                        return Err(ParserError::ProjectDirectory {
+                            path: attempt.path().to_owned(),
+                            source,
                         });
                     }
-                }
+                };
+                (Ghidra::new(launch, binary, kept, lease), program)
             }
         };
-        let session = GhidraSession::serving(ghidra, &program);
+        let session = GhidraSession::serving(ghidra, program.clone());
         if cancellation.is_cancelled() {
             return Err(ParserError::Cancelled);
         }
@@ -304,7 +295,7 @@ mod tests {
         export::ExportError,
         session::EditError,
         test_support::{
-            Serve, binary, kept, launches, open, open_and_close, program, saved, setup,
+            Serve, binary, changed, kept, launches, open, open_and_close, program, saved, setup,
         },
     };
     use reve_model::{Address, Edit};
@@ -319,11 +310,7 @@ mod tests {
 
     fn renamed() -> wire::Changes {
         wire::Changes {
-            functions: vec![wire::Function {
-                name: "parse".into(),
-                entry: 0x1000,
-                ..wire::Function::default()
-            }],
+            functions: vec![changed(0x1000, "parse", "void parse(void)")],
             ..wire::Changes::default()
         }
     }
@@ -430,6 +417,118 @@ mod tests {
     }
 
     #[test]
+    fn analyze_returns_the_whole_program_or_fails_with_the_stream() {
+        let (_temp, config, input) = setup("serve");
+        let ghidra = thread::spawn({
+            let directory = launcher_directory(&config);
+            move || {
+                let mut serve = Serve::connect(&directory);
+                serve.export();
+                serve
+            }
+        });
+        let whole = GhidraAdapter::new(config.clone()).analyze(&input).unwrap();
+        ghidra.join().unwrap();
+        assert!(whole.functions[0].decompilation.is_some());
+        assert_eq!(
+            read_export(&saved(&config)[0]).unwrap().functions,
+            whole.functions
+        );
+
+        let (_temp, config, input) = setup("serve");
+        let ghidra = thread::spawn({
+            let directory = launcher_directory(&config);
+            move || Serve::connect(&directory).send(&program())
+        });
+        let lost = GhidraAdapter::new(config.clone()).analyze(&input);
+        ghidra.join().unwrap();
+        assert!(
+            matches!(lost, Err(ParserError::GhidraFailed { .. })),
+            "{lost:?}"
+        );
+        assert!(saved(&config).is_empty());
+    }
+
+    #[test]
+    fn analyze_stops_a_stream_that_outlasts_ghidras_deadline() {
+        let (_temp, config, input) = setup("serve");
+        let config = config.with_timeout(Duration::from_secs(3));
+        let ghidra = thread::spawn({
+            let directory = launcher_directory(&config);
+            move || {
+                let mut serve = Serve::connect(&directory);
+                serve.send(&program());
+                serve
+            }
+        });
+
+        let late = GhidraAdapter::new(config.clone()).analyze(&input);
+        let _silent = ghidra.join().unwrap();
+
+        assert!(
+            matches!(late, Err(ParserError::TimedOut(timeout)) if timeout == Duration::from_secs(3)),
+            "{late:?}"
+        );
+        assert!(saved(&config).is_empty());
+        #[cfg(unix)]
+        crate::test_support::assert_launcher_child_stopped(&config);
+    }
+
+    #[test]
+    fn analyze_says_so_when_ghidra_ends_the_stream_with_a_function_missing() {
+        let (_temp, config, input) = setup("serve");
+        let ghidra = thread::spawn({
+            let directory = launcher_directory(&config);
+            move || {
+                let mut serve = Serve::connect(&directory);
+                serve.send(&program());
+                serve.done();
+                serve
+            }
+        });
+
+        let lost = GhidraAdapter::new(config.clone()).analyze(&input);
+        let _ghidra = ghidra.join().unwrap();
+
+        assert!(
+            matches!(&lost, Err(ParserError::Export(ExportError::Io(why))) if why.kind() == io::ErrorKind::InvalidData),
+            "{lost:?}"
+        );
+        assert!(saved(&config).is_empty());
+    }
+
+    #[test]
+    fn a_project_that_cannot_be_kept_fails_the_open_and_is_removed() {
+        let (_temp, config, input) = setup("serve");
+        let ghidra = thread::spawn({
+            let config = config.clone();
+            move || {
+                let mut serve = Serve::connect(&launcher_directory(&config));
+                fs::create_dir(binary(&config).join("kept")).unwrap();
+                serve.send(&program());
+                serve
+            }
+        });
+
+        let error = GhidraAdapter::new(config.clone())
+            .open(&input, &CancellationToken::new())
+            .unwrap_err();
+        ghidra.join().unwrap();
+
+        assert!(
+            matches!(error, ParserError::ProjectDirectory { .. }),
+            "{error:?}"
+        );
+        assert_eq!(
+            names(&binary(&config)),
+            ["kept", "reve.lock"],
+            "the attempt is gone"
+        );
+        #[cfg(unix)]
+        crate::test_support::assert_launcher_child_stopped(&config);
+    }
+
+    #[test]
     fn cancelling_during_the_export_kills_ghidra_and_keeps_nothing() {
         let (_temp, config, input) = setup("serve");
         let cancellation = CancellationToken::new();
@@ -495,7 +594,7 @@ mod tests {
             move || {
                 let mut first = Serve::connect(&directory);
                 sending.recv().unwrap();
-                first.send(&program());
+                first.export();
                 let mut second = Serve::connect(&directory);
                 second.answer(&renamed());
                 (first, second)
@@ -520,6 +619,10 @@ mod tests {
         let mut second = second.join().unwrap();
 
         assert_eq!(second.program.name, "demo");
+        assert!(
+            second.session.decompilations().is_none(),
+            "a program shown from the saved export has nothing to stream"
+        );
         let shown = fs::read(&saved(&config)[0]).unwrap();
         let refused = second.session.edit(&rename());
         assert!(

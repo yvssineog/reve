@@ -105,8 +105,9 @@ saved exports. The operating system releases the lock when the process exits,
 so a crash leaves nothing to clean up.
 
 Each program Ghidra sends is also saved in the user's cache directory
-(`~/Library/Caches/rêve/analyses/` on macOS). A binary opened before loads from
-there without waiting for Ghidra. The key hashes the binary's bytes,
+(`~/Library/Caches/rêve/analyses/` on macOS), once it has every decompilation.
+A binary opened before loads from there without waiting for Ghidra. The key
+hashes the binary's bytes,
 `Export.java`, `DecompilerPool.java`, `Serve.java`, `engine.proto`, the
 installed extension jar, the Ghidra version, and the attempt and generation
 `kept` names. Changing the scripts or schema, reinstalling the extension, or
@@ -121,8 +122,9 @@ analysis.
 edits in Ghidra. One Ghidra serves each open binary:
 
 - On a binary's first open, Ghidra imports and analyzes it, runs `Serve.java`,
-  sends the program, and stays up as the session. Edits are ready as soon as
-  the program is.
+  sends the program without its decompilations, and stays up as the session.
+  Edits are ready as soon as the program is. The decompilations follow, as
+  [Stream the decompilations](#stream-the-decompilations) describes.
 - On a cached reopen, the program comes from the saved export without waiting
   for Ghidra. The adapter starts Ghidra on the kept project at once, and the
   first edit waits for it to connect. If Ghidra can't start, the program still
@@ -153,9 +155,73 @@ other local program can drive Ghidra. The token reaches Ghidra in an
 environment variable, since any local user can read a process's arguments.
 
 `cargo test -p reve-ghidra-adapter -- --ignored` opens a real binary with the
-Ghidra that `scripts/bootstrap.py` installs, edits it, opens it again from the
-saved export and edits it more. It uses temporary project and cache
-directories and takes about a minute.
+Ghidra that `scripts/bootstrap.py` installs. It steers the stream of
+decompilations to a late function, renames a function mid-stream, checks the
+saved export once the stream ends, then opens the binary again from the saved
+export and edits it more. It uses temporary project and cache directories and
+takes about a minute.
+
+## Stream the decompilations
+
+A program that comes straight from Ghidra has every function and instruction
+but no decompilation. `Serve.java` sends it as soon as the analysis is saved.
+It then decompiles on as many worker threads as Ghidra's own parallel
+decompiler uses, and sends each function's decompilation as it finishes.
+`GhidraSession::decompilations` hands out the receiving end once:
+
+```rust
+let Opened { mut program, mut session } = adapter.open(&path, &cancellation)?;
+if let Some(mut stream) = session.decompilations() {
+    stream.steer().focus(&[cursor, visible]);
+    for batch in &mut stream {
+        program.fill(batch);
+    }
+    assert!(matches!(stream.outcome(), Some(Outcome::Whole)));
+}
+```
+
+- `Decompilations` is an iterator of batches. `next` waits for a decompilation
+  and returns every one that arrived since the last call. It is separate from
+  the session, so one thread can wait on it while another makes an edit.
+- `Steer::focus` names the functions to decompile next, in order. The rest
+  follow from the lowest entry up. The latest call wins. A focus asked for
+  while an edit is out is sent once Ghidra has answered.
+- `outcome` says how the stream ended once `next` has returned `None`:
+  `Outcome::Whole`, or `Outcome::Lost` with the reason when Ghidra stopped
+  first.
+- A program loaded from its saved export is whole already and has no stream.
+  Nor does a program whose entry offsets repeat or fall out of order, as an
+  overlay's can. `Serve.java` sends it whole, as `Export.java` does, since rêve
+  finds a streamed decompilation's function by its offset alone.
+
+One rule keeps a streamed decompilation from undoing an edit. A streamed
+decompilation fills only a function that has none, and an edit's changes
+replace. `reve_model::Program::fill` and `Program::apply` follow the rule for
+the caller, and the session follows it for the program it saves. So an edit
+works mid-stream. A rename decompiles again every function that shows the
+name, including those the stream hasn't reached. The stream's own
+decompilation of such a function is replaced if it came first and dropped if
+it comes later.
+
+The saved export is written once, when the program has every decompilation and
+no edit is out. A stream that ends with functions still missing is lost and
+saves nothing, so the next open exports the kept project again. That happens
+when the session closes mid-stream, when Ghidra is lost, or when `Done` comes
+early. `analyze` waits for the whole stream, until the same deadline as the
+analysis. It fails with a timeout when the deadline comes first. When the
+stream is lost, it fails with what `Serve.java` sent wrong, or else with
+Ghidra's exit status and the end of its log.
+
+After the program, the connection carries length-delimited envelopes from
+`engine.proto`:
+
+| Message | Direction | Carries |
+| --- | --- | --- |
+| `ToGhidra` | rêve to Ghidra | an `Edit`, or a `Focus` with function entries |
+| `FromGhidra` | Ghidra to rêve | the `Changes` that answer an edit, a `Decompiled` function, or `Done` |
+
+`Done` follows the last decompilation of an export. A Ghidra started to edit a
+saved program streams nothing and sends no `Done`.
 
 ## Test the exporter
 

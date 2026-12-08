@@ -32,6 +32,9 @@ pub mod adapter;
 /// A Ghidra process kept open on one binary's project, making the user's edits.
 pub mod session;
 
+/// The decompilations Ghidra sends after a program that came without them.
+pub mod stream;
+
 /// Where one binary's Ghidra projects live, and which one is kept.
 pub(crate) mod project;
 
@@ -43,6 +46,7 @@ pub use cancellation::CancellationToken;
 pub use config::GhidraConfig;
 pub use error::ParserError;
 pub use session::{EditError, GhidraSession, Stopper};
+pub use stream::{Decompilations, Outcome, Steer};
 
 #[cfg(test)]
 mod test_support;

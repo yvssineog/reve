@@ -12,6 +12,8 @@ use std::{
 
 use prost::Message;
 
+use reve_model::{Address, Edit};
+
 use crate::{
     CancellationToken, GhidraAdapter, GhidraConfig, Opened, adapter::EXTENSION_JAR,
     headless::read_delimited, proto::reve::engine::v1 as wire,
@@ -225,46 +227,132 @@ impl Serve {
             .unwrap();
     }
 
+    pub(crate) fn export(&mut self) {
+        self.send(&program());
+        self.decompiled(0x1000, "void FUN_00001000(void)");
+        self.done();
+    }
+
+    pub(crate) fn decompiled(&mut self, entry: u64, signature: &str) {
+        self.say(wire::from_ghidra::Kind::Decompiled(wire::Decompiled {
+            entry,
+            decompilation: Some(decompilation(signature)),
+        }));
+    }
+
+    pub(crate) fn done(&mut self) {
+        self.say(wire::from_ghidra::Kind::Done(wire::Done {}));
+    }
+
+    pub(crate) fn message(&mut self) -> Option<wire::to_ghidra::Kind> {
+        read_delimited::<wire::ToGhidra>(&mut self.stream)
+            .ok()?
+            .kind
+    }
+
+    pub(crate) fn hears_nothing(&mut self) -> bool {
+        self.stream.set_nonblocking(true).unwrap();
+        let waiting = self.stream.peek(&mut [0]);
+        self.stream.set_nonblocking(false).unwrap();
+        matches!(waiting, Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+    }
+
     /// The next edit rêve asks for, or `None` once it hangs up.
     pub(crate) fn edit(&mut self) -> Option<wire::Edit> {
-        read_delimited(&mut self.stream).ok()
+        match self.message()? {
+            wire::to_ghidra::Kind::Edit(edit) => Some(edit),
+            other => panic!("rêve sent {other:?}, not an edit"),
+        }
+    }
+
+    pub(crate) fn focus(&mut self) -> Vec<u64> {
+        match self.message() {
+            Some(wire::to_ghidra::Kind::Focus(focus)) => focus.entries,
+            other => panic!("rêve sent {other:?}, not a focus"),
+        }
     }
 
     pub(crate) fn answer(&mut self, changes: &wire::Changes) -> wire::Edit {
         let edit = self.edit().expect("rêve asks for an edit");
-        self.stream
-            .write_all(&changes.encode_length_delimited_to_vec())
-            .unwrap();
+        self.reply(changes);
         edit
+    }
+
+    pub(crate) fn reply(&mut self, changes: &wire::Changes) {
+        self.say(wire::from_ghidra::Kind::Changes(changes.clone()));
+    }
+
+    fn say(&mut self, kind: wire::from_ghidra::Kind) {
+        let message = wire::FromGhidra { kind: Some(kind) };
+        self.stream
+            .write_all(&message.encode_length_delimited_to_vec())
+            .unwrap();
     }
 }
 
-/// The program the fake's `Serve.java` sends: one function of one instruction.
 pub(crate) fn program() -> wire::Program {
+    skeleton(&[0x1000])
+}
+
+pub(crate) fn skeleton(entries: &[u64]) -> wire::Program {
+    let function = |&entry| wire::Function {
+        name: format!("FUN_{entry:08x}"),
+        entry,
+        instructions: vec![wire::Instruction {
+            address: entry,
+            ..wire::Instruction::default()
+        }],
+        ..wire::Function::default()
+    };
     wire::Program {
         name: "demo".into(),
-        functions: vec![wire::Function {
-            name: "FUN_00001000".into(),
-            entry: 0x1000,
-            instructions: vec![wire::Instruction {
-                address: 0x1000,
-                ..wire::Instruction::default()
-            }],
-            ..wire::Function::default()
-        }],
+        functions: entries.iter().map(function).collect(),
         ..wire::Program::default()
     }
 }
 
-/// Opens `input` while the fake's `Serve.java` sends [`program`], and returns it with that
-/// `Serve.java`, connected for the session's edits.
-pub(crate) fn open(config: &GhidraConfig, input: &Path) -> (Opened, Serve) {
+pub(crate) fn bookmark() -> Edit {
+    Edit::Bookmark {
+        address: Address(0x1000),
+        on: true,
+    }
+}
+
+pub(crate) fn rename() -> Edit {
+    Edit::Rename {
+        entry: Address(0x1000),
+        name: "parse".into(),
+    }
+}
+
+pub(crate) fn changed(entry: u64, name: &str, signature: &str) -> wire::Function {
+    wire::Function {
+        name: name.into(),
+        entry,
+        decompilation: Some(decompilation(signature)),
+        ..wire::Function::default()
+    }
+}
+
+pub(crate) fn decompilation(signature: &str) -> wire::Decompilation {
+    wire::Decompilation {
+        status: wire::decompilation::Status::Succeeded.into(),
+        signature: signature.into(),
+        ..wire::Decompilation::default()
+    }
+}
+
+pub(crate) fn open_bare(
+    config: &GhidraConfig,
+    input: &Path,
+    program: wire::Program,
+) -> (Opened, Serve) {
     let ghidra = thread::spawn({
         let directory = config.analyze_headless.parent().unwrap().to_owned();
         move || {
             let mut serve = Serve::connect(&directory);
             assert_eq!(serve.mode(), "export");
-            serve.send(&program());
+            serve.send(&program);
             serve
         }
     });
@@ -272,6 +360,16 @@ pub(crate) fn open(config: &GhidraConfig, input: &Path) -> (Opened, Serve) {
         .open(input, &CancellationToken::new())
         .unwrap();
     (opened, ghidra.join().unwrap())
+}
+
+pub(crate) fn open(config: &GhidraConfig, input: &Path) -> (Opened, Serve) {
+    let (mut opened, mut serve) = open_bare(config, input, program());
+    serve.decompiled(0x1000, "void FUN_00001000(void)");
+    serve.done();
+    for batch in opened.session.decompilations().unwrap() {
+        opened.program.fill(batch);
+    }
+    (opened, serve)
 }
 
 /// Opens `input` and closes it again, leaving its kept project and saved export.

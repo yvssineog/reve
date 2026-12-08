@@ -153,3 +153,35 @@ message Changes {
   repeated Comment comments = 3;
   repeated Bookmark bookmarks = 4;
 }
+
+message ToGhidra {
+  oneof kind {
+    Edit edit = 1;
+    Focus focus = 2;
+  }
+}
+
+// The functions to decompile next, most wanted first: the cursor's function,
+// then the visible ones.
+message Focus {
+  repeated uint64 entries = 1;
+}
+
+// What Serve.java sends after the Program.
+message FromGhidra {
+  oneof kind {
+    Changes changes = 1;
+    Decompiled decompiled = 2;
+    Done done = 3;
+  }
+}
+
+// One function's decompilation, final unless an edit changes it.
+message Decompiled {
+  uint64 entry = 1;
+  Decompilation decompilation = 2;
+}
+
+// Serve.java has sent every decompilation it will: every worker has finished
+// and joined.
+message Done {}

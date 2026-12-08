@@ -8,7 +8,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::*;
-use reve_model::{Address, Changes, Edit, Function, Instruction, Program};
+use reve_ghidra_adapter::{Decompilations, Steer};
+use reve_model::{Address, Changes, Decompilation, Edit, Function, Instruction, Program};
 
 use super::{monospace, pressable};
 use crate::ghidra::{Ghidra, Status};
@@ -95,6 +96,10 @@ pub struct Listing {
     history: History,
     // Edits the program has taken, so panes can tell when to show it again.
     edits: usize,
+    filled: usize,
+    steer: Option<Steer>,
+    focused: Vec<Address>,
+    functions_view: Vec<Address>,
     // Makes the user's edits.
     ghidra: Entity<Ghidra>,
     commenting: Option<Commenting>,
@@ -145,8 +150,15 @@ impl History {
 }
 
 impl Listing {
-    // Opens with the cursor on the first instruction.
-    pub fn new(program: Program, ghidra: Entity<Ghidra>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        program: Program,
+        ghidra: Entity<Ghidra>,
+        decompilations: Option<Decompilations>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let listing = cx.weak_entity();
+        let steer =
+            decompilations.map(|d| ghidra.update(cx, |ghidra, cx| ghidra.stream(d, listing, cx)));
         let digits = digits(&program);
         let rows = layout(&program, digits);
         let (instructions, addresses) = index(&program, &rows);
@@ -163,6 +175,10 @@ impl Listing {
             digits,
             history: History::default(),
             edits: 0,
+            filled: 0,
+            steer,
+            focused: Vec::new(),
+            functions_view: Vec::new(),
             ghidra,
             commenting: None,
             focus: cx.focus_handle(),
@@ -320,6 +336,47 @@ impl Listing {
 
     pub fn edits(&self) -> usize {
         self.edits
+    }
+
+    pub fn fill(&mut self, decompiled: Vec<(Address, Decompilation)>, cx: &mut Context<Self>) {
+        self.program.fill(decompiled);
+        self.filled += 1;
+        cx.notify();
+    }
+
+    pub fn filled(&self) -> usize {
+        self.filled
+    }
+
+    pub fn decompiling(&self) -> bool {
+        self.steer.is_some()
+    }
+
+    pub fn streamed(&mut self, cx: &mut Context<Self>) {
+        self.steer = None;
+        cx.notify();
+    }
+
+    pub fn set_functions_view(&mut self, entries: Vec<Address>) {
+        self.functions_view = entries;
+        self.send_focus();
+    }
+
+    fn send_focus(&mut self) {
+        let Some(steer) = &self.steer else {
+            return;
+        };
+        let view = &self.rows[in_view(&self.scroll, ROW, self.rows.len())];
+        let wanted = wanted(
+            &self.program,
+            &self.rows[self.cursor],
+            view,
+            &self.functions_view,
+        );
+        if wanted != self.focused {
+            steer.focus(&wanted);
+            self.focused = wanted;
+        }
     }
 
     // Opens a field on the cursor's instruction holding its comment, once Ghidra can save one.
@@ -578,6 +635,7 @@ impl Focusable for Listing {
 
 impl Render for Listing {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.send_focus();
         monospace(cx)
             .size_full()
             .key_context(CONTEXT)
@@ -656,6 +714,39 @@ fn remark(comment: &str) -> String {
         Some((first, _)) => format!("; {}…", first.trim_end()),
         None => format!("; {comment}"),
     }
+}
+
+pub fn in_view(scroll: &UniformListScrollHandle, row: Pixels, rows: usize) -> Range<usize> {
+    let state = scroll.0.borrow();
+    let height = (state.base_handle.bounds().size.height / row).ceil() as usize;
+    let top = (-state.base_handle.offset().y / row).max(0.) as usize;
+    let pending = state.deferred_scroll_to_item.map(|to| to.item_index);
+    // ponytail: takes a pending scroll as centering its row; follow its strategy if edges matter.
+    let top = match pending {
+        Some(to) if !(top..top + height).contains(&to) => to.saturating_sub(height / 2),
+        _ => top,
+    };
+    top.min(rows)..(top + height).min(rows)
+}
+
+fn wanted(
+    program: &Program,
+    cursor: &Row,
+    view: &[Row],
+    functions_view: &[Address],
+) -> Vec<Address> {
+    let entry = |row: &Row| match row {
+        Row::Gap => None,
+        Row::Label(ix, _) | Row::Code(ix, _) => Some(program.functions[*ix].entry),
+    };
+    let mut seen = std::collections::HashSet::new();
+    [cursor]
+        .into_iter()
+        .chain(view)
+        .filter_map(entry)
+        .chain(functions_view.iter().copied())
+        .filter(|entry| seen.insert(*entry))
+        .collect()
 }
 
 // Each function's label over its instructions, a gap between functions.
@@ -743,7 +834,8 @@ mod tests {
     use gpui_kit::{Hsla, white};
 
     use super::{
-        Columns, History, callee, digits, hex, index, layout, remark, row_at, row_from, xrefs,
+        Columns, History, callee, digits, hex, index, layout, remark, row_at, row_from, wanted,
+        xrefs,
     };
 
     fn function(name: &str, entry: u64, code: &[(&str, &str)]) -> Function {
@@ -829,6 +921,14 @@ mod tests {
             "the next address, in helper, not the next row"
         );
         assert_eq!(row_from(&addresses, Address(0x1031)), None, "past the last");
+    }
+
+    #[test]
+    fn ghidra_is_asked_for_the_cursors_function_then_those_in_view_then_the_other_panes() {
+        let (program, also) = (program(), [Address(0x1000)]);
+        let rows = layout(&program, 8);
+        let first = [0x1010, 0x1000, 0x1020].map(Address);
+        assert_eq!(wanted(&program, &rows[6], &rows[2..], &also), first);
     }
 
     #[test]

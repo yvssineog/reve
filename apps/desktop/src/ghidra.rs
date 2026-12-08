@@ -1,13 +1,13 @@
 use std::mem;
 
 use gpui_kit::*;
-use reve_ghidra_adapter::{EditError, GhidraSession, Stopper};
+use reve_ghidra_adapter::{Decompilations, EditError, GhidraSession, Outcome, Steer, Stopper};
 use reve_model::{Address, Changes, Edit, Program};
 
 use crate::panes::listing::Listing;
 
-// Ghidra kept open on the binary's project to make the user's edits, one at a time, and what it
-// is doing.
+const LOST: &str = "Lost Ghidra; reopen the binary to edit it.";
+
 pub struct Ghidra {
     session: Session,
     status: Status,
@@ -15,8 +15,8 @@ pub struct Ghidra {
 
 enum Session {
     Idle(GhidraSession),
-    // Out on a background thread making an edit.
-    Editing(Stopper),
+    // Out on a background thread making an edit; `lost` once the stream found Ghidra gone.
+    Editing { stopper: Stopper, lost: bool },
     Gone,
 }
 
@@ -54,7 +54,7 @@ impl Ghidra {
     // Closes the binary's Ghidra now, so the next open of the same binary finds it free. One
     // out making an edit is stopped and goes once that edit gives it back.
     pub fn close(&mut self) {
-        if let Session::Editing(stopper) = mem::replace(&mut self.session, Session::Gone) {
+        if let Session::Editing { stopper, .. } = mem::replace(&mut self.session, Session::Gone) {
             stopper.stop();
         }
     }
@@ -62,6 +62,51 @@ impl Ghidra {
     // Whether Ghidra can take an edit now: it has opened the binary and isn't making another.
     pub fn ready(&self) -> bool {
         matches!(self.session, Session::Idle(_))
+    }
+
+    pub fn stream(
+        &mut self,
+        decompilations: Decompilations,
+        listing: WeakEntity<Listing>,
+        cx: &mut Context<Self>,
+    ) -> Steer {
+        let steer = decompilations.steer();
+        cx.spawn(async move |this, cx| {
+            let mut decompilations = decompilations;
+            loop {
+                let next = cx.background_spawn(async move {
+                    let batch = decompilations.next();
+                    (decompilations, batch)
+                });
+                let batch;
+                (decompilations, batch) = next.await;
+                let Some(batch) = batch else {
+                    break;
+                };
+                listing
+                    .update(cx, |listing, cx| listing.fill(batch, cx))
+                    .ok();
+            }
+            listing.update(cx, |listing, cx| listing.streamed(cx)).ok();
+            if let Some(Outcome::Lost(why)) = decompilations.outcome() {
+                eprintln!("decompiling in Ghidra: {why}");
+                this.update(cx, |this, cx| this.lost(cx)).ok();
+            }
+        })
+        .detach();
+        steer
+    }
+
+    fn lost(&mut self, cx: &mut Context<Self>) {
+        match &mut self.session {
+            Session::Idle(_) => {
+                self.session = Session::Gone;
+                self.status = Status::Failed(LOST.into());
+                cx.notify();
+            }
+            Session::Editing { lost, .. } => *lost = true,
+            Session::Gone => {}
+        }
     }
 
     // Has Ghidra make `edit` off the main thread, then shows what it changed in `listing`. Fails
@@ -85,7 +130,10 @@ impl Ghidra {
             }
         };
         self.status = Status::Editing(doing(&edit));
-        self.session = Session::Editing(session.stopper());
+        self.session = Session::Editing {
+            stopper: session.stopper(),
+            lost: false,
+        };
         cx.notify();
         // Weak, so closing the binary drops the listing and this, which stops Ghidra.
         let listing = listing.downgrade();
@@ -114,30 +162,25 @@ impl Ghidra {
         listing: &WeakEntity<Listing>,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.session, Session::Editing(_)) {
+        let Session::Editing { lost, .. } = self.session else {
             return;
-        }
-        self.session = Session::Gone;
-        self.status = match changes {
-            Ok(changes) => {
-                self.session = Session::Idle(session);
-                Status::Edited(
-                    listing
-                        .update(cx, |listing, cx| {
-                            let said = said(edit, &changes, listing.program());
-                            listing.apply(&changes, cx);
-                            said
-                        })
-                        .unwrap_or_default(),
-                )
-            }
-            Err(EditError::Refused(why)) => {
-                self.session = Session::Idle(session);
-                Status::Failed(why.into())
-            }
-            Err(lost) => {
-                eprintln!("editing in Ghidra: {lost}");
-                Status::Failed("Lost Ghidra; reopen the binary to edit it.".into())
+        };
+        let made = changes.map(|changes| {
+            listing
+                .update(cx, |listing, cx| {
+                    let said = said(edit, &changes, listing.program());
+                    listing.apply(&changes, cx);
+                    said
+                })
+                .unwrap_or_default()
+        });
+        (self.session, self.status) = match made {
+            _ if lost => (Session::Gone, Status::Failed(LOST.into())),
+            Ok(said) => (Session::Idle(session), Status::Edited(said)),
+            Err(EditError::Refused(why)) => (Session::Idle(session), Status::Failed(why.into())),
+            Err(error) => {
+                eprintln!("editing in Ghidra: {error}");
+                (Session::Gone, Status::Failed(LOST.into()))
             }
         };
         cx.notify();
