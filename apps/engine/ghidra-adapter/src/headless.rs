@@ -241,22 +241,31 @@ impl Launch {
     ) -> Result<wire::Program, ParserError> {
         self.accept(cancellation)?;
         let stream = self.shared.stream().expect("accept connected Serve.java");
-        let done = AtomicBool::new(false);
-        let (read, stopped) = thread::scope(|scope| {
-            let watcher = scope.spawn(|| self.watch(cancellation, &done));
+        match self.watched(cancellation, || {
             let mut reader = StopReader::new(stream, &self.shared, Some(self.deadline));
-            let read = read_frame(&mut reader);
-            done.store(true, Ordering::SeqCst);
-            watcher.thread().unpark();
-            (read, watcher.join().expect("the watcher never panics"))
-        });
-        match (read, stopped) {
+            read_frame(&mut reader)
+        }) {
             (_, Some(error)) => Err(error),
             (Ok(frame), None) => {
                 Ok(wire::Program::decode(frame.as_slice()).map_err(ExportError::from)?)
             }
             (Err(_), None) => Err(self.stop_and_report()),
         }
+    }
+
+    pub(crate) fn watched<T>(
+        &self,
+        cancellation: &CancellationToken,
+        wait: impl FnOnce() -> T,
+    ) -> (T, Option<ParserError>) {
+        let done = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let watcher = scope.spawn(|| self.watch(cancellation, &done));
+            let waited = wait();
+            done.store(true, Ordering::SeqCst);
+            watcher.thread().unpark();
+            (waited, watcher.join().expect("the watcher never panics"))
+        })
     }
 
     fn watch(&self, cancellation: &CancellationToken, done: &AtomicBool) -> Option<ParserError> {
@@ -297,7 +306,7 @@ impl Launch {
         Ok(())
     }
 
-    fn stop_and_report(&self) -> ParserError {
+    pub(crate) fn stop_and_report(&self) -> ParserError {
         self.shared.stop();
         match self.shared.reap() {
             Some(Ok(status)) => ParserError::GhidraFailed {
@@ -433,7 +442,7 @@ fn tail(log: &str) -> String {
     lines[lines.len().saturating_sub(LOG_TAIL)..].join("\n")
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
