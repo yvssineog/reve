@@ -81,6 +81,7 @@ public class Export extends GhidraScript {
 	private static final List<String> STARTING_SYMBOLS = List.of(
 		"main.main", "main", "wmain", "WinMain", "wWinMain", "DriverEntry", "libc_start_main",
 		"WinMainStartup", "start", "entry");
+	private static final List<String> STARTING_PREFIXES = List.of("", "_", "__");
 
 	@Override
 	public void run() throws Exception {
@@ -719,26 +720,27 @@ public class Export extends GhidraScript {
 	protected List<String> strings(Instruction instruction) {
 		Listing listing = instruction.getProgram().getListing();
 		ReferenceManager references = instruction.getProgram().getReferenceManager();
-		AddressSet addresses = new AddressSet(instruction.getMinAddress(), instruction.getMaxAddress());
-		Set<String> previews = new HashSet<>();
-		for (Address from : references.getReferenceSourceIterator(addresses, true)) {
+		Address min = instruction.getMinAddress();
+		Address max = instruction.getMaxAddress();
+		Set<String> previews = null;
+		for (Address from : references.getReferenceSourceIterator(min, true)) {
+			if (!from.getAddressSpace().equals(max.getAddressSpace()) || from.compareTo(max) > 0) {
+				break;
+			}
 			for (Reference reference : references.getReferencesFrom(from)) {
 				if (!reference.isMemoryReference() || reference.getReferenceType().isFlow()) {
 					continue;
 				}
-				Address to = reference.getToAddress();
-				Data data = listing.getDataContaining(to);
-				if (!StringDataInstance.isString(data)) {
-					continue;
+				String preview = stringPreview(listing, references, reference.getToAddress());
+				if (preview != null) {
+					if (previews == null) {
+						previews = new HashSet<>();
+					}
+					previews.add("= " + preview);
 				}
-				previews.add("= " + (to.equals(data.getMinAddress())
-					? data.getDefaultValueRepresentation()
-					: StringDataInstance.getStringDataInstance(data)
-						.getByteOffcut((int) to.subtract(data.getMinAddress()))
-						.getStringRepresentation()));
 			}
 		}
-		if (previews.isEmpty()) {
+		if (previews == null) {
 			return List.of();
 		}
 		List<String> shown = new ArrayList<>(new EolComments(
@@ -746,6 +748,35 @@ public class Export extends GhidraScript {
 			.getAutomaticComment());
 		shown.retainAll(previews);
 		return shown;
+	}
+
+	private static String stringPreview(Listing listing, ReferenceManager references, Address to) {
+		Data data = listing.getDataContaining(to);
+		if (data == null) {
+			return null;
+		}
+		if (StringDataInstance.isString(data)) {
+			return formatStringData(data, to);
+		}
+		if (OPERANDS_FOLLOW_POINTERS && data.isPointer()) {
+			Reference primary = references.getPrimaryReferenceFrom(data.getMinAddress(), 0);
+			if (primary != null && primary.isMemoryReference()) {
+				Address target = primary.getToAddress();
+				Data pointed = listing.getDataContaining(target);
+				if (StringDataInstance.isString(pointed)) {
+					return formatStringData(pointed, target);
+				}
+			}
+		}
+		return null;
+	}
+
+	private static String formatStringData(Data data, Address to) {
+		return to.equals(data.getMinAddress())
+			? data.getDefaultValueRepresentation()
+			: StringDataInstance.getStringDataInstance(data)
+				.getByteOffcut((int) to.subtract(data.getMinAddress()))
+				.getStringRepresentation();
 	}
 
 	// Where Ghidra's CodeBrowser puts the cursor in a program it has no last location for, with
@@ -760,7 +791,7 @@ public class Export extends GhidraScript {
 	protected Address startAddress(Program program) {
 		SymbolTable symbols = program.getSymbolTable();
 		for (String name : STARTING_SYMBOLS) {
-			for (String prefix : List.of("", "_", "__")) {
+			for (String prefix : STARTING_PREFIXES) {
 				List<Symbol> named = symbols.getLabelOrFunctionSymbols(prefix + name, null);
 				if (!named.isEmpty()) {
 					return Collections.min(named, Comparator.comparing(Symbol::getAddress)).getAddress();
