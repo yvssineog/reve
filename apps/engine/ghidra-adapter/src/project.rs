@@ -21,11 +21,16 @@ use std::{
 
 use prost::Message;
 
-use crate::{error::ParserError, headless::PROJECT_NAME, proto::reve::engine::v1 as wire};
+use crate::{
+    error::ParserError, headless::PROJECT_NAME, proto::reve::engine::v1 as wire,
+    stream::patch_program,
+};
 
 const LEASE: &str = "reve.lock";
 const KEPT: &str = "kept";
 const ATTEMPT: &str = "a-";
+const JOURNAL_MAGIC: &[u8; 8] = b"REVEEDIT";
+const MAX_EDIT_RECORD: usize = 1 << 28;
 
 static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(0);
 
@@ -200,7 +205,23 @@ impl ProjectDir {
     }
 }
 
+/// A saved export on disk: the base `.pb` snapshot written once per export, and the append-only
+/// `.edits` journal replayed over it so edits never rewrite the whole program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    pub(crate) program: PathBuf,
+    pub(crate) edits: PathBuf,
+}
+
 impl Kept {
+    pub(crate) fn attempt(&self) -> &str {
+        &self.attempt
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     fn parse(line: &str) -> Option<Self> {
         let (attempt, generation) = line.trim_end().split_once(' ')?;
         let named = attempt.strip_prefix(ATTEMPT)?;
@@ -226,30 +247,101 @@ impl fmt::Display for Kept {
 }
 
 impl Lease {
-    /// Write `program` to the saved export at `saved`: a synced temporary file renamed into
-    /// place, since an empty file decodes as an empty program. Best effort: a binary that can't
-    /// be saved is exported again next time.
-    pub(crate) fn save(&self, saved: &Path, program: &wire::Program) {
-        let temporary = saved.with_extension(format!("{}.tmp", process::id()));
-        let _ = saved
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| write_synced(&temporary, &program.encode_to_vec()))
-            .and_then(|()| fs::rename(&temporary, saved))
-            .inspect_err(|_| {
-                let _ = fs::remove_file(&temporary);
-            });
+    /// Write `program` as the immutable base snapshot at `generation`, followed by a fresh
+    /// `.edits` header naming `generation`. Best effort: a binary that can't be saved is
+    /// exported again next time.
+    pub(crate) fn save_snapshot(
+        &self,
+        snapshot: &Snapshot,
+        generation: u64,
+        program: &wire::Program,
+    ) {
+        let mut header = [0u8; 16];
+        header[..8].copy_from_slice(JOURNAL_MAGIC);
+        header[8..16].copy_from_slice(&generation.to_le_bytes());
+        let _ = write_atomic(&snapshot.program, &program.encode_to_vec())
+            .and_then(|()| write_atomic(&snapshot.edits, &header));
     }
 
-    /// The saved export at `saved`, removed so nothing loads it while an edit may change the
-    /// project under it.
-    pub(crate) fn take(&self, saved: &Path) -> Option<wire::Program> {
-        let program = fs::read(saved)
-            .ok()
-            .and_then(|bytes| wire::Program::decode(bytes.as_slice()).ok());
-        let _ = fs::remove_file(saved);
-        program
+    /// Append one edit's `changes` for `generation` to the snapshot's `.edits` journal. Best
+    /// effort: if the journal is missing or unwritable, the next open detects the generation
+    /// mismatch and exports the kept project again.
+    pub(crate) fn append_edit(
+        &self,
+        snapshot: &Snapshot,
+        generation: u64,
+        changes: &wire::Changes,
+    ) {
+        let payload = changes.encode_to_vec();
+        let Ok(len) = u32::try_from(payload.len()) else {
+            return;
+        };
+        let mut frame = Vec::with_capacity(12 + payload.len());
+        frame.extend_from_slice(&generation.to_le_bytes());
+        frame.extend_from_slice(&len.to_le_bytes());
+        frame.extend_from_slice(&payload);
+        let _ = OpenOptions::new()
+            .append(true)
+            .open(&snapshot.edits)
+            .and_then(|mut file| {
+                file.write_all(&frame)?;
+                file.sync_data()
+            });
     }
+}
+
+/// Load `snapshot` and replay its `.edits` journal if and only if the journal cleanly reaches
+/// `expected_generation`. Any missing file, partial tail, or generation mismatch returns `None`.
+pub(crate) fn load_snapshot(
+    snapshot: &Snapshot,
+    expected_generation: u64,
+) -> Option<wire::Program> {
+    let journal = fs::read(&snapshot.edits).ok()?;
+    if journal.len() < 16 || &journal[..8] != JOURNAL_MAGIC {
+        return None;
+    }
+    let mut current = u64::from_le_bytes(journal[8..16].try_into().ok()?);
+    if current > expected_generation {
+        return None;
+    }
+    let mut cursor = &journal[16..];
+    let mut pending = Vec::new();
+    while !cursor.is_empty() {
+        if cursor.len() < 12 {
+            return None;
+        }
+        let generation = u64::from_le_bytes(cursor[..8].try_into().ok()?);
+        let len = u32::from_le_bytes(cursor[8..12].try_into().ok()?) as usize;
+        if generation != current.checked_add(1)? || len > MAX_EDIT_RECORD || cursor.len() - 12 < len
+        {
+            return None;
+        }
+        let changes = wire::Changes::decode(&cursor[12..12 + len]).ok()?;
+        pending.push(changes);
+        current = generation;
+        cursor = &cursor[12 + len..];
+    }
+    if current != expected_generation {
+        return None;
+    }
+    let bytes = fs::read(&snapshot.program).ok()?;
+    let mut program = wire::Program::decode(bytes.as_slice()).ok()?;
+    for changes in &pending {
+        patch_program(&mut program, changes);
+    }
+    Some(program)
+}
+
+fn write_atomic(destination: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = destination.with_extension(format!("{}.tmp", process::id()));
+    destination
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| write_synced(&temporary, bytes))
+        .and_then(|()| replace_file(&temporary, destination))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
 }
 
 impl Drop for Lease {
@@ -400,5 +492,66 @@ mod tests {
         assert!(directory.kept().is_err(), "an empty attempt suffix");
         assert!(directory.attempt(&lease).is_err());
         assert!(directory.path.join("a-1-1-1").is_dir());
+    }
+
+    #[test]
+    fn snapshot_journal_replays_edits_and_rejects_mismatched_or_truncated_logs() {
+        let temp = TempDirectory::new("project-journal").unwrap();
+        let directory = binary(&temp);
+        let lease = directory.lease().unwrap().unwrap();
+        let snapshot = Snapshot {
+            program: temp.path().join("cache.pb"),
+            edits: temp.path().join("cache.edits"),
+        };
+        let base = wire::Program {
+            name: "demo".into(),
+            functions: vec![wire::Function {
+                name: "FUN_00001000".into(),
+                entry: 0x1000,
+                decompilation: Some(wire::Decompilation {
+                    status: wire::decompilation::Status::Succeeded as i32,
+                    signature: "void FUN_00001000(void)".into(),
+                    ..wire::Decompilation::default()
+                }),
+                ..wire::Function::default()
+            }],
+            ..wire::Program::default()
+        };
+        lease.save_snapshot(&snapshot, 0, &base);
+        assert_eq!(
+            load_snapshot(&snapshot, 0).unwrap().functions[0].name,
+            "FUN_00001000"
+        );
+        assert!(
+            load_snapshot(&snapshot, 1).is_none(),
+            "future generation misses"
+        );
+
+        let rename = wire::Changes {
+            functions: vec![wire::Function {
+                name: "parse".into(),
+                entry: 0x1000,
+                decompilation: Some(wire::Decompilation {
+                    status: wire::decompilation::Status::Succeeded as i32,
+                    signature: "void parse(void)".into(),
+                    ..wire::Decompilation::default()
+                }),
+                ..wire::Function::default()
+            }],
+            ..wire::Changes::default()
+        };
+        lease.append_edit(&snapshot, 1, &rename);
+        lease.append_edit(&snapshot, 2, &wire::Changes::default());
+        assert!(load_snapshot(&snapshot, 0).is_none());
+        assert!(load_snapshot(&snapshot, 1).is_none());
+        let loaded = load_snapshot(&snapshot, 2).unwrap();
+        assert_eq!(loaded.functions[0].name, "parse");
+
+        // A torn write at the end invalidates the journal rather than loading stale data.
+        let mut bytes = fs::read(&snapshot.edits).unwrap();
+        bytes.extend_from_slice(&[1, 2, 3, 4]);
+        fs::write(&snapshot.edits, bytes).unwrap();
+        assert!(load_snapshot(&snapshot, 2).is_none());
+        assert!(load_snapshot(&snapshot, 3).is_none());
     }
 }

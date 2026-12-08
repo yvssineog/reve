@@ -105,16 +105,18 @@ saved exports. The operating system releases the lock when the process exits,
 so a crash leaves nothing to clean up.
 
 Each program Ghidra sends is also saved in the user's cache directory
-(`~/Library/Caches/rêve/analyses/` on macOS), once it has every decompilation.
-A binary opened before loads from there without waiting for Ghidra. The key
-hashes the binary's bytes,
+(`~/Library/Caches/rêve/analyses/` on macOS), once it has every decompilation,
+alongside an append-only `.edits` journal.
+A binary opened before loads from there and replays its `.edits` journal
+without waiting for Ghidra. The base `.pb` key hashes the binary's bytes,
 `Export.java`, `DecompilerPool.java`, `Serve.java`, `engine.proto`, the
-installed extension jar, the Ghidra version, and the attempt and generation
-`kept` names. Changing the scripts or schema, reinstalling the extension, or
-upgrading Ghidra makes the next open export the kept project again with
-`-process`, without analyzing it again. Delete the cache directory to force a
-fresh export, and the binary's directory under `binaries/` to force a fresh
-analysis.
+installed extension jar, the Ghidra version, and the attempt `kept` names; the
+journal tracks the edit generation so edits append a tiny record instead of
+rewriting the full `.pb`. Changing the scripts or schema, reinstalling the
+extension, or upgrading Ghidra makes the next open export the kept project
+again with `-process`, without analyzing it again. Delete the cache directory
+to force a fresh export, and the binary's directory under `binaries/` to force
+a fresh analysis.
 
 ## Open and edit a program
 
@@ -139,8 +141,9 @@ a Note bookmark. Ghidra makes the edit in its own transaction, saves the
 project, decompiles again every function whose C shows a new name, and answers
 with what changed, or with its reason for refusing the edit. Before sending an
 edit, the adapter moves the generation in `kept` on by one, so the generation
-counts an edit even when Ghidra's answer is lost. It then saves the edited
-program under the new key, so reopening loads it without Ghidra. A lost
+counts an edit even when Ghidra's answer is lost. Once Ghidra answers, the
+adapter appends the edit's `Changes` to the `.edits` journal so reopening
+replays it without Ghidra or rewriting the base `.pb`. A lost
 connection ends the session. Ghidra is killed, and every later edit is refused. Dropping or closing
 the session kills Ghidra, waits for it to exit, and only then releases the
 lease. `analyze` opens without starting Ghidra on a cached reopen, then closes
