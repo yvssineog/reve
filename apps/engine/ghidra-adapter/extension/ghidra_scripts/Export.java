@@ -1,5 +1,7 @@
 // Export the analyzed program currently open in Ghidra as a reve.engine.v1.Program.
 import ghidra.app.script.GhidraScript;
+import ghidra.app.util.EolComments;
+import ghidra.app.util.viewer.field.EolExtraCommentsOption;
 import ghidra.app.decompiler.ClangLine;
 import ghidra.app.decompiler.ClangToken;
 import ghidra.app.decompiler.ClangTokenGroup;
@@ -13,10 +15,12 @@ import ghidra.app.util.viewer.field.CommentUtils;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
+import ghidra.program.model.data.StringDataInstance;
 import ghidra.program.model.listing.Bookmark;
 import ghidra.program.model.listing.BookmarkType;
 import ghidra.program.model.listing.CodeUnit;
 import ghidra.program.model.listing.CommentType;
+import ghidra.program.model.listing.Data;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.FunctionIterator;
 import ghidra.program.model.listing.FunctionSignature;
@@ -28,11 +32,16 @@ import ghidra.program.model.listing.Program;
 import ghidra.program.model.lang.Language;
 import ghidra.program.model.lang.PrototypeModel;
 import ghidra.program.model.address.AddressSpace;
+import ghidra.program.model.symbol.ExternalLocation;
+import ghidra.program.model.symbol.ExternalManager;
 import ghidra.program.model.symbol.Namespace;
 import ghidra.program.model.symbol.RefType;
 import ghidra.program.model.symbol.Reference;
 import ghidra.program.model.symbol.ReferenceManager;
 import ghidra.program.model.symbol.SourceType;
+import ghidra.program.model.symbol.Symbol;
+import ghidra.program.model.symbol.SymbolTable;
+import ghidra.program.model.symbol.SymbolType;
 import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 import com.google.protobuf.ByteString;
@@ -47,10 +56,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -58,6 +70,18 @@ import java.util.stream.Stream;
 
 public class Export extends GhidraScript {
 	private static final int DECOMPILATION_TIMEOUT_SECONDS = 30;
+	private static final String ORDINAL_PREFIX = "Ordinal_";
+	// EolCommentFieldFactory's registered "Maximum Lines", EolCommentFieldFactory.java 97 in
+	// Ghidra 12.2, and BrowserCodeUnitFormatOptions' "Follow Read or Indirect Pointer
+	// References", BrowserCodeUnitFormatOptions.java 139.
+	private static final int EOL_LINES = 6;
+	private static final boolean OPERANDS_FOLLOW_POINTERS = true;
+	// ProgramStartingLocationOptions.DEFAULT_STARTING_SYMBOLS, which is private:
+	// ProgramStartingLocationOptions.java 62-63 in Ghidra 12.2.
+	private static final List<String> STARTING_SYMBOLS = List.of(
+		"main.main", "main", "wmain", "WinMain", "wWinMain", "DriverEntry", "libc_start_main",
+		"WinMainStartup", "start", "entry");
+	private static final List<String> STARTING_PREFIXES = List.of("", "_", "__");
 
 	@Override
 	public void run() throws Exception {
@@ -110,6 +134,11 @@ public class Export extends GhidraScript {
 				decompilations.get(function.getEntryPoint())));
 		}
 		addReferences(program, result);
+		result.addAllLibraries(libraries(program));
+		Address start = startAddress(program);
+		if (start != null) {
+			result.setStart(start.getUnsignedOffset());
+		}
 		return result.addAllBookmarks(bookmarks(program)).build();
 	}
 
@@ -172,6 +201,184 @@ public class Export extends GhidraScript {
 		for (AddressSpace space : spaces) {
 			result.addSpaces(space.getName());
 		}
+	}
+
+	// Ghidra's Imports as its Symbol Tree builds them: the LIBRARY symbols in the global namespace
+	// (ImportsCategoryNode), each holding what SymbolTable.getChildren gives for it, recursively
+	// (SymbolNode.generateChildren), every list in the tree's order.
+	// ponytail: Ghidra groups a category's children into OrganizationNodes past its Group
+	// Threshold option (SymbolCategoryNode.generateChildren); both samples have 5 libraries. Group
+	// them the same way once a binary passes it.
+	protected List<Engine.Library> libraries(Program program) throws CancelledException {
+		SymbolTable table = program.getSymbolTable();
+		ExternalManager externals = program.getExternalManager();
+		List<Symbol> libraries = new ArrayList<>();
+		for (Symbol symbol : table.getSymbols(program.getGlobalNamespace())) {
+			if (symbol.getSymbolType() == SymbolType.LIBRARY) {
+				libraries.add(symbol);
+			}
+		}
+		libraries.sort((a, b) -> compareNodes(a, b, externals));
+		List<Engine.Library> result = new ArrayList<>();
+		for (Symbol library : libraries) {
+			monitor.checkCancelled();
+			result.add(collectLibrary(library, table, externals));
+		}
+		return result;
+	}
+
+	// Every child, as SymbolNode.generateChildren makes a node for each (SymbolNode.java 52-70 in
+	// Ghidra 12.2). A library's children sort as LibrarySymbolNode sorts them, a namespace's or
+	// class's as any SymbolNode's.
+	private Engine.Library collectLibrary(Symbol folder, SymbolTable table, ExternalManager externals)
+			throws CancelledException {
+		List<Symbol> children = new ArrayList<>();
+		for (Symbol child : table.getChildren(folder)) {
+			children.add(child);
+		}
+		children.sort(folder.getSymbolType() == SymbolType.LIBRARY
+			? (a, b) -> compareInLibrary(a, b, externals)
+			: (a, b) -> compareNodes(a, b, externals));
+		Engine.Library.Builder result = Engine.Library.newBuilder().setName(folder.getName());
+		for (Symbol child : children) {
+			monitor.checkCancelled();
+			ExternalLocation location = externals.getExternalLocation(child);
+			SymbolType type = child.getSymbolType();
+			if (location != null) {
+				result.addEntries(Engine.LibraryEntry.newBuilder().setImport(collectImport(child, location)));
+			} else if (type == SymbolType.NAMESPACE || type == SymbolType.CLASS) {
+				result.addEntries(Engine.LibraryEntry.newBuilder()
+					.setNamespace(collectLibrary(child, table, externals)));
+			} else if (child.getAddress().isMemoryAddress()) {
+				result.addEntries(Engine.LibraryEntry.newBuilder().setSymbol(Engine.LibrarySymbol.newBuilder()
+					.setName(nodeName(child, externals))
+					.setAddress(child.getAddress().getUnsignedOffset())));
+			}
+		}
+		return result.build();
+	}
+
+	private Engine.Import collectImport(Symbol symbol, ExternalLocation location) {
+		Engine.Import.Builder result = Engine.Import.newBuilder().setName(symbol.getName());
+		String original = location.getOriginalImportedName();
+		if (original != null) {
+			result.setOriginal(original);
+		}
+		Function function = location.getFunction();
+		Address[] thunks = function == null ? null : function.getFunctionThunkAddresses(true);
+		if (thunks != null) {
+			for (Address thunk : thunks) {
+				result.addThunks(thunk.getUnsignedOffset());
+			}
+		}
+		return result.build();
+	}
+
+	// What Ghidra's Symbol Tree writes for a symbol: SymbolNode.getNameFromBaseName, SymbolNode.java
+	// 125-137 in Ghidra 12.2.
+	private static String nodeName(Symbol symbol, ExternalManager externals) {
+		String baseName = symbol.getName();
+		if (symbol.isExternal()) {
+			ExternalLocation external = externals.getExternalLocation(symbol);
+			if (external != null) {
+				String originalImportedName = external.getOriginalImportedName();
+				if (originalImportedName != null) {
+					return baseName + " / " + originalImportedName;
+				}
+			}
+		}
+		return baseName;
+	}
+
+	// The order Ghidra's Symbol Tree gives siblings: SymbolNode.compareTo, SymbolNode.java 297-320
+	// in Ghidra 12.2. This and the two comparators below are copies, because the tree's classes
+	// are Swing nodes that load theme icons, which a headless export shouldn't.
+	private static int compareNodes(Symbol a, Symbol b, ExternalManager externals) {
+		String name = nodeName(a, externals);
+		String other = nodeName(b, externals);
+		int nameCompare = name.compareToIgnoreCase(other);
+		if (nameCompare != 0) {
+			return nameCompare;
+		}
+		nameCompare = name.compareTo(other);
+		if (nameCompare != 0) {
+			return -nameCompare;
+		}
+		return compareSymbols(a, b);
+	}
+
+	// LibrarySymbolNode.CHILD_COMPARATOR and tryToCompareExternalLocationsByOrdinal,
+	// LibrarySymbolNode.java 31 and 35-75 in Ghidra 12.2: two external labels named `Ordinal_<n>`
+	// go by n. Symbol.getObject() is an ExternalLocation only for a label, not a function.
+	private static int compareInLibrary(Symbol s1, Symbol s2, ExternalManager externals) {
+		Integer result = tryToCompareExternalLocationsByOrdinal(s1, s2);
+		if (result != null) {
+			return result;
+		}
+		return compareNodes(s1, s2, externals);
+	}
+
+	private static Integer tryToCompareExternalLocationsByOrdinal(Symbol s1, Symbol s2) {
+		Object so1 = s1.getObject();
+		if (!(so1 instanceof ExternalLocation)) {
+			return null;
+		}
+
+		Object so2 = s2.getObject();
+		if (!(so2 instanceof ExternalLocation)) {
+			return null;
+		}
+
+		String n1 = s1.getName();
+		String n2 = s2.getName();
+		if (n1.startsWith(ORDINAL_PREFIX) && n2.startsWith(ORDINAL_PREFIX)) {
+			try {
+				int ordinal1 = Integer.parseInt(n1.substring(ORDINAL_PREFIX.length()));
+				int ordinal2 = Integer.parseInt(n2.substring(ORDINAL_PREFIX.length()));
+				return Integer.compare(ordinal1, ordinal2);
+			} catch (NumberFormatException notOrdinals) {
+				return null;
+			}
+		}
+
+		return null;
+	}
+
+	// SymbolTreeNode.SYMBOL_COMPARATOR, SymbolTreeNode.java 44-87 in Ghidra 12.2, including its
+	// `(int)` cast of the id difference.
+	private static int compareSymbols(Symbol s1, Symbol s2) {
+		if (s1 == s2) {
+			return 0;
+		}
+		if (s1 == null) {
+			return 1;
+		}
+		if (s2 == null) {
+			return -1;
+		}
+
+		int idCompare = (int) (s1.getID() - s2.getID());
+		if (idCompare == 0) {
+			return idCompare;
+		}
+
+		Address a1 = s1.getAddress();
+		Address a2 = s2.getAddress();
+		int result = a1.compareTo(a2);
+		if (result != 0) {
+			return result;
+		}
+
+		Namespace ns1 = s1.getParentNamespace();
+		Namespace ns2 = s2.getParentNamespace();
+		String path1 = ns1.getName(true);
+		String path2 = ns2.getName(true);
+		result = path1.compareTo(path2);
+		if (result != 0) {
+			return result;
+		}
+
+		return idCompare;
 	}
 
 	private Map<Long, Integer> addNamespaces(Program program, Engine.Program.Builder result) {
@@ -500,6 +707,98 @@ public class Export extends GhidraScript {
 		if (comment != null) {
 			result.setComment(comment);
 		}
+		result.addAllStrings(strings(instruction));
 		return result.build();
+	}
+
+	// The lines of Ghidra's automatic end-of-line comment at `instruction` that show a string it
+	// refers to, in Ghidra's order. EolComments, built as EolCommentFieldFactory.getField builds it
+	// with default options (EolCommentFieldFactory.java 255-256 in Ghidra 12.2), decides which
+	// show: none while the instruction has a comment. `previews` only picks the string lines out
+	// of the rest, from the references EolComments reads (every address of the instruction,
+	// EolComments.java 192-212) written the way it writes them (EolComments.java 318-362).
+	protected List<String> strings(Instruction instruction) {
+		Listing listing = instruction.getProgram().getListing();
+		ReferenceManager references = instruction.getProgram().getReferenceManager();
+		Address min = instruction.getMinAddress();
+		Address max = instruction.getMaxAddress();
+		Set<String> previews = null;
+		for (Address from : references.getReferenceSourceIterator(min, true)) {
+			if (!from.getAddressSpace().equals(max.getAddressSpace()) || from.compareTo(max) > 0) {
+				break;
+			}
+			for (Reference reference : references.getReferencesFrom(from)) {
+				if (!reference.isMemoryReference() || reference.getReferenceType().isFlow()) {
+					continue;
+				}
+				String preview = stringPreview(listing, references, reference.getToAddress());
+				if (preview != null) {
+					if (previews == null) {
+						previews = new HashSet<>();
+					}
+					previews.add("= " + preview);
+				}
+			}
+		}
+		if (previews == null) {
+			return List.of();
+		}
+		List<String> shown = new ArrayList<>(new EolComments(
+			instruction, OPERANDS_FOLLOW_POINTERS, EOL_LINES, new EolExtraCommentsOption())
+			.getAutomaticComment());
+		shown.retainAll(previews);
+		return shown;
+	}
+
+	private static String stringPreview(Listing listing, ReferenceManager references, Address to) {
+		Data data = listing.getDataContaining(to);
+		if (data == null) {
+			return null;
+		}
+		if (StringDataInstance.isString(data)) {
+			return formatStringData(data, to);
+		}
+		if (OPERANDS_FOLLOW_POINTERS && data.isPointer()) {
+			Reference primary = references.getPrimaryReferenceFrom(data.getMinAddress(), 0);
+			if (primary != null && primary.isMemoryReference()) {
+				Address target = primary.getToAddress();
+				Data pointed = listing.getDataContaining(target);
+				if (StringDataInstance.isString(pointed)) {
+					return formatStringData(pointed, target);
+				}
+			}
+		}
+		return null;
+	}
+
+	private static String formatStringData(Data data, Address to) {
+		return to.equals(data.getMinAddress())
+			? data.getDefaultValueRepresentation()
+			: StringDataInstance.getStringDataInstance(data)
+				.getByteOffcut((int) to.subtract(data.getMinAddress()))
+				.getStringRepresentation();
+	}
+
+	// Where Ghidra's CodeBrowser puts the cursor in a program it has no last location for, with
+	// default options (ProgramStartingLocationPlugin.getStartingProgramLocation,
+	// ProgramStartingLocationPlugin.java 209-292 in Ghidra 12.2): the lowest label or function in
+	// the global namespace named after the first starting symbol the program has, each tried bare,
+	// then after "_", then after "__"; else the lowest executable address; else the lowest
+	// address, where its Listing sits. Null for a program with no memory. The plugin needs a
+	// PluginTool, which headless has none of.
+	// ponytail: an overlay's address reads as its offset, as function entries do; export the space
+	// if a binary starts in one.
+	protected Address startAddress(Program program) {
+		SymbolTable symbols = program.getSymbolTable();
+		for (String name : STARTING_SYMBOLS) {
+			for (String prefix : STARTING_PREFIXES) {
+				List<Symbol> named = symbols.getLabelOrFunctionSymbols(prefix + name, null);
+				if (!named.isEmpty()) {
+					return Collections.min(named, Comparator.comparing(Symbol::getAddress)).getAddress();
+				}
+			}
+		}
+		AddressSetView executable = program.getMemory().getExecuteSet();
+		return executable.isEmpty() ? program.getMinAddress() : executable.getMinAddress();
 	}
 }

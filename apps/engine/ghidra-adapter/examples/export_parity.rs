@@ -91,6 +91,13 @@ fn differences(baselines: &[Program], candidate: &Program) -> Vec<String> {
     compare(
         &mut found,
         &program,
+        "start",
+        &first.start,
+        &candidate.start,
+    );
+    compare(
+        &mut found,
+        &program,
         "bookmarks",
         &first.bookmarks,
         &candidate.bookmarks,
@@ -101,6 +108,13 @@ fn differences(baselines: &[Program], candidate: &Program) -> Vec<String> {
         "spaces",
         &first.references.spaces(),
         &candidate.references.spaces(),
+    );
+    compare(
+        &mut found,
+        &program,
+        "imports",
+        &first.imports,
+        &candidate.imports,
     );
 
     let indexes: Vec<_> = baselines.iter().map(index).collect();

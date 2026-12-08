@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::Assets;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, ThemeRegistry};
 use gpui_kit::*;
+use reve_model::Address;
 
 use recent::RecentStore;
 
@@ -115,6 +116,12 @@ struct OpenRecentBinary {
 #[action(namespace = reve, no_json)]
 struct RemoveRecentBinary {
     path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = reve, no_json)]
+struct ShowReferencesTo {
+    to: Address,
 }
 
 // The open workspace's key context. Its one-letter shortcuts stop at dialogs over it, so
