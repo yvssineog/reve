@@ -113,17 +113,17 @@ fn mark(tree: &mut TreeState, entry: Address, cx: &mut Context<TreeState>) {
 }
 
 fn items(program: &Program, collapsed: &HashSet<SharedString>) -> Vec<TreeItem> {
-    let functions = program.functions.iter().collect();
-    vec![folder(&[], "Functions", functions, collapsed)]
+    let mut functions: Vec<_> = program.functions.iter().collect();
+    functions.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
+    vec![folder(&[], "Functions", &functions, collapsed)]
 }
 
 fn folder(
     path: &[String],
     label: &str,
-    mut functions: Vec<&Function>,
+    functions: &[&Function],
     collapsed: &HashSet<SharedString>,
 ) -> TreeItem {
-    functions.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
     let depth = path.len();
     let (here, below) =
         functions.split_at(functions.partition_point(|f| f.namespace.len() == depth));
@@ -131,7 +131,7 @@ fn folder(
         .chunk_by(|a, b| a.namespace[depth] == b.namespace[depth])
         .map(|run| {
             let path = &run[0].namespace[..=depth];
-            folder(path, &path[depth], run.to_vec(), collapsed)
+            folder(path, &path[depth], run, collapsed)
         });
     let here = here
         .iter()

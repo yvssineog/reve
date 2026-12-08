@@ -19,7 +19,6 @@ import ghidra.program.model.listing.CodeUnit;
 import ghidra.program.model.listing.CommentType;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.FunctionIterator;
-import ghidra.program.model.listing.FunctionManager;
 import ghidra.program.model.listing.FunctionSignature;
 import ghidra.program.model.listing.Instruction;
 import ghidra.program.model.listing.InstructionIterator;
@@ -27,6 +26,7 @@ import ghidra.program.model.listing.Listing;
 import ghidra.program.model.listing.Parameter;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.lang.Language;
+import ghidra.program.model.lang.PrototypeModel;
 import ghidra.program.model.address.AddressSpace;
 import ghidra.program.model.symbol.Namespace;
 import ghidra.program.model.symbol.RefType;
@@ -98,15 +98,17 @@ public class Export extends GhidraScript {
 		Map<Address, Engine.Decompilation> decompilations =
 			decompile(program, program.getFunctionManager().getFunctions(true));
 
+		Map<Long, Integer> namespaces = addNamespaces(program, result);
+		TemplateSimplifier simplifier = new TemplateSimplifier();
 		Listing listing = program.getListing();
 		FunctionIterator functions = program.getFunctionManager().getFunctions(true);
 		while (functions.hasNext()) {
 			monitor.checkCancelled();
 			Function function = functions.next();
 			result.addFunctions(collectFunction(
-				function, listing, defaultSpace, decompilations.get(function.getEntryPoint())));
+				function, listing, defaultSpace, namespaces, simplifier,
+				decompilations.get(function.getEntryPoint())));
 		}
-		addNamespacesPlatesAndSignatures(program, result);
 		addReferences(program, result);
 		return result.addAllBookmarks(bookmarks(program)).build();
 	}
@@ -177,13 +179,14 @@ public class Export extends GhidraScript {
 		for (Function function : program.getFunctionManager().getFunctions(true)) {
 			ArrayDeque<Namespace> unseen = new ArrayDeque<>();
 			for (Namespace namespace = function.getParentNamespace();
-					!namespace.isGlobal() && !index.containsKey(namespace.getID());
+					namespace != null && !namespace.isGlobal() && !index.containsKey(namespace.getID());
 					namespace = namespace.getParentNamespace()) {
 				unseen.push(namespace);
 			}
 			for (Namespace namespace : unseen) {
 				Engine.Namespace.Builder entry = Engine.Namespace.newBuilder().setName(namespace.getName());
-				Integer parent = index.get(namespace.getParentNamespace().getID());
+				Namespace parentNamespace = namespace.getParentNamespace();
+				Integer parent = parentNamespace == null ? null : index.get(parentNamespace.getID());
 				if (parent != null) {
 					entry.setParent(parent);
 				}
@@ -192,31 +195,6 @@ public class Export extends GhidraScript {
 			}
 		}
 		return index;
-	}
-
-	private void addNamespacesPlatesAndSignatures(Program program, Engine.Program.Builder result)
-			throws CancelledException {
-		Map<Long, Integer> namespaces = addNamespaces(program, result);
-		AddressSpace space = program.getAddressFactory().getDefaultAddressSpace();
-		FunctionManager manager = program.getFunctionManager();
-		Listing listing = program.getListing();
-		TemplateSimplifier simplifier = new TemplateSimplifier();
-		for (Engine.Function.Builder exported : result.getFunctionsBuilderList()) {
-			monitor.checkCancelled();
-			Function function = manager.getFunctionAt(space.getAddress(exported.getEntry()));
-			if (function == null) {
-				continue;
-			}
-			Integer namespace = namespaces.get(function.getParentNamespace().getID());
-			if (namespace != null) {
-				exported.setNamespace(namespace);
-			}
-			String plate = plate(listing.getCodeUnitAt(function.getEntryPoint()));
-			if (plate != null) {
-				exported.setPlate(plate);
-			}
-			exported.setSignature(signature(function, simplifier));
-		}
 	}
 
 	// The text of Ghidra's plate field, or null where it draws its default box instead:
@@ -255,10 +233,11 @@ public class Export extends GhidraScript {
 		String returnTypeName = function.getReturn().getFormalDataType().getDisplayName();
 		head.append(simplifier.simplify(returnTypeName) + " ");
 		String callingConvention = function.getCallingConventionName();
-		if (callingConvention.equals(Function.DEFAULT_CALLING_CONVENTION_STRING)) {
-			callingConvention = function.getCallingConvention().getName();
+		if (Function.DEFAULT_CALLING_CONVENTION_STRING.equals(callingConvention)) {
+			PrototypeModel model = function.getCallingConvention();
+			callingConvention = model != null ? model.getName() : Function.UNKNOWN_CALLING_CONVENTION_STRING;
 		}
-		if (!callingConvention.equals(Function.UNKNOWN_CALLING_CONVENTION_STRING)) {
+		if (callingConvention != null && !callingConvention.equals(Function.UNKNOWN_CALLING_CONVENTION_STRING)) {
 			head.append(callingConvention + " ");
 		}
 
@@ -370,6 +349,7 @@ public class Export extends GhidraScript {
 
 	private Engine.Function collectFunction(
 			Function function, Listing listing, AddressSpace defaultSpace,
+			Map<Long, Integer> namespaces, TemplateSimplifier simplifier,
 			Engine.Decompilation decompilation) throws Exception {
 		AddressSetView body = function.getBody();
 		long sizeInAddressUnits = body.getNumAddresses();
@@ -378,7 +358,17 @@ public class Export extends GhidraScript {
 		Engine.Function.Builder result = Engine.Function.newBuilder()
 			.setName(function.getName())
 			.setEntry(function.getEntryPoint().getUnsignedOffset())
-			.setSize(sizeInBytes);
+			.setSize(sizeInBytes)
+			.setSignature(signature(function, simplifier));
+		Namespace parent = function.getParentNamespace();
+		Integer namespace = parent == null ? null : namespaces.get(parent.getID());
+		if (namespace != null) {
+			result.setNamespace(namespace);
+		}
+		String plate = plate(listing.getCodeUnitAt(function.getEntryPoint()));
+		if (plate != null) {
+			result.setPlate(plate);
+		}
 
 		InstructionIterator instructions = listing.getInstructions(body, true);
 		while (instructions.hasNext()) {

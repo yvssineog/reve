@@ -846,7 +846,9 @@ fn layout(program: &Program) -> Vec<Row> {
         if function.plate.is_some() {
             rows.push(Row::Plate(ix));
         }
-        rows.push(Row::Signature(ix));
+        if function.signature.is_some() {
+            rows.push(Row::Signature(ix));
+        }
         rows.push(Row::Label(ix));
         rows.extend((0..function.instructions.len()).map(|instruction| Row::Code(ix, instruction)));
     }
@@ -1182,15 +1184,15 @@ mod tests {
         for &(address, row) in &addresses {
             assert_eq!(row_at(&addresses, address), Some(row), "{:x}", address.0);
         }
-        assert_eq!(instructions, [2, 3, 4, 8, 9, 13], "steps follow rows");
+        assert_eq!(instructions, [1, 2, 3, 6, 7, 10], "steps follow rows");
         assert_eq!(
             row_from(&addresses, Address(0x1002)),
-            Some(3),
+            Some(2),
             "snaps to 0x1004"
         );
         assert_eq!(
             row_from(&addresses, Address(0x1008)),
-            Some(8),
+            Some(6),
             "the next address, in helper, not the next row"
         );
         assert_eq!(row_from(&addresses, Address(0x1031)), None, "past the last");
@@ -1200,9 +1202,13 @@ mod tests {
     fn signature_rows_ignore_decompilations() {
         let mut program = program();
         program.functions[1].plate = Some("helper".into());
+        program.functions[1].signature = Some(Signature {
+            head: "void ".into(),
+            parameters: String::new(),
+        });
         let rows = layout(&program);
         assert_eq!(
-            rows[5..9],
+            rows[4..8],
             [Row::Gap, Row::Plate(1), Row::Signature(1), Row::Label(1)],
             "with no decompilation"
         );
@@ -1214,7 +1220,7 @@ mod tests {
         }
         assert_eq!(layout(&program), rows);
         assert_eq!(
-            signature(&program.functions[1]),
+            signature(&program.functions[0]),
             "",
             "the decompiler's signature isn't the Listing's"
         );
