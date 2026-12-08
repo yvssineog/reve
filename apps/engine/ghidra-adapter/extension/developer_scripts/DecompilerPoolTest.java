@@ -75,6 +75,14 @@ public class DecompilerPoolTest {
 		check(interruptedAfterClose.get(), "close restores the interrupt");
 		check(disposals.equals(Map.of("seed", 1, "opened", 1)), "each is disposed once: " + disposals);
 
+		Map<String, Integer> lazyDisposals = new ConcurrentHashMap<>();
+		DecompilerPool<String> lazy =
+			new DecompilerPool<>(name -> lazyDisposals.merge(name, 1, Integer::sum));
+		check(lazy.run(() -> "first", d -> d).equals("first"), "empty pool opens lazily");
+		check(lazy.run(() -> "second", d -> d).equals("first"), "empty pool reuses its opened entry");
+		lazy.close();
+		check(lazyDisposals.equals(Map.of("first", 1)), "lazy pool disposes once: " + lazyDisposals);
+
 		System.out.println("DECOMPILER_POOL_OK");
 	}
 

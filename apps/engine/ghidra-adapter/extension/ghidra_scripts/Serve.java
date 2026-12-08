@@ -4,6 +4,8 @@
 // token rêve expects first in REVE_SESSION_TOKEN, since other users can read a process's
 // arguments but not its environment.
 import ghidra.app.decompiler.DecompInterface;
+import ghidra.app.decompiler.parallel.ParallelDecompiler;
+import generic.concurrent.QCallback;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Bookmark;
 import ghidra.program.model.listing.BookmarkManager;
@@ -39,11 +41,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class Serve extends Export {
 	private final Stream stream = new Stream();
+	private final DecompilerPool<WarmDecompiler> pool =
+		new DecompilerPool<>(warm -> warm.decompiler.dispose());
 	private final List<Thread> workers = new ArrayList<>();
 	private final List<TaskMonitor> workerMonitors = new ArrayList<>();
 	private final AtomicInteger working = new AtomicInteger();
@@ -133,7 +138,40 @@ public class Serve extends Export {
 	}
 
 	private Map<Address, Engine.Decompilation> decompileNow(Set<Function> functions) throws Exception {
-		return super.decompile(currentProgram, functions.iterator());
+		if (functions.isEmpty()) {
+			return Map.of();
+		}
+		if (functions.size() == 1) {
+			Function function = functions.iterator().next();
+			return Map.of(function.getEntryPoint(), decompileInPool(function, monitor));
+		}
+		QCallback<Function, Map.Entry<Address, Engine.Decompilation>> callback = (function, itemMonitor) ->
+			Map.entry(function.getEntryPoint(), decompileInPool(function, itemMonitor));
+		Map<Address, Engine.Decompilation> decompilations = new ConcurrentHashMap<>();
+		ParallelDecompiler.decompileFunctions(callback, currentProgram, functions.iterator(),
+			entry -> decompilations.put(entry.getKey(), entry.getValue()), monitor);
+		monitor.checkCancelled();
+		return decompilations;
+	}
+
+	private WarmDecompiler openWarmDecompiler() {
+		long epoch = editEpoch.get();
+		return new WarmDecompiler(openWorkerDecompiler(currentProgram), epoch);
+	}
+
+	private Engine.Decompilation decompileInPool(Function function, TaskMonitor itemMonitor)
+			throws Exception {
+		try {
+			return pool.run(this::openWarmDecompiler, warm -> {
+				warm.sync(editEpoch.get());
+				return collectDecompilation(function, warm.decompiler, itemMonitor);
+			});
+		} catch (Exception error) {
+			if (error instanceof CancelledException || monitor.isCancelled() || itemMonitor.isCancelled()) {
+				throw error;
+			}
+			return failedDecompilation(exceptionMessage(error));
+		}
 	}
 
 	private void startWorkers() {
@@ -151,27 +189,9 @@ public class Serve extends Export {
 	}
 
 	private void work(TaskMonitor workerMonitor) {
-		DecompInterface decompiler = null;
-		long seenEpoch = editEpoch.get();
 		try {
 			for (Function function; (function = stream.next()) != null; ) {
-				Engine.Decompilation decompilation;
-				try {
-					long epoch = editEpoch.get();
-					if (decompiler == null) {
-						decompiler = openWorkerDecompiler(currentProgram);
-						seenEpoch = epoch;
-					} else if (epoch != seenEpoch) {
-						decompiler.flushCache();
-						seenEpoch = epoch;
-					}
-					decompilation = collectDecompilation(function, decompiler, workerMonitor);
-				} catch (Exception error) {
-					if (error instanceof CancelledException || monitor.isCancelled() || workerMonitor.isCancelled()) {
-						throw error;
-					}
-					decompilation = failedDecompilation(exceptionMessage(error));
-				}
+				Engine.Decompilation decompilation = decompileInPool(function, workerMonitor);
 				send(Engine.FromGhidra.newBuilder()
 					.setDecompiled(Engine.Decompiled.newBuilder()
 						.setEntry(function.getEntryPoint().getUnsignedOffset())
@@ -191,10 +211,6 @@ public class Serve extends Export {
 				Msg.error(this, "rêve stopped decompiling", error);
 			}
 			hangUp();
-		} finally {
-			if (decompiler != null) {
-				decompiler.dispose();
-			}
 		}
 	}
 
@@ -240,6 +256,7 @@ public class Serve extends Export {
 		if (interrupted) {
 			Thread.currentThread().interrupt();
 		}
+		pool.close();
 	}
 
 	private void answer(Engine.Edit edit) throws Exception {
@@ -283,7 +300,6 @@ public class Serve extends Export {
 		editEpoch.incrementAndGet();
 
 		stream.retire(named);
-		// ponytail: opens decompilers for every rename; keep a warm pool if renames feel slow.
 		Map<Address, Engine.Decompilation> decompiled = decompileNow(named);
 		for (Function function : named) {
 			changes.addFunctions(Engine.Function.newBuilder()
@@ -370,6 +386,23 @@ public class Serve extends Export {
 			}
 		}
 		return bookmark;
+	}
+
+	private static final class WarmDecompiler {
+		final DecompInterface decompiler;
+		long seenEpoch;
+
+		WarmDecompiler(DecompInterface decompiler, long seenEpoch) {
+			this.decompiler = decompiler;
+			this.seenEpoch = seenEpoch;
+		}
+
+		void sync(long epoch) {
+			if (seenEpoch != epoch) {
+				decompiler.flushCache();
+				seenEpoch = epoch;
+			}
+		}
 	}
 
 	private static final class Stream {
