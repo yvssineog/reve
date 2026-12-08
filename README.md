@@ -59,7 +59,7 @@ Press `⌘K` for every command on the current screen, with its shortcut. Type to
 
 ### Annotate
 
-Ghidra makes every edit and saves it in the binary's Ghidra project, so edits are still there the next time the binary opens. After the analysis, the footer says "Starting Ghidra for edits…" for a few seconds. Edits wait until it's gone.
+Ghidra makes every edit and saves it in the binary's Ghidra project, so edits are still there the next time the binary opens. The first edit after a reopen can take a few seconds while Ghidra starts. One window at a time edits a binary. Another window showing it refuses edits until the first one closes the binary.
 
 - `L` renames the function the cursor's instruction calls, or else the function the cursor is in. Ghidra then decompiles every function that shows the name again, and the footer counts them. An empty name gives back Ghidra's `FUN_<address>` name. If Ghidra refuses a name, the dialog says why.
 - `;` opens a field on the cursor's instruction for its end-of-line comment. `enter` saves it, `esc` leaves it as it was, and an empty field removes it.

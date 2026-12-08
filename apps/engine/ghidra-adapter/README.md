@@ -63,9 +63,9 @@ instruction bytes.
 
 ## Run the parse example
 
-The `parse` example runs the complete local flow: it invokes Ghidra,
-decodes the protobuf export, and prints a short summary of the shared Rust
-`Program`. Run `python scripts/bootstrap.py` once first; it
+The `parse` example runs the complete local flow: it opens the binary with
+Ghidra, decodes the program Ghidra sends, and prints a short summary of the
+shared Rust `Program`. Run `python scripts/bootstrap.py` once first; it
 installs the extension into the local Ghidra distribution for headless use.
 
 ```sh
@@ -79,40 +79,83 @@ which defaults to `rêve/projects` in the user's data directory
 defaults to `~/rêve/projects/`, since Ghidra refuses project paths through
 hidden directories like `~/.local/share`.
 
-That directory holds one Ghidra project per analyzed binary, named after the
-SHA-256 of its bytes. A binary's first run imports and analyzes it in a unique
-job directory, then moves the project into place. Later runs export that
-project without analyzing it again. The job directory, with the protobuf
-export, is removed when parsing finishes.
+That directory holds one Ghidra project per binary, under `binaries/` and named
+after the SHA-256 of the binary's bytes:
 
-Each decoded export is also saved in the user's cache directory
-(`~/Library/Caches/rêve/analyses/` on macOS). A binary analyzed before loads
-from there without running Ghidra. The key hashes the binary's name and bytes,
-`Export.java`, `DecompilerPool.java`, `engine.proto`, the installed extension jar and the Ghidra
-version, so changing the exporter or schema, reinstalling the extension, or
-upgrading Ghidra exports the binary's project again. Delete that directory to
-force a fresh export, and the binary's project to force a fresh analysis.
+```text
+binaries/<sha256>/
+  reve.lock
+  kept
+  a-<pid>-<time>-<n>/
+    ReveAnalysis.gpr
+    ReveAnalysis.rep/
+    session.log
+```
 
-## Edit a program
+A binary's first open imports and analyzes it in a new `a-*` attempt
+directory. Once Ghidra sends the program, `kept` names that directory and an
+edit generation that starts at 0. The project never moves after that, and every
+later open uses the one `kept` names. Other `a-*` directories are left by
+imports that stopped early, and the next import removes them. Projects that
+older builds put directly under the projects directory aren't used.
 
-`GhidraAdapter::session` starts Ghidra on a binary's kept project with
-`Serve.java` and returns a `GhidraSession` once Ghidra is ready, a few seconds
-later. Each `edit` renames a function, sets an end-of-line comment, or adds or
-removes a Note bookmark. Ghidra makes the edit in its own transaction, saves the
+`reve.lock` is the binary's lease. One rêve window at a time holds it, and only
+that window runs Ghidra on the binary, writes `kept`, or writes the binary's
+saved exports. The operating system releases the lock when the process exits,
+so a crash leaves nothing to clean up.
+
+Each program Ghidra sends is also saved in the user's cache directory
+(`~/Library/Caches/rêve/analyses/` on macOS). A binary opened before loads from
+there without waiting for Ghidra. The key hashes the binary's bytes,
+`Export.java`, `DecompilerPool.java`, `Serve.java`, `engine.proto`, the
+installed extension jar, the Ghidra version, and the attempt and generation
+`kept` names. Changing the scripts or schema, reinstalling the extension, or
+upgrading Ghidra makes the next open export the kept project again with
+`-process`, without analyzing it again. Delete the cache directory to force a
+fresh export, and the binary's directory under `binaries/` to force a fresh
+analysis.
+
+## Open and edit a program
+
+`GhidraAdapter::open` returns the program and a `GhidraSession` that makes
+edits in Ghidra. One Ghidra serves each open binary:
+
+- On a binary's first open, Ghidra imports and analyzes it, runs `Serve.java`,
+  sends the program, and stays up as the session. Edits are ready as soon as
+  the program is.
+- On a cached reopen, the program comes from the saved export without waiting
+  for Ghidra. The adapter starts Ghidra on the kept project at once, and the
+  first edit waits for it to connect. If Ghidra can't start, the program still
+  opens and the first edit says why.
+- While another window holds the binary, open shows its saved export and the
+  session refuses edits. Each edit tries the lease again, so this window takes
+  over once the other one closes the binary, unless that window edited it in
+  the meantime.
+
+Each `edit` renames a function, sets an end-of-line comment, or adds or removes
+a Note bookmark. Ghidra makes the edit in its own transaction, saves the
 project, decompiles again every function whose C shows a new name, and answers
-with what changed, or with its reason for refusing the edit. The adapter writes
-those changes into the binary's saved export too, so reopening it loads the
-edited program without Ghidra. Dropping or closing
-the session closes its connection, and Ghidra exits. Ghidra's output for the
-session goes to `session.log` beside the project.
+with what changed, or with its reason for refusing the edit. Before sending an
+edit, the adapter moves the generation in `kept` on by one, so the generation
+counts an edit even when Ghidra's answer is lost. It then saves the edited
+program under the new key, so reopening loads it without Ghidra. A lost
+connection ends the session. Ghidra is killed, and every later edit is refused. Dropping or closing
+the session kills Ghidra, waits for it to exit, and only then releases the
+lease. `analyze` opens without starting Ghidra on a cached reopen, then closes
+the session.
+
+Ghidra's output goes to `session.log` in the project's attempt directory. Each
+launch replaces the previous log.
 
 rêve listens on a loopback port that `Serve.java` connects back to. Before
 anything else, the script sends a random token only the adapter knows, so no
-other local program can drive Ghidra.
+other local program can drive Ghidra. The token reaches Ghidra in an
+environment variable, since any local user can read a process's arguments.
 
-`cargo test -p reve-ghidra-adapter -- --ignored` runs a session on a real
-binary with the Ghidra that `scripts/bootstrap.py` installs. It takes about a
-minute.
+`cargo test -p reve-ghidra-adapter -- --ignored` opens a real binary with the
+Ghidra that `scripts/bootstrap.py` installs, edits it, opens it again from the
+saved export and edits it more. It uses temporary project and cache
+directories and takes about a minute.
 
 ## Test the exporter
 
