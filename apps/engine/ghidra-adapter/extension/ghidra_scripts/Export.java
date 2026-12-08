@@ -199,6 +199,7 @@ public class Export extends GhidraScript {
 		libraries.sort((a, b) -> compareNodes(a, b, externals));
 		List<Engine.Library> result = new ArrayList<>();
 		for (Symbol library : libraries) {
+			monitor.checkCancelled();
 			result.add(collectLibrary(library, table, externals));
 		}
 		return result;
@@ -226,7 +227,7 @@ public class Export extends GhidraScript {
 			} else if (type == SymbolType.NAMESPACE || type == SymbolType.CLASS) {
 				result.addEntries(Engine.LibraryEntry.newBuilder()
 					.setNamespace(collectLibrary(child, table, externals)));
-			} else {
+			} else if (child.getAddress().isMemoryAddress()) {
 				result.addEntries(Engine.LibraryEntry.newBuilder().setSymbol(Engine.LibrarySymbol.newBuilder()
 					.setName(nodeName(child, externals))
 					.setAddress(child.getAddress().getUnsignedOffset())));
@@ -312,7 +313,7 @@ public class Export extends GhidraScript {
 			try {
 				int ordinal1 = Integer.parseInt(n1.substring(ORDINAL_PREFIX.length()));
 				int ordinal2 = Integer.parseInt(n2.substring(ORDINAL_PREFIX.length()));
-				return ordinal1 - ordinal2;
+				return Integer.compare(ordinal1, ordinal2);
 			} catch (NumberFormatException notOrdinals) {
 				return null;
 			}
@@ -324,12 +325,12 @@ public class Export extends GhidraScript {
 	// SymbolTreeNode.SYMBOL_COMPARATOR, SymbolTreeNode.java 44-87 in Ghidra 12.2, including its
 	// `(int)` cast of the id difference.
 	private static int compareSymbols(Symbol s1, Symbol s2) {
-		if (s1 == null) {
-			if (s2 != null) {
-				return 1;
-			}
+		if (s1 == s2) {
+			return 0;
 		}
-
+		if (s1 == null) {
+			return 1;
+		}
 		if (s2 == null) {
 			return -1;
 		}

@@ -85,8 +85,8 @@ fn functions_then_imports<F, I>(
     mut functions: Vec<F>,
     mut imports: Vec<I>,
 ) -> (Vec<F>, Vec<I>) {
-    functions.truncate(room - imports.len().min(KEPT_FOR_IMPORTS));
-    imports.truncate(room - functions.len());
+    functions.truncate(room.saturating_sub(imports.len().min(KEPT_FOR_IMPORTS)));
+    imports.truncate(room.saturating_sub(functions.len()));
     (functions, imports)
 }
 

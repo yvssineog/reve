@@ -559,8 +559,6 @@ impl Reve {
         self.panes().map(|panes| panes.listing.clone())
     }
 
-    // ponytail: the ShowReferences handler repeats this for the cursor's subject; have it call
-    // this once the restructure of this file lands.
     fn show_references_to(&mut self, to: Address, cx: &mut Context<Self>) {
         if let Some(panes) = self.panes() {
             let references = panes.references.clone();
@@ -831,16 +829,9 @@ impl Reve {
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowReferences, _, cx| {
-                if let Some(panes) = this.panes() {
-                    let to = panes.listing.read(cx).subject();
-                    let references = panes.references.clone();
-                    references.update(cx, |references, cx| references.show(to, cx));
-                    this.bottom = Bottom::References;
-                    this.header.update(cx, |header, cx| {
-                        header.bottom_open = true;
-                        cx.notify();
-                    });
-                    cx.notify();
+                if let Some(listing) = this.listing() {
+                    let to = listing.read(cx).subject();
+                    this.show_references_to(to, cx);
                 }
             }))
             .on_action(cx.listener(|this, action: &ShowReferencesTo, _, cx| {

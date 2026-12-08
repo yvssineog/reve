@@ -47,7 +47,7 @@ impl Symbols {
         };
         let tree = cx.new(|cx| {
             let mut tree = TreeState::new(cx).items(names);
-            mark(&mut tree, entry, cx);
+            mark(&mut tree, &leaves, entry, cx);
             tree
         });
         let sync = cx.observe(&listing, |this, listing, cx| {
@@ -59,9 +59,10 @@ impl Symbols {
                 let (names, leaves) = items(listing.program(), &folders(this.tree.read(cx)));
                 this.leaves = leaves.into();
                 let marked = this.current;
+                let leaves = &this.leaves;
                 this.tree.update(cx, |tree, cx| {
                     tree.set_items(names, cx);
-                    mark(tree, marked, cx);
+                    mark(tree, leaves, marked, cx);
                 });
             }
             if entry != this.current {
@@ -88,7 +89,9 @@ impl Symbols {
     // and the tree would flicker through names nobody can read.
     fn mark(&mut self, cx: &mut Context<Self>) {
         let entry = self.current;
-        self.tree.update(cx, |tree, cx| mark(tree, entry, cx));
+        let leaves = &self.leaves;
+        self.tree
+            .update(cx, |tree, cx| mark(tree, leaves, entry, cx));
     }
 }
 
@@ -114,11 +117,17 @@ impl Render for Symbols {
     }
 }
 
-fn mark(tree: &mut TreeState, entry: Address, cx: &mut Context<TreeState>) {
-    let id = SharedString::from(id(entry));
-    if tree.selected_item().is_some_and(|item| item.id == id) {
+fn mark(
+    tree: &mut TreeState,
+    leaves: &HashMap<SharedString, Leaf>,
+    entry: Address,
+    cx: &mut Context<TreeState>,
+) {
+    let selected = tree.selected_item().and_then(|item| leaves.get(&item.id));
+    if selected == Some(&Leaf::At(entry)) {
         return;
     }
+    let id = SharedString::from(id(entry));
     tree.reveal_item(&id, ScrollStrategy::Nearest, cx);
     let ix = tree.index_of(&id);
     tree.set_selected_index(ix, cx);
@@ -401,8 +410,8 @@ mod tests {
         );
         let closed = open(&[("Functions/ghidra::Sleigh", false)]);
 
-        let tree =
-            cx.update(|cx| cx.new(|cx| TreeState::new(cx).items(items(&program, &closed).0)));
+        let (tree_items, leaves) = items(&program, &closed);
+        let tree = cx.update(|cx| cx.new(|cx| TreeState::new(cx).items(tree_items)));
 
         assert_eq!(
             shown(cx, &tree),
@@ -433,7 +442,7 @@ mod tests {
             "what a rebuild keeps"
         );
 
-        tree.update(cx, |tree, cx| mark(tree, Address(0x3000), cx));
+        tree.update(cx, |tree, cx| mark(tree, &leaves, Address(0x3000), cx));
         let (marked, folders) = cx.read(|cx| {
             let tree = tree.read(cx);
             (
@@ -562,11 +571,22 @@ mod tests {
             "a rebuild keeps every folder as it is, in both categories"
         );
 
-        tree.update(cx, |tree, cx| mark(tree, Address(0x1000), cx));
+        tree.update(cx, |tree, cx| mark(tree, &leaves, Address(0x1000), cx));
         assert_eq!(
             cx.read(|cx| tree.read(cx).selected_item().map(|item| item.id.clone())),
             Some("00001000".into()),
             "the cursor's function is marked in Functions, not where Imports list it"
+        );
+
+        tree.update(cx, |tree, cx| {
+            let ix = tree.index_of(&SharedString::from("Imports/<EXTERNAL>#3"));
+            tree.set_selected_index(ix, cx);
+            mark(tree, &leaves, Address(0x1000), cx);
+        });
+        assert_eq!(
+            cx.read(|cx| tree.read(cx).selected_item().map(|item| item.id.clone())),
+            Some("Imports/<EXTERNAL>#3".into()),
+            "a clicked Imports symbol at the cursor's function stays selected"
         );
     }
 }
