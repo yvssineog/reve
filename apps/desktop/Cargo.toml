@@ -16,6 +16,7 @@ serde_json = "1"
 tempfile = "3"
 reve-ghidra-adapter = { path = "../engine/ghidra-adapter" }
 reve-model = { path = "../engine/model" }
+reve-native = { path = "../engine/native" }
 
 [dev-dependencies]
 # gpui-kit's GPUI with its test support: TestAppContext and #[gpui::test]. The bare 0.3
