@@ -34,6 +34,7 @@ import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.StringJoiner;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -294,12 +295,12 @@ public class Export extends GhidraScript {
 	}
 
 	private Engine.Instruction collectInstruction(Instruction instruction) throws Exception {
-		StringBuilder operands = new StringBuilder();
+		StringJoiner operands = new StringJoiner(", ");
 		for (int index = 0; index < instruction.getNumOperands(); index++) {
-			if (index > 0) {
-				operands.append(", ");
+			String operand = instruction.getDefaultOperandRepresentation(index);
+			if (operand != null && !operand.isEmpty()) {
+				operands.add(operand);
 			}
-			operands.append(instruction.getDefaultOperandRepresentation(index));
 		}
 
 		Engine.Instruction.Builder result = Engine.Instruction.newBuilder()
