@@ -3,7 +3,6 @@ use std::{
     io::{self, Write},
     iter,
     net::TcpStream,
-    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
         mpsc::{self, RecvTimeoutError},
@@ -18,7 +17,7 @@ use reve_model::{Address, Decompilation};
 use crate::{
     export::decompilation_into_model,
     headless::{Shared, StopReader, lock, read_delimited},
-    project::Lease,
+    project::{Lease, Snapshot},
     proto::reve::engine::v1 as wire,
 };
 
@@ -47,21 +46,11 @@ impl Link {
         self.assembly.is_some()
     }
 
-    /// Sends `edit` to Ghidra. Once the edit is made, the program to save is the stream's, or
-    /// `taken`, the saved export the edit replaces; either is saved to `saved`.
-    pub(crate) fn send_edit(
-        &mut self,
-        edit: wire::Edit,
-        taken: Option<wire::Program>,
-        saved: Option<PathBuf>,
-    ) -> io::Result<()> {
-        match taken {
-            Some(program) => self.assembly = Some(Assembly::new(program, saved)),
-            None => {
-                if let Some(assembly) = &mut self.assembly {
-                    assembly.saved = saved;
-                }
-            }
+    /// Sends `edit` to Ghidra, advancing any in-flight streaming assembly's generation so it saves
+    /// at the post-edit generation once every decompilation has arrived.
+    pub(crate) fn send_edit(&mut self, edit: wire::Edit, generation: u64) -> io::Result<()> {
+        if let Some(assembly) = &mut self.assembly {
+            assembly.generation = generation;
         }
         self.write(wire::to_ghidra::Kind::Edit(edit))
     }
@@ -76,7 +65,8 @@ enum Event {
 struct Assembly {
     program: wire::Program,
     missing: usize,
-    saved: Option<PathBuf>,
+    snapshot: Option<Snapshot>,
+    generation: u64,
 }
 
 impl fmt::Debug for Assembly {
@@ -84,13 +74,14 @@ impl fmt::Debug for Assembly {
         formatter
             .debug_struct("Assembly")
             .field("missing", &self.missing)
-            .field("saved", &self.saved)
+            .field("snapshot", &self.snapshot)
+            .field("generation", &self.generation)
             .finish_non_exhaustive()
     }
 }
 
 impl Assembly {
-    fn new(program: wire::Program, saved: Option<PathBuf>) -> Self {
+    fn new(program: wire::Program, snapshot: Option<Snapshot>, generation: u64) -> Self {
         let missing = program
             .functions
             .iter()
@@ -99,7 +90,8 @@ impl Assembly {
         Self {
             program,
             missing,
-            saved,
+            snapshot,
+            generation,
         }
     }
 
@@ -120,72 +112,90 @@ impl Assembly {
         true
     }
 
-    // ponytail: rewrites the whole export per edit; keep a log of edits beside it if that gets slow.
     fn patch(&mut self, changes: &wire::Changes) {
-        for change in &changes.functions {
-            let index = self
-                .program
-                .functions
-                .binary_search_by_key(&change.entry, |function| function.entry)
-                .ok()
-                .or_else(|| {
-                    self.program
-                        .functions
-                        .iter()
-                        .position(|function| function.entry == change.entry)
-                });
-            if let Some(ix) = index {
-                let function = &mut self.program.functions[ix];
-                function.name.clone_from(&change.name);
-                match (&function.decompilation, &change.decompilation) {
-                    (None, Some(_)) => self.missing -= 1,
-                    (Some(_), None) => self.missing += 1,
-                    _ => {}
-                }
-                function.decompilation.clone_from(&change.decompilation);
-            }
-        }
-        for comment in &changes.comments {
-            let instruction = self
-                .program
-                .functions
-                .iter_mut()
-                .flat_map(|function| &mut function.instructions)
-                .find(|instruction| instruction.address == comment.address);
-            if let Some(instruction) = instruction {
-                instruction.comment = (!comment.text.is_empty()).then(|| comment.text.clone());
-            }
-        }
-        for strings in &changes.strings {
-            let instruction = self
-                .program
-                .functions
-                .iter_mut()
-                .flat_map(|function| &mut function.instructions)
-                .find(|instruction| instruction.address == strings.address);
-            if let Some(instruction) = instruction {
-                instruction.strings.clone_from(&strings.lines);
-            }
-        }
-        if changes.start.is_some() {
-            self.program.start = changes.start;
-        }
-        for bookmark in &changes.bookmarks {
-            match (
-                self.program.bookmarks.binary_search(&bookmark.address),
-                bookmark.on,
-            ) {
-                (Err(ix), true) => self.program.bookmarks.insert(ix, bookmark.address),
-                (Ok(ix), false) => {
-                    self.program.bookmarks.remove(ix);
-                }
+        let delta = patch_program(&mut self.program, changes);
+        self.missing = self.missing.saturating_add_signed(delta);
+    }
+}
+
+/// Apply `changes` to `program`, returning the net change in functions missing a decompilation.
+pub(crate) fn patch_program(program: &mut wire::Program, changes: &wire::Changes) -> isize {
+    let mut missing_delta: isize = 0;
+    for change in &changes.functions {
+        let index = program
+            .functions
+            .binary_search_by_key(&change.entry, |function| function.entry)
+            .ok()
+            .or_else(|| {
+                program
+                    .functions
+                    .iter()
+                    .position(|function| function.entry == change.entry)
+            });
+        if let Some(ix) = index {
+            let function = &mut program.functions[ix];
+            function.name.clone_from(&change.name);
+            match (&function.decompilation, &change.decompilation) {
+                (None, Some(_)) => missing_delta -= 1,
+                (Some(_), None) => missing_delta += 1,
                 _ => {}
             }
-        }
-        if let Some(imports) = &changes.imports {
-            self.program.libraries.clone_from(&imports.libraries);
+            function.decompilation.clone_from(&change.decompilation);
         }
     }
+    for comment in &changes.comments {
+        if let Some(instruction) = wire_instruction_mut(program, comment.address) {
+            instruction.comment = (!comment.text.is_empty()).then(|| comment.text.clone());
+        }
+    }
+    for strings in &changes.strings {
+        if let Some(instruction) = wire_instruction_mut(program, strings.address) {
+            instruction.strings.clone_from(&strings.lines);
+        }
+    }
+    if changes.start.is_some() {
+        program.start = changes.start;
+    }
+    for bookmark in &changes.bookmarks {
+        match (
+            program.bookmarks.binary_search(&bookmark.address),
+            bookmark.on,
+        ) {
+            (Err(ix), true) => program.bookmarks.insert(ix, bookmark.address),
+            (Ok(ix), false) => {
+                program.bookmarks.remove(ix);
+            }
+            _ => {}
+        }
+    }
+    if let Some(imports) = &changes.imports {
+        program.libraries.clone_from(&imports.libraries);
+    }
+    missing_delta
+}
+
+fn wire_instruction_mut(
+    program: &mut wire::Program,
+    address: u64,
+) -> Option<&mut wire::Instruction> {
+    // Fast path: check the function whose entry is <= address first, falling back to a full scan
+    // for split function bodies.
+    let hint = program
+        .functions
+        .partition_point(|function| function.entry <= address)
+        .checked_sub(1);
+    if let Some(ix) = hint
+        && let Ok(ins) = program.functions[ix]
+            .instructions
+            .binary_search_by_key(&address, |instruction| instruction.address)
+    {
+        return Some(&mut program.functions[ix].instructions[ins]);
+    }
+    program
+        .functions
+        .iter_mut()
+        .flat_map(|function| &mut function.instructions)
+        .find(|instruction| instruction.address == address)
 }
 
 fn save_if_whole(mut link: MutexGuard<'_, Link>, lease: &Mutex<Lease>) {
@@ -198,8 +208,8 @@ fn save_if_whole(mut link: MutexGuard<'_, Link>, lease: &Mutex<Lease>) {
     let batches = link.batches.take();
     let lease = lock(lease);
     drop(link);
-    if let Some(saved) = &assembly.saved {
-        lease.save(saved, &assembly.program);
+    if let Some(snapshot) = &assembly.snapshot {
+        lease.save_snapshot(snapshot, assembly.generation, &assembly.program);
     }
     if let Some(batches) = batches {
         let _ = batches.send(Event::End(Outcome::Whole));
@@ -391,17 +401,19 @@ impl Iterator for Decompilations {
 }
 
 impl Decompilations {
-    /// Streams the decompilations `program` lacks, saving it to `saved` once it has them all.
+    /// Streams the decompilations `program` lacks, saving it to `snapshot` at `generation` once it
+    /// has them all.
     pub(crate) fn start(
         link: &Arc<Mutex<Link>>,
         lease: &Mutex<Lease>,
         program: wire::Program,
-        saved: Option<PathBuf>,
+        snapshot: Option<Snapshot>,
+        generation: u64,
     ) -> Self {
         let (batches, events) = mpsc::channel();
         let mut locked = lock(link);
         locked.batches = Some(batches);
-        locked.assembly = Some(Assembly::new(program, saved));
+        locked.assembly = Some(Assembly::new(program, snapshot, generation));
         save_if_whole(locked, lease);
         Self {
             events,
@@ -732,7 +744,7 @@ mod tests {
             ..wire::Instruction::default()
         });
         program.bookmarks = vec![0x1000];
-        let mut assembly = Assembly::new(program, None);
+        let mut assembly = Assembly::new(program, None, 0);
         assert_eq!(assembly.missing, 2);
 
         assert!(assembly.fill(0x1000, decompilation("void FUN_00001000(void)")));
@@ -856,7 +868,7 @@ mod tests {
             ..wire::Changes::default()
         };
 
-        let mut assembly = Assembly::new(program.clone(), None);
+        let mut assembly = Assembly::new(program.clone(), None, 0);
         assembly.patch(&changes);
         let mut shown = into_model(program);
         shown.apply(&changes_into_model(changes).unwrap());

@@ -14,9 +14,9 @@ use crate::{
     CancellationToken,
     config::GhidraConfig,
     error::ParserError,
-    export::{into_model, read_export},
+    export::into_model,
     headless::{Launch, Mode, POLL_INTERVAL},
-    project::{Kept, Lease, ProjectDir},
+    project::{Kept, Lease, ProjectDir, Snapshot, load_snapshot},
     proto::reve::engine::v1 as wire,
     session::{Ghidra, GhidraSession},
 };
@@ -217,14 +217,18 @@ struct SavedExports {
 }
 
 impl Binary {
-    pub(crate) fn saved(&self, kept: &Kept) -> Option<PathBuf> {
+    pub(crate) fn snapshot(&self, kept: &Kept) -> Option<Snapshot> {
         let SavedExports { directory, key } = self.exports.as_ref()?;
-        let key = key.clone().chain_update(kept.to_string()).finalize();
-        Some(directory.join(format!("{}.pb", hex(&key))))
+        let stem = hex(&key.clone().chain_update(kept.attempt()).finalize());
+        Some(Snapshot {
+            program: directory.join(format!("{stem}.pb")),
+            edits: directory.join(format!("{stem}.edits")),
+        })
     }
 
     fn load(&self, kept: &Kept) -> Option<Program> {
-        read_export(self.saved(kept)?).ok()
+        let snapshot = self.snapshot(kept)?;
+        load_snapshot(&snapshot, kept.generation()).map(into_model)
     }
 }
 
@@ -292,7 +296,7 @@ mod tests {
     use super::*;
     use crate::{
         config::ConfigError,
-        export::ExportError,
+        export::{ExportError, read_export},
         session::EditError,
         test_support::{
             Serve, binary, changed, kept, launches, open, open_and_close, program, saved, setup,
@@ -360,6 +364,7 @@ mod tests {
         assert_eq!(names(&binary(&config)), [attempt, "kept", "reve.lock"]);
         let before = saved(&config);
         assert_eq!(before.len(), 1);
+        let base_bytes = fs::read(&before[0]).unwrap();
 
         let answering = thread::spawn(move || ghidra.answer(&renamed()));
         let changes = opened.session.edit(&rename()).unwrap();
@@ -368,9 +373,17 @@ mod tests {
         assert_eq!(changes.functions[0].name, "parse");
         assert_eq!(kept(&config).unwrap(), format!("{attempt} 1"));
         let after = saved(&config);
-        assert_eq!(after.len(), 1);
-        assert!(!before[0].exists(), "generation 0's saved export is gone");
-        assert_eq!(read_export(&after[0]).unwrap().functions[0].name, "parse");
+        assert_eq!(after, before, "the base export is kept, not rewritten");
+        assert_eq!(fs::read(&after[0]).unwrap(), base_bytes);
+        assert!(after[0].with_extension("edits").is_file());
+        drop(opened);
+        let reopened = GhidraAdapter::new(config.clone()).analyze(&input).unwrap();
+        assert_eq!(reopened.functions[0].name, "parse");
+        assert_eq!(
+            launches(&config),
+            ["-import"],
+            "reopen replays the edit journal without starting Ghidra"
+        );
     }
 
     #[test]

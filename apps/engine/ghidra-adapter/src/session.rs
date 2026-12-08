@@ -100,8 +100,10 @@ impl std::error::Error for EditError {}
 impl GhidraSession {
     pub(crate) fn serving(mut ghidra: Ghidra, program: wire::Program) -> Self {
         let shared = ghidra.launch.shared();
-        let saved = ghidra.binary.saved(&ghidra.kept);
-        let decompilations = Decompilations::start(&ghidra.link, &ghidra.lease, program, saved);
+        let snapshot = ghidra.binary.snapshot(&ghidra.kept);
+        let generation = ghidra.kept.generation();
+        let decompilations =
+            Decompilations::start(&ghidra.link, &ghidra.lease, program, snapshot, generation);
         ghidra.decompilations = Some(decompilations);
         ghidra.reader = Some(Reader::start(&shared, &ghidra.link, &ghidra.lease));
         Self {
@@ -152,9 +154,10 @@ impl GhidraSession {
     ///
     /// Waits while Ghidra starts. While another window has the binary, the edit is refused; once
     /// that window lets go, the session takes the binary over, as long as the project is still in
-    /// the state the program on screen shows. The saved export is removed until it holds the edit
-    /// too: if rêve stops in between, the next open exports the project again instead of loading a
-    /// program without it.
+    /// the state the program on screen shows. The generation in `kept` advances before sending the
+    /// edit and the sidecar `.edits` journal is only appended after Ghidra answers: if rêve stops
+    /// in between, the next open sees the mismatch and exports the project again instead of
+    /// loading a program without the edit.
     pub fn edit(&mut self, edit: &Edit) -> Result<Changes, EditError> {
         self.state = match mem::replace(&mut self.state, State::Refused(String::new())) {
             State::HeldElsewhere { binary, on_screen } => {
@@ -182,10 +185,6 @@ impl GhidraSession {
             .get_or_insert_with(|| Reader::start(shared, &ghidra.link, &ghidra.lease));
 
         let streaming = lock(&ghidra.link).begin_edit();
-        let taken = match ghidra.binary.saved(&ghidra.kept) {
-            Some(saved) if !streaming => lock(&ghidra.lease).take(&saved),
-            _ => None,
-        };
         let counted = ghidra
             .binary
             .projects
@@ -193,9 +192,6 @@ impl GhidraSession {
         let kept = match counted {
             Ok(kept) => kept,
             Err(error) => {
-                if let (Some(saved), Some(program)) = (ghidra.binary.saved(&ghidra.kept), &taken) {
-                    lock(&ghidra.lease).save(&saved, program);
-                }
                 done_editing(&ghidra.link, &ghidra.lease);
                 return Err(EditError::Refused(format!(
                     "rêve couldn't count the edit: {error}"
@@ -203,8 +199,7 @@ impl GhidraSession {
             }
         };
         ghidra.kept = kept;
-        let saved = ghidra.binary.saved(&ghidra.kept);
-        let sent = lock(&ghidra.link).send_edit(edit_into_wire(edit), taken, saved);
+        let sent = lock(&ghidra.link).send_edit(edit_into_wire(edit), ghidra.kept.generation());
         // An edit gets as long as a whole analysis: a rename decompiles at most every function
         // again, which an analysis does after analyzing the binary.
         let timeout = ghidra.binary.config.timeout;
@@ -217,6 +212,22 @@ impl GhidraSession {
                 return Err(EditError::Lost(error));
             }
         };
+        if !streaming && let Some(snapshot) = ghidra.binary.snapshot(&ghidra.kept) {
+            let lease = lock(&ghidra.lease);
+            if changes.error.is_some() {
+                lease.append_edit(
+                    &snapshot,
+                    ghidra.kept.generation(),
+                    &wire::Changes::default(),
+                );
+            } else if !changes
+                .functions
+                .iter()
+                .any(|function| function.decompilation.is_none())
+            {
+                lease.append_edit(&snapshot, ghidra.kept.generation(), &changes);
+            }
+        }
         done_editing(&ghidra.link, &ghidra.lease);
         changes_into_model(changes).map_err(EditError::Refused)
     }
@@ -314,8 +325,8 @@ mod tests {
         export::read_export,
         headless::SCRIPTS_DIR,
         test_support::{
-            TempDirectory, binary, bookmark, changed, fake_headless, kept, open, open_and_close,
-            rename, saved, setup,
+            TempDirectory, binary, bookmark, changed, fake_headless, kept, launches, open,
+            open_and_close, rename, saved, setup,
         },
     };
     use reve_model::{Address, Function, TokenKind};
@@ -375,14 +386,19 @@ mod tests {
         assert_eq!(edit, edit_into_wire(&rename()));
         let saved = saved(&config);
         assert_eq!(saved.len(), 1);
-        assert_eq!(
-            read_export(&saved[0]).unwrap().functions[0].name,
-            "parse",
-            "the saved export holds the edit"
-        );
         assert!(
             kept(&config).unwrap().ends_with(" 2"),
             "every edit sent counts, refused or not"
+        );
+        let reopened = GhidraAdapter::new(config.clone()).analyze(&input).unwrap();
+        assert_eq!(
+            reopened.functions[0].name, "parse",
+            "reopening replays the edit journal over the saved export"
+        );
+        assert_eq!(
+            launches(&config),
+            ["-import"],
+            "a refused edit still advances the journal so reopen stays cached"
         );
         let args = &ghidra.args;
         assert_eq!(args[2], "-import");
@@ -407,31 +423,27 @@ mod tests {
     fn no_saved_export_outlives_an_edit_ghidra_never_answered() {
         let (_temp, config, input) = setup("serve");
         let (mut opened, mut ghidra) = open(&config, &input);
-        let quitting = thread::spawn({
-            let config = config.clone();
-            move || {
-                ghidra.edit().unwrap();
-                saved(&config).is_empty()
-            }
+        let quitting = thread::spawn(move || {
+            ghidra.edit().unwrap();
         });
 
         let lost = opened.session.edit(&bookmark());
+        quitting.join().unwrap();
 
         assert!(matches!(lost, Err(EditError::Lost(_))), "{lost:?}");
-        assert!(
-            quitting.join().unwrap(),
-            "a quit while Ghidra makes an edit leaves no saved export to load without it"
-        );
-        assert!(
-            saved(&config).is_empty(),
-            "the next open exports the project again"
-        );
         assert!(
             kept(&config).unwrap().ends_with(" 1"),
             "the lost edit counts, since Ghidra may have saved it"
         );
         let after = opened.session.edit(&bookmark());
         assert!(matches!(after, Err(EditError::Refused(_))), "{after:?}");
+        drop(opened);
+
+        // Because the journal never recorded generation 1, the next open must re-export from the
+        // kept project instead of loading the pre-edit snapshot.
+        let (reopened, _ghidra) = open(&config, &input);
+        assert_eq!(reopened.program.name, "demo");
+        assert_eq!(launches(&config), ["-import", "-process"]);
     }
 
     #[test]
