@@ -646,6 +646,99 @@ mod tests {
             })
             .unwrap();
         assert_eq!(marked.bookmarks, [(at_first, true)]);
+        let (library, thunk) = program
+            .imports
+            .libraries()
+            .iter()
+            .find_map(|library| {
+                library.entries.iter().find_map(|entry| match entry {
+                    reve_model::LibraryEntry::Import(import) => {
+                        Some((&library.name, program.import_target(import)?))
+                    }
+                    _ => None,
+                })
+            })
+            .expect("some import is called through a thunk");
+        let imports = session
+            .edit(&Edit::Rename {
+                entry: thunk,
+                name: "reve_thunk".into(),
+            })
+            .unwrap()
+            .imports
+            .expect("a rename answers with Ghidra's Imports");
+        let symbol = reve_model::LibraryEntry::Symbol {
+            name: "reve_thunk".into(),
+            address: thunk,
+        };
+        assert!(
+            imports
+                .libraries()
+                .iter()
+                .any(|l| &l.name == library && l.entries.contains(&symbol)),
+            "{imports:?}"
+        );
+        session
+            .edit(&Edit::Rename {
+                entry: thunk,
+                name: String::new(),
+            })
+            .unwrap();
+        let (loads, strings) = program
+            .functions
+            .iter()
+            .flat_map(|function| &function.instructions)
+            .find(|instruction| !instruction.strings.is_empty() && instruction.address != at_first)
+            .map(|instruction| (instruction.address, instruction.strings.clone()))
+            .expect("some instruction loads a string");
+        let hidden = session
+            .edit(&Edit::Comment {
+                address: loads,
+                text: "hides the strings".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            hidden.strings,
+            [(loads, Vec::new())],
+            "a comment hides them"
+        );
+        let shown = session
+            .edit(&Edit::Comment {
+                address: loads,
+                text: String::new(),
+            })
+            .unwrap();
+        assert_eq!(
+            shown.strings,
+            [(loads, strings.clone())],
+            "removing it brings them back"
+        );
+        let starts = program.start.expect("the binary has a start");
+        assert_ne!(entry, starts, "the callee isn't the start");
+        assert_eq!(
+            renamed.start,
+            Some(starts),
+            "renaming another function leaves the start alone"
+        );
+        let opener = at(&program, starts).name.clone();
+        let moved = session
+            .edit(&Edit::Rename {
+                entry: starts,
+                name: "reve_moved".into(),
+            })
+            .unwrap();
+        assert!(
+            moved.start.is_some_and(|start| start != starts),
+            "the next starting symbol: {:?}",
+            moved.start
+        );
+        let back = session
+            .edit(&Edit::Rename {
+                entry: starts,
+                name: opener,
+            })
+            .unwrap();
+        assert_eq!(back.start, Some(starts), "naming it back moves it back");
         session.close().unwrap();
 
         let kept_now = kept(&config).unwrap();
@@ -657,7 +750,7 @@ mod tests {
             "Ghidra ran this build's Serve.java, not the installed extension's"
         );
         assert!(attempt.starts_with("a-"), "{kept_now}");
-        assert_eq!(generation, "4", "four edits sent, one refused");
+        assert_eq!(generation, "10", "ten edits sent, one refused");
 
         let check = |program: &reve_model::Program, name: &str| {
             let function = at(program, entry);
@@ -667,6 +760,14 @@ mod tests {
                 Some("checks the magic")
             );
             assert!(program.bookmarks.contains(&at_first));
+            let loading = program
+                .functions
+                .iter()
+                .flat_map(|function| &function.instructions)
+                .find(|instruction| instruction.address == loads)
+                .unwrap();
+            assert_eq!(loading.strings, strings);
+            assert_eq!(program.start, Some(starts));
         };
         let Opened {
             program: mut reopened,
@@ -694,14 +795,14 @@ mod tests {
         );
         reopened.apply(&restored);
         session.close().unwrap();
-        assert_eq!(kept(&config).unwrap(), format!("{attempt} 5"));
+        assert_eq!(kept(&config).unwrap(), format!("{attempt} 11"));
 
         fs::remove_dir_all(&cache).unwrap();
         let exported = adapter.analyze(&input).unwrap();
         check(&exported, &default);
         assert_eq!(
             kept(&config).unwrap(),
-            format!("{attempt} 5"),
+            format!("{attempt} 11"),
             "the project is exported, not imported again"
         );
         let differing: Vec<_> = exported
@@ -714,6 +815,10 @@ mod tests {
         assert!(
             differing.is_empty() && exported.functions.len() == reopened.functions.len(),
             "the project exported again differs from what the stream and the edits left, at {differing:?}"
+        );
+        assert!(
+            exported.imports == reopened.imports && exported.start == reopened.start,
+            "the project exported again has the Imports and start the edits left"
         );
     }
 }

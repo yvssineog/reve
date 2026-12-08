@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::Assets;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, ThemeRegistry};
 use gpui_kit::*;
+use reve_model::Address;
 
 use recent::RecentStore;
 
@@ -50,7 +51,8 @@ const ICONS: &[(&str, &[u8])] = icons![
     "sign-out-duotone",
     "panel-open",
     "panel-closed",
-    "bookmark-simple-duotone"
+    "bookmark-simple-duotone",
+    "arrows-left-right-duotone"
 ];
 
 // gpui-kit's default assets plus our icons.
@@ -98,6 +100,7 @@ actions!(
         GoForward,
         RenameFunction,
         ToggleBookmark,
+        ShowReferences,
         ShowCommands
     ]
 );
@@ -113,6 +116,12 @@ struct OpenRecentBinary {
 #[action(namespace = reve, no_json)]
 struct RemoveRecentBinary {
     path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = reve, no_json)]
+struct ShowReferencesTo {
+    to: Address,
 }
 
 // The open workspace's key context. Its one-letter shortcuts stop at dialogs over it, so
@@ -137,6 +146,7 @@ fn bind_keys(cx: &mut App) {
         key("secondary-[", GoBack, cx),
         key("secondary-]", GoForward, cx),
         key("secondary-k", ShowCommands, cx),
+        key("secondary-shift-f", ShowReferences, cx),
         KeyBinding::load(
             "secondary-d",
             Box::new(ToggleBookmark),
@@ -149,6 +159,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("i", OpenBinary, Some(empty::CONTEXT)),
         KeyBinding::new("g", GoTo, Some(LETTERS)),
         KeyBinding::new("l", RenameFunction, Some(LETTERS)),
+        KeyBinding::new("x", ShowReferences, Some(LETTERS)),
     ];
     cx.bind_keys(keys);
 }

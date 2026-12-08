@@ -2,6 +2,7 @@ pub mod bookmarks;
 pub mod decompile;
 pub mod functions;
 pub mod listing;
+pub mod references;
 pub mod symbols;
 
 use gpui_kit::component::resizable::{ResizablePanel, resizable_panel};
@@ -24,23 +25,30 @@ pub fn pane(
         header(theme)
             .child(icon(glyph, px(14.)).text_color(hue))
             .child(title)
-            // Detail reads quieter than the title, in the same font and size so baselines line up.
-            .children(detail.map(|detail| {
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_normal()
-                    .text_color(theme.muted_foreground.opacity(0.7))
-                    .child(detail)
-            })),
+            .children(detail.map(|detail| quiet(theme, detail))),
     )
 }
 
-// A pane whose header holds tabs, one for each view its body can show.
-pub fn tabbed(theme: &Theme, tabs: impl IntoIterator<Item = Stateful<Div>>) -> ResizablePanel {
-    resizable_panel()
-        .flex_col()
-        .child(header(theme).gap_4().children(tabs))
+pub fn tabbed(
+    theme: &Theme,
+    tabs: impl IntoIterator<Item = Stateful<Div>>,
+    detail: Option<SharedString>,
+) -> ResizablePanel {
+    resizable_panel().flex_col().child(
+        header(theme)
+            .gap_4()
+            .children(tabs)
+            .children(detail.map(|detail| quiet(theme, detail))),
+    )
+}
+
+fn quiet(theme: &Theme, detail: SharedString) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .font_normal()
+        .text_color(theme.muted_foreground.opacity(0.7))
+        .child(detail)
 }
 
 // A tab: the view's glyph and title, quieter until picked.

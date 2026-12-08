@@ -156,6 +156,20 @@ impl Assembly {
                 instruction.comment = (!comment.text.is_empty()).then(|| comment.text.clone());
             }
         }
+        for strings in &changes.strings {
+            let instruction = self
+                .program
+                .functions
+                .iter_mut()
+                .flat_map(|function| &mut function.instructions)
+                .find(|instruction| instruction.address == strings.address);
+            if let Some(instruction) = instruction {
+                instruction.strings.clone_from(&strings.lines);
+            }
+        }
+        if changes.start.is_some() {
+            self.program.start = changes.start;
+        }
         for bookmark in &changes.bookmarks {
             match (
                 self.program.bookmarks.binary_search(&bookmark.address),
@@ -167,6 +181,9 @@ impl Assembly {
                 }
                 _ => {}
             }
+        }
+        if let Some(imports) = &changes.imports {
+            self.program.libraries.clone_from(&imports.libraries);
         }
     }
 }
@@ -790,6 +807,12 @@ mod tests {
             });
         }
         program.bookmarks = vec![0x1000];
+        program.functions[1].instructions[1].strings = vec!["= \"Error: \"".into()];
+        program.start = Some(0x2000);
+        let strings = |address, lines: &[&str]| wire::Strings {
+            address,
+            lines: lines.iter().map(|&line| line.into()).collect(),
+        };
         let changes = wire::Changes {
             functions: vec![
                 changed(0x1000, "parse", "void parse(void)"),
@@ -819,6 +842,17 @@ mod tests {
                     on: true,
                 },
             ],
+            imports: Some(wire::Imports {
+                libraries: vec![wire::Library {
+                    name: "<EXTERNAL>".into(),
+                    ..wire::Library::default()
+                }],
+            }),
+            strings: vec![
+                strings(0x1004, &["= \"off\"", "= \"on\""]),
+                strings(0x2004, &[]),
+            ],
+            start: Some(0x1000),
             ..wire::Changes::default()
         };
 
@@ -828,8 +862,20 @@ mod tests {
         shown.apply(&changes_into_model(changes).unwrap());
         let saved = into_model(assembly.program);
 
-        assert_eq!(saved.functions, shown.functions);
-        assert_eq!(saved.bookmarks, shown.bookmarks);
+        assert_eq!(
+            saved.functions[0].instructions[1].strings,
+            ["= \"off\"", "= \"on\""]
+        );
+        assert!(
+            saved.functions[1].instructions[1].strings.is_empty(),
+            "the comment hides the string, as in a fresh export"
+        );
+        assert_eq!(saved.start, Some(Address(0x1000)));
+        assert_eq!(saved.imports.libraries().len(), 1);
+        assert!(
+            saved == shown,
+            "the saved export holds every change, as the program on screen does"
+        );
         assert_eq!(
             assembly.missing, 1,
             "a function an edit leaves without C keeps the export from being saved"

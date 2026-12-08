@@ -272,6 +272,14 @@ public class Serve extends Export {
 			currentProgram.endTransaction(transaction, commit);
 		}
 		currentProgram.save("rêve " + edit.getKindCase(), monitor);
+		for (Engine.Comment comment : changes.getCommentsList()) {
+			Instruction instruction = getInstructionAt(toAddr(comment.getAddress()));
+			if (instruction != null) {
+				changes.addStrings(Engine.Strings.newBuilder()
+					.setAddress(comment.getAddress())
+					.addAllLines(strings(instruction)));
+			}
+		}
 		editEpoch.incrementAndGet();
 
 		stream.retire(named);
@@ -282,6 +290,13 @@ public class Serve extends Export {
 				.setName(function.getName())
 				.setEntry(function.getEntryPoint().getUnsignedOffset())
 				.setDecompilation(decompiled.get(function.getEntryPoint())));
+		}
+		if (edit.hasRename()) {
+			Address start = startAddress(currentProgram);
+			if (start != null) {
+				changes.setStart(start.getUnsignedOffset());
+			}
+			changes.setImports(Engine.Imports.newBuilder().addAllLibraries(libraries(currentProgram)));
 		}
 		return changes.build();
 	}

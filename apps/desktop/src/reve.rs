@@ -8,8 +8,11 @@ use gpui_kit::*;
 use reve_ghidra_adapter::{
     CancellationToken, GhidraAdapter, GhidraConfig, GhidraSession, Opened, ParserError,
 };
+use reve_model::Address;
 use reve_model::Program;
 
+use crate::ShowReferences;
+use crate::ShowReferencesTo;
 use crate::ghidra::Ghidra;
 use crate::header::Header;
 use crate::hud::Hud;
@@ -20,6 +23,7 @@ use crate::panes::bookmarks::Bookmarks;
 use crate::panes::decompile::Decompile;
 use crate::panes::functions::Functions;
 use crate::panes::listing::Listing;
+use crate::panes::references::References;
 use crate::panes::symbols::Symbols;
 use crate::panes::{note, pane, tab, tabbed};
 use crate::recent::RecentStore;
@@ -54,6 +58,7 @@ pub(crate) struct Reve {
 #[derive(Clone, Copy, PartialEq)]
 enum Bottom {
     Functions,
+    References,
     Bookmarks,
 }
 
@@ -87,6 +92,7 @@ struct Panes {
     listing: Entity<Listing>,
     decompile: Entity<Decompile>,
     functions: Entity<Functions>,
+    references: Entity<References>,
     bookmarks: Entity<Bookmarks>,
     // Makes the user's edits.
     ghidra: Entity<Ghidra>,
@@ -443,7 +449,8 @@ impl Reve {
                     "Close binary",
                     Box::new(CloseBinary),
                 ));
-                if self.listing().is_some() {
+                if let Some(listing) = self.listing() {
+                    let listing = listing.read(cx);
                     navigate = vec![
                         command(
                             glyph("magnifying-glass"),
@@ -453,6 +460,13 @@ impl Reve {
                         command(glyph("caret-left"), "Go back", Box::new(GoBack)),
                         command(glyph("caret-right"), "Go forward", Box::new(GoForward)),
                     ];
+                    navigate.push(commands::row(
+                        glyph("arrows-left-right-duotone"),
+                        format!("Show references to {}", listing.label(listing.subject())),
+                        Box::new(ShowReferences),
+                        window,
+                        cx,
+                    ));
                     annotate.extend([
                         command(
                             glyph("function-duotone"),
@@ -465,8 +479,7 @@ impl Reve {
                             Box::new(panes::listing::Comment),
                         ),
                     ]);
-                    let listing = self.listing().map(|listing| listing.read(cx));
-                    let bookmarked = listing.is_some_and(|l| l.bookmarked(l.address()));
+                    let bookmarked = listing.bookmarked(listing.address());
                     annotate.push(command(
                         glyph("bookmark-simple-duotone"),
                         if bookmarked {
@@ -555,6 +568,19 @@ impl Reve {
         self.panes().map(|panes| panes.listing.clone())
     }
 
+    fn show_references_to(&mut self, to: Address, cx: &mut Context<Self>) {
+        if let Some(panes) = self.panes() {
+            let references = panes.references.clone();
+            references.update(cx, |references, cx| references.show(to, cx));
+            self.bottom = Bottom::References;
+            self.header.update(cx, |header, cx| {
+                header.bottom_open = true;
+                cx.notify();
+            });
+            cx.notify();
+        }
+    }
+
     // Fills the Symbol Tree, Listing, Decompile and Functions, or says why not. The listing
     // takes focus unless the user has already put it in a pane.
     fn analyzed(
@@ -599,6 +625,7 @@ impl Reve {
                 let symbols = cx.new(|cx| Symbols::new(listing.clone(), cx));
                 let decompile = cx.new(|cx| Decompile::new(listing.clone(), cx));
                 let functions = cx.new(|cx| Functions::new(listing.clone(), cx));
+                let references = cx.new(|cx| References::new(listing.clone(), cx));
                 let bookmarks = cx.new(|cx| Bookmarks::new(listing.clone(), cx));
                 let history = cx.observe(&listing, |this, listing, cx| {
                     let listing = listing.read(cx);
@@ -618,6 +645,7 @@ impl Reve {
                     listing,
                     decompile,
                     functions,
+                    references,
                     bookmarks,
                     _ghidra: cx.observe(&ghidra, |_, _, cx| cx.notify()),
                     ghidra,
@@ -702,6 +730,9 @@ impl Reve {
             None => note("Not ready.", cx).into_any_element(),
         };
         let decompiled = panes.map(|panes| panes.decompile.read(cx).name());
+        let referenced = panes
+            .filter(|_| self.bottom == Bottom::References)
+            .and_then(|panes| panes.references.read(cx).detail(cx));
         // Footer text that gives way first when the window is narrow.
         let line = |text: SharedString| div().min_w_0().truncate().child(text);
 
@@ -752,6 +783,11 @@ impl Reve {
                         theme,
                         [
                             (Bottom::Functions, "function-duotone", "Functions"),
+                            (
+                                Bottom::References,
+                                "arrows-left-right-duotone",
+                                "References",
+                            ),
                             (Bottom::Bookmarks, "bookmark-simple-duotone", "Bookmarks"),
                         ]
                         .map(|(view, glyph, title)| {
@@ -762,6 +798,7 @@ impl Reve {
                                 }),
                             )
                         }),
+                        referenced,
                     )
                     .visible(bottom_open)
                     .size(px(210.))
@@ -769,6 +806,7 @@ impl Reve {
                     .fixed()
                     .child(match self.bottom {
                         Bottom::Functions => body(|panes| panes.functions.clone().into()),
+                        Bottom::References => body(|panes| panes.references.clone().into()),
                         Bottom::Bookmarks => body(|panes| panes.bookmarks.clone().into()),
                     }),
                 ),
@@ -798,6 +836,15 @@ impl Reve {
                 if let Some(listing) = this.listing() {
                     listing.update(cx, Listing::toggle_bookmark);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ShowReferences, _, cx| {
+                if let Some(listing) = this.listing() {
+                    let to = listing.read(cx).subject();
+                    this.show_references_to(to, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, action: &ShowReferencesTo, _, cx| {
+                this.show_references_to(action.to, cx);
             }))
             .on_action(cx.listener(|this, _: &RenameFunction, window, cx| {
                 if let Some(panes) = this.panes() {
@@ -888,6 +935,7 @@ mod tests {
     use reve_model::{Address, Decompilation, Function, Instruction, Program};
 
     use super::{Reve, Screen};
+    use crate::ShowReferencesTo;
     use crate::panes::listing::Listing;
     use crate::recent::RecentStore;
     use crate::{CloseBinary, bind_keys, menu, panes, window};
@@ -903,6 +951,7 @@ mod tests {
             operands: String::new(),
             bytes: vec![0; 4],
             comment: None,
+            strings: Vec::new(),
         };
         Program {
             name: "demo".into(),
@@ -914,10 +963,16 @@ mod tests {
                 entry: Address(0x1000),
                 size: 8,
                 instructions: vec![nop(0x1000), nop(0x1004)],
+                namespace: Vec::new(),
+                plate: None,
+                signature: None,
                 decompilation: None,
             }],
             bookmarks: Vec::new(),
+            references: reve_model::References::default(),
+            imports: reve_model::Imports::default(),
             sha256: [0; 32],
+            start: None,
         }
     }
 
@@ -1045,6 +1100,66 @@ mod tests {
                 (1, 0),
                 "panes that follow edits don't draw again"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn x_opens_the_references_to_the_cursors_function(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        open(cx, &app, "first");
+        finish_analysis(cx, &app);
+        cx.simulate_keystrokes(app.0, "secondary-j");
+        cx.simulate_keystrokes(app.0, "x");
+        cx.read(|cx| {
+            let reve = app.1.read(cx);
+            assert!(reve.bottom == super::Bottom::References);
+            assert!(reve.header.read(cx).bottom_open, "the bottom pane opens");
+            let references = &reve.panes().unwrap().references;
+            assert_eq!(references.read(cx).detail(cx).as_deref(), Some("to main"));
+        });
+    }
+
+    #[gpui::test]
+    fn showing_references_to_an_address_opens_its_list(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        open(cx, &app, "first");
+        update(cx, &app, |reve, window, cx| {
+            let mut program = program();
+            program.functions.push(Function {
+                name: "strlen".into(),
+                entry: Address(0x2000),
+                size: 6,
+                instructions: vec![Instruction {
+                    address: Address(0x2000),
+                    size: 6,
+                    mnemonic: "JMP".into(),
+                    operands: "qword ptr [0x6b9018]".into(),
+                    bytes: vec![0; 6],
+                    comment: None,
+                    strings: Vec::new(),
+                }],
+                namespace: vec!["<EXTERNAL>".into()],
+                plate: None,
+                signature: None,
+                decompilation: None,
+            });
+            let generation = reve.analysis_generation;
+            reve.analyzed(generation, "demo".into(), Ok(program), None, window, cx);
+        });
+        cx.simulate_keystrokes(app.0, "secondary-j");
+
+        cx.dispatch_action(
+            app.0,
+            ShowReferencesTo {
+                to: Address(0x2000),
+            },
+        );
+        cx.read(|cx| {
+            let reve = app.1.read(cx);
+            assert!(reve.bottom == super::Bottom::References);
+            assert!(reve.header.read(cx).bottom_open, "the bottom pane opens");
+            let references = &reve.panes().unwrap().references;
+            assert_eq!(references.read(cx).detail(cx).as_deref(), Some("to strlen"));
         });
     }
 

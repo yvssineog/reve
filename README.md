@@ -43,17 +43,18 @@ The bundled JDK is under `.tools/java/temurin-25/`. The parser can use these pat
 
 Run `cargo run -p reve-desktop` to start the GPUI application. Opening a binary analyzes it with the bundled Ghidra, so run `scripts/bootstrap.py` first.
 
-Press `I` on the empty screen to pick a binary. The workspace opens once Ghidra has analyzed it. Ghidra then decompiles every function and sends each one's C as it finishes, starting with the cursor's function and the functions in view. A binary opened before comes with its C. The workspace shows:
+Press `I` on the empty screen to pick a binary. The workspace opens once Ghidra has analyzed it, with the cursor where Ghidra's Listing would open: on the first of Ghidra's starting symbols the binary has, `main` first, else on its first executable code. Ghidra then decompiles every function and sends each one's C as it finishes, starting with the cursor's function and the functions in view. A binary opened before comes with its C. The workspace shows:
 
-- Listing: every function's instructions with address, bytes, mnemonic, operands and end-of-line comment. Arrows or `j`/`k` step one instruction, page keys a page, `ctrl-d`/`ctrl-u` half a screen, and `enter` follows a call. A bar in the gutter marks a bookmark.
+- Listing: instructions with address, bytes, mnemonic, operands, EOL comments, and automatic string previews (`= "…"`, hidden while a manual comment is set). Function headers show plate comments, signatures, simplified template names, and clickable `XREF[n]:` lists; calls resolve qualified names and highlight imports. Navigate with arrows or `j`/`k`, page keys, `ctrl-d`/`ctrl-u`, and `enter` or double-click to follow references. A gutter bar marks bookmarks.
 - Decompile: the cursor's function as Ghidra's C, colored by Ghidra's syntax classes. The lines the cursor's instruction became are marked and scrolled into view, and pressing a line moves the cursor to its instruction. A function Ghidra hasn't decompiled yet reads "Decompiling…" until its C arrives.
-- Symbol Tree: every function by name. Unnamed `FUN_<address>` ones stay muted.
+- Symbol Tree: Ghidra's Imports (grouped by library and namespace, showing original names and opening References on click) and Functions (grouped by namespace, with unnamed `FUN_<address>` muted).
 - Functions: every function in address order with its address, its signature once decompiled, and its size.
-- Bookmarks, in a tab beside Functions: every bookmarked instruction with its function and comment.
+- References, in a tab between Functions and Bookmarks: press `X` or `⌘⇧F` to list Ghidra's references to the cursor's target, instruction, or function, with source location, function, instruction, and Ref Type.
+- Bookmarks, in a tab beside References: every bookmarked instruction with its function and comment.
 
-Pressing a function in Symbol Tree or Functions, or a bookmark in Bookmarks, takes every pane to it.
+Pressing a function in Symbol Tree or Functions, a reference in References, or a bookmark in Bookmarks, takes every pane to it.
 
-Press `G` or click the field at the top to go to an address or a function by name. An address between instructions lands on the next one. `⌘[` and `⌘]` walk back and forward through jumps: following a call, picking a function, or going somewhere with Go To. Stepping through instructions doesn't count as a jump.
+Press `G` or click the field at the top to go to an address or a function by name, or to find an import by name, which lists its references as pressing it in the Symbol Tree does. An address between instructions lands on the next one. `⌘[` and `⌘]` walk back and forward through jumps: following a call or a reference, picking a function, or going somewhere with Go To. Stepping through instructions doesn't count as a jump.
 
 Press `⌘K` for every command on the current screen, with its shortcut. Type to narrow the list.
 
@@ -75,16 +76,3 @@ cd apps/website && bun run dev
 ```
 
 Nx sits on top of Cargo and Bun. `bunx nx affected -t lint test build` checks only the projects a change touches. Cargo commands work without it.
-
-## TODO
-
-`reve-model` doesn't carry these yet, so the UI leaves them out:
-
-- Function plate comments
-- Function namespaces
-- Imports, by library
-- Calls to imported functions
-- The strings instructions load
-- The program's start address
-
-The Listing doesn't show function signatures yet, though the Functions window does.
