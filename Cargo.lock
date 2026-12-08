@@ -1286,6 +1286,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpp_demangle"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2bb79cb74d735044c972aae58ed0aaa9a837e85b01106a54c39e42e97f62253"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2198,6 +2207,9 @@ name = "gimli"
 version = "0.32.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
+dependencies = [
+ "stable_deref_trait",
+]
 
 [[package]]
 name = "gl_generator"
@@ -6259,6 +6271,19 @@ dependencies = [
 [[package]]
 name = "reve-model"
 version = "0.1.0"
+
+[[package]]
+name = "reve-native"
+version = "0.1.0"
+dependencies = [
+ "cpp_demangle",
+ "gimli",
+ "object",
+ "reve-ghidra-adapter",
+ "reve-model",
+ "rustc-demangle",
+ "sha2 0.11.3",
+]
 
 [[package]]
 name = "rgb"

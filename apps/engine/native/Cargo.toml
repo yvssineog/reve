@@ -1,0 +1,17 @@
+[package]
+name = "reve-native"
+version = "0.1.0"
+edition = "2024"
+authors.workspace = true
+publish = false
+
+[dependencies]
+reve-model = { path = "../model" }
+cpp_demangle = "0.4"
+gimli = { version = "0.32", default-features = false, features = ["read", "endian-reader"] }
+object = { version = "0.37", default-features = false, features = ["read_core", "elf"] }
+rustc-demangle = "0.1"
+sha2 = "0.11"
+
+[dev-dependencies]
+reve-ghidra-adapter = { path = "../ghidra-adapter" }
