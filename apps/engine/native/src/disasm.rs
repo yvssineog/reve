@@ -1,7 +1,7 @@
 //! Parallel x86-64 disassembly, CFG function body recovery, Ghidra-compatible operand formatting,
 //! direct cross-references, and inline string previews.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use iced_x86::{
     Code, Decoder, DecoderOptions, FlowControl, Formatter, FormatterOutput, FormatterTextKind,
@@ -13,11 +13,14 @@ use reve_model::{
 };
 
 use crate::{
+    constprop::propagate_constants,
     demangle::is_cold_symbol,
     elf::{
         DiscoveredFunction, GHIDRA_ELF_FORMAT, GHIDRA_X86_64_ARCH, LoadedElf, default_function_name,
     },
+    signatures::{build_plate_and_signature, collect_known_classes},
     strings::string_preview,
+    switch::recover_switches,
 };
 
 /// Ghidra's built-in non-returning ELF/C++/Rust function names (`ElfFunctionsThatDoNotReturn` and
@@ -60,6 +63,10 @@ const NORETURN_PREFIXES: &[&str] = &[
     "ZN4core9panicking5panic",
     "ZN3std7process5abort",
     "ZN3std3sys4unix14abort_internal",
+    "ZSt17__throw_bad_alloc",
+    "ZSt16__throw_bad_cast",
+    "ZSt20__throw_length_error",
+    "ZSt20__throw_out_of_rangePKc",
 ];
 
 /// Disassemble `elf` into a complete `reve_model::Program` (functions, instructions, direct
@@ -98,10 +105,10 @@ pub fn disassemble_elf(elf: &LoadedElf) -> Program {
     let func_entries: BTreeSet<Address> = functions.keys().copied().collect();
     let sorted_entries: Vec<Address> = functions.keys().copied().collect();
     let func_list: Vec<DiscoveredFunction> = functions.into_values().collect();
+    let known_classes = collect_known_classes(elf, &func_list);
 
-    // 3. Disassemble every function in parallel with `rayon`, following inter-procedural branches
-    // into unowned `.text.unlikely` cold blocks as part of the owning function's body while
-    // stopping cleanly at other function entries and non-returning calls.
+    // 3. Disassemble, propagate constants, recover switch jump tables, and compute signatures +
+    // plates for every function in parallel with `rayon`.
     let results: Vec<(Function, Vec<Reference>)> = func_list
         .into_par_iter()
         .enumerate()
@@ -114,18 +121,37 @@ pub fn disassemble_elf(elf: &LoadedElf) -> Program {
                 &func_entries,
                 &sized_ranges,
                 &noreturn,
+                &known_classes,
             )
         })
         .collect();
 
     let mut model_functions = Vec::with_capacity(results.len());
     let mut all_refs = Vec::new();
+    let mut code_ranges: Vec<(u64, u64)> = Vec::new();
     for (func, refs) in results {
+        for insn in &func.instructions {
+            let start = insn.address.0;
+            let end = start.saturating_add(u64::from(insn.size));
+            if let Some(last) = code_ranges.last_mut()
+                && last.1 == start
+            {
+                last.1 = end;
+            } else {
+                code_ranges.push((start, end));
+            }
+        }
         model_functions.push(func);
         all_refs.extend(refs);
     }
+    code_ranges.sort_unstable_by_key(|&(s, _)| s);
+    let merged_code = merge_ranges(code_ranges);
 
-    // 4. Add EntryPoint references for the ELF entry point and exported dynamic functions.
+    // 4. Add data-to-code pointer references (vtables, `.init_array`/`.fini_array`, function
+    // pointer tables, and ELF `e_entry`), matching Ghidra's data pointer analysis.
+    collect_data_to_code_refs(elf, &func_entries, &mut all_refs);
+
+    // 5. Add EntryPoint references for the ELF entry point and exported dynamic functions.
     if func_entries.contains(&elf.entry_point) {
         all_refs.push(Reference {
             from: Site::EntryPoint,
@@ -144,6 +170,10 @@ pub fn disassemble_elf(elf: &LoadedElf) -> Program {
             });
         }
     }
+
+    // Export.java:164 exports references targeting `code`; string/data references are represented
+    // inline via `Instruction.strings`.
+    all_refs.retain(|r| in_ranges(&merged_code, r.to.0));
 
     Program {
         name: elf.name.clone(),
@@ -282,6 +312,7 @@ fn discover_calls_and_shared_returns(
                     name: default_function_name(target),
                     raw_name: None,
                     namespace: Vec::new(),
+                    demangled: None,
                     is_thunk: false,
                 },
             );
@@ -320,6 +351,7 @@ fn discover_calls_and_shared_returns(
                 name: default_function_name(dest),
                 raw_name: None,
                 namespace: Vec::new(),
+                demangled: None,
                 is_thunk: false,
             });
         }
@@ -593,6 +625,7 @@ fn record_flow(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn disassemble_function(
     elf: &LoadedElf,
     discovered: DiscoveredFunction,
@@ -600,8 +633,12 @@ fn disassemble_function(
     all_entries: &BTreeSet<Address>,
     sized_ranges: &[(u64, u64)],
     noreturn: &BTreeSet<Address>,
+    known_classes: &HashSet<Vec<String>>,
 ) -> (Function, Vec<Reference>) {
+    let is_noreturn = noreturn.contains(&discovered.entry);
     let Some(seg) = elf.segment_at(discovered.entry.0) else {
+        let (plate, signature) =
+            build_plate_and_signature(&discovered, &[], is_noreturn, known_classes);
         return (
             Function {
                 name: discovered.name,
@@ -609,8 +646,8 @@ fn disassemble_function(
                 entry: discovered.entry,
                 size: discovered.size,
                 instructions: Vec::new(),
-                plate: None,
-                signature: None,
+                plate,
+                signature: Some(signature),
                 decompilation: None,
             },
             Vec::new(),
@@ -642,6 +679,13 @@ fn disassemble_function(
         noreturn,
     );
 
+    // Run parallel per-function analysis passes: constant propagation, jump-table recovery, and
+    // calling-convention / signature / plate synthesis.
+    let prop = propagate_constants(elf, &decoded);
+    let switch_refs = recover_switches(elf, &decoded, &prop.indirect_branch_states);
+    let (plate, signature) =
+        build_plate_and_signature(&discovered, &decoded, is_noreturn, known_classes);
+
     let mut formatter = ghidra_formatter();
     let mut instructions = Vec::with_capacity(decoded.len());
     let mut refs = Vec::new();
@@ -666,6 +710,13 @@ fn disassemble_function(
                 strings.push(preview);
             }
         }
+        if let Some(propagated) = prop.strings.get(&addr) {
+            for preview in propagated {
+                if !strings.contains(preview) {
+                    strings.push(preview.clone());
+                }
+            }
+        }
         refs.extend(instr_refs);
 
         instructions.push(Instruction {
@@ -678,6 +729,16 @@ fn disassemble_function(
             strings,
         });
     }
+
+    for (from, to) in prop.computed_calls {
+        refs.push(Reference {
+            from: Site::Memory(Address(from)),
+            operand: 0,
+            to: Address(to),
+            kind: ReferenceKind::ComputedCall,
+        });
+    }
+    refs.extend(switch_refs);
 
     let size = if discovered.size > 0 && body_size <= discovered.size {
         discovered.size
@@ -692,12 +753,77 @@ fn disassemble_function(
             entry: discovered.entry,
             size,
             instructions,
-            plate: None,
-            signature: None,
+            plate,
+            signature: Some(signature),
             decompilation: None,
         },
         refs,
     )
+}
+
+fn merge_ranges(sorted: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::with_capacity(sorted.len());
+    for (start, end) in sorted {
+        if let Some(last) = out.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            out.push((start, end));
+        }
+    }
+    out
+}
+
+/// Scan read-only / data pointer sections (vtables, `.init_array`, `.fini_array`, function tables)
+/// and the ELF header `e_entry` slot for pointers targeting known function entries.
+fn collect_data_to_code_refs(
+    elf: &LoadedElf,
+    func_entries: &BTreeSet<Address>,
+    out: &mut Vec<Reference>,
+) {
+    // ELF64 header `e_entry` field sits at `load_base + 0x18`.
+    if let Some(first_seg) = elf.segments.first()
+        && first_seg.slice(first_seg.vaddr, 4) == Some(b"\x7fELF")
+        && func_entries.contains(&elf.entry_point)
+    {
+        out.push(Reference {
+            from: Site::Memory(Address(first_seg.vaddr + 0x18)),
+            operand: 0,
+            to: elf.entry_point,
+            kind: ReferenceKind::Data,
+        });
+    }
+
+    for sec in &elf.sections {
+        if !matches!(
+            sec.name.as_str(),
+            ".rodata" | ".data.rel.ro" | ".data" | ".init_array" | ".fini_array"
+        ) {
+            continue;
+        }
+        let align_pad = ((8 - (sec.vaddr % 8)) % 8) as usize;
+        if align_pad >= sec.data.len() {
+            continue;
+        }
+        let aligned_vaddr = sec.vaddr + align_pad as u64;
+        for (idx, chunk) in sec.data[align_pad..].as_chunks::<8>().0.iter().enumerate() {
+            let raw = u64::from_le_bytes(*chunk);
+            let target = if elf.base != 0 && raw != 0 && raw < elf.base {
+                raw.wrapping_add(elf.base)
+            } else {
+                raw
+            };
+            if func_entries.contains(&Address(target)) {
+                out.push(Reference {
+                    from: Site::Memory(Address(aligned_vaddr + (idx as u64) * 8)),
+                    operand: 0,
+                    to: Address(target),
+                    kind: ReferenceKind::Data,
+                });
+            }
+        }
+    }
 }
 
 /// Decode all instructions in a function, including unowned `.text.unlikely` cold blocks branched

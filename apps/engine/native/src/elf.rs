@@ -131,6 +131,7 @@ pub struct DiscoveredFunction {
     pub name: String,
     pub raw_name: Option<String>,
     pub namespace: Vec<String>,
+    pub demangled: Option<Demangled>,
     pub is_thunk: bool,
 }
 
@@ -691,6 +692,7 @@ fn discover_functions(
                 name,
                 raw_name,
                 namespace,
+                demangled: thunk.demangled.clone(),
                 is_thunk: true,
             },
         );
@@ -727,6 +729,7 @@ fn discover_functions(
                     existing.name = name.clone();
                     existing.namespace = namespace.clone();
                     existing.raw_name = raw_name.clone();
+                    existing.demangled = sym.demangled.clone();
                 }
             })
             .or_insert(DiscoveredFunction {
@@ -735,6 +738,7 @@ fn discover_functions(
                 name,
                 raw_name,
                 namespace,
+                demangled: sym.demangled.clone(),
                 is_thunk: false,
             });
     }
@@ -758,6 +762,7 @@ fn discover_functions(
                 name: default_function_name(fde.start),
                 raw_name: None,
                 namespace: Vec::new(),
+                demangled: None,
                 is_thunk: false,
             });
     }
@@ -822,6 +827,7 @@ fn discover_functions(
                     name,
                     raw_name,
                     namespace,
+                    demangled: sym.demangled.clone(),
                     is_thunk: false,
                 }
             } else {
@@ -833,6 +839,7 @@ fn discover_functions(
                         .unwrap_or_else(|| default_function_name(entry)),
                     raw_name: None,
                     namespace: Vec::new(),
+                    demangled: None,
                     is_thunk: false,
                 }
             }
@@ -849,6 +856,7 @@ fn discover_functions(
                     func.namespace = d.namespace.clone();
                     func.name = d.name.clone();
                     func.raw_name = Some(sym.raw_name.clone());
+                    func.demangled = Some(d.clone());
                 }
                 None => {
                     func.name = sym.raw_name.clone();
