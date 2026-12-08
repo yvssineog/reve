@@ -1,10 +1,11 @@
 use std::{
-    fmt, io, mem,
+    io, mem,
     path::Path,
     sync::{Arc, Mutex},
 };
 
-use reve_model::{Changes, Edit, Program};
+pub use reve_model::EditError;
+use reve_model::{Changes, Edit, EngineSession, Program, ProgramStream};
 
 use crate::{
     CancellationToken, ParserError,
@@ -77,25 +78,11 @@ impl Stopper {
     }
 }
 
-/// Why an edit wasn't made.
-#[derive(Debug)]
-pub enum EditError {
-    /// Ghidra refused the edit, saying why. Nothing changed.
-    Refused(String),
-    /// The connection to Ghidra broke, so the session can make no more edits.
-    Lost(io::Error),
-}
-
-impl fmt::Display for EditError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Refused(why) => formatter.write_str(why),
-            Self::Lost(error) => write!(formatter, "lost the connection to Ghidra: {error}"),
-        }
+impl reve_model::Stopper for Stopper {
+    fn stop(&self) {
+        Stopper::stop(self);
     }
 }
-
-impl std::error::Error for EditError {}
 
 impl GhidraSession {
     pub(crate) fn serving(mut ghidra: Ghidra, program: wire::Program) -> Self {
@@ -266,6 +253,25 @@ impl GhidraSession {
             (_, Some(stopped)) => Err(stopped),
             _ => Err(ghidra.launch.stop_and_report()),
         }
+    }
+}
+
+impl EngineSession for GhidraSession {
+    fn updates(&mut self) -> Option<Box<dyn ProgramStream>> {
+        self.decompilations()
+            .map(|stream| Box::new(stream) as Box<dyn ProgramStream>)
+    }
+
+    fn edit(&mut self, edit: &Edit) -> Result<Changes, EditError> {
+        GhidraSession::edit(self, edit)
+    }
+
+    fn stopper(&self) -> Arc<dyn reve_model::Stopper> {
+        Arc::new(GhidraSession::stopper(self))
+    }
+
+    fn close(self: Box<Self>) -> io::Result<()> {
+        GhidraSession::close(*self)
     }
 }
 

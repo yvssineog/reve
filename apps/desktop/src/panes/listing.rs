@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::base::actions::{
     Cancel, Confirm, SelectDown, SelectPageDown, SelectPageUp, SelectUp,
@@ -9,8 +10,10 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_ghidra_adapter::{Decompilations, Steer};
-use reve_model::{Address, Changes, Decompilation, Edit, Function, Instruction, Program, Site};
+use reve_model::{
+    Address, Changes, Decompilation, Edit, Function, Instruction, Program, ProgramStream, Site,
+    Steer,
+};
 
 use super::{monospace, pressable};
 use crate::ghidra::{Ghidra, Status};
@@ -94,7 +97,7 @@ pub struct Listing {
     // Edits the program has taken, so panes can tell when to show it again.
     edits: usize,
     filled: usize,
-    steer: Option<Steer>,
+    steer: Option<Arc<dyn Steer>>,
     focused: Vec<Address>,
     functions_view: Vec<Address>,
     // Makes the user's edits.
@@ -150,12 +153,11 @@ impl Listing {
     pub fn new(
         program: Program,
         ghidra: Entity<Ghidra>,
-        decompilations: Option<Decompilations>,
+        updates: Option<Box<dyn ProgramStream>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let listing = cx.weak_entity();
-        let steer =
-            decompilations.map(|d| ghidra.update(cx, |ghidra, cx| ghidra.stream(d, listing, cx)));
+        let steer = updates.map(|u| ghidra.update(cx, |ghidra, cx| ghidra.stream(u, listing, cx)));
         let digits = digits(&program);
         let rows = layout(&program);
         let (instructions, addresses) = index(&program, &rows);
@@ -406,6 +408,54 @@ impl Listing {
     pub fn apply(&mut self, changes: &Changes, cx: &mut Context<Self>) {
         self.program.apply(changes);
         self.edits += 1;
+        cx.notify();
+    }
+
+    /// Seamlessly upgrades the displayed program to a richer stage while preserving the cursor
+    /// address and jump history.
+    pub fn replace(&mut self, program: Program, cx: &mut Context<Self>) {
+        if program.functions.iter().all(|f| f.instructions.is_empty()) {
+            return;
+        }
+        let cursor_address = self.address();
+        let back_addresses: Vec<Address> = self
+            .history
+            .back
+            .iter()
+            .map(|&row| self.code(row).1.address)
+            .collect();
+        let forward_addresses: Vec<Address> = self
+            .history
+            .forward
+            .iter()
+            .map(|&row| self.code(row).1.address)
+            .collect();
+        let digits = digits(&program);
+        let rows = layout(&program);
+        let (instructions, addresses) = index(&program, &rows);
+        let cursor = row_from(&addresses, cursor_address)
+            .or_else(|| program.start.and_then(|start| row_from(&addresses, start)))
+            .or_else(|| instructions.first().copied())
+            .unwrap_or(0);
+        self.history.back = back_addresses
+            .into_iter()
+            .filter_map(|address| row_from(&addresses, address))
+            .collect();
+        self.history.forward = forward_addresses
+            .into_iter()
+            .filter_map(|address| row_from(&addresses, address))
+            .collect();
+        self.program = program;
+        self.digits = digits;
+        self.rows = rows;
+        self.instructions = instructions;
+        self.addresses = addresses;
+        self.cursor = cursor;
+        self.commenting = None;
+        self.focused.clear();
+        self.edits += 1;
+        self.scroll.scroll_to_item(cursor, ScrollStrategy::Center);
+        self.send_focus();
         cx.notify();
     }
 
