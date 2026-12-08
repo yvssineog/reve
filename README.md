@@ -30,7 +30,7 @@ From the repository root, run it with Python 3.9 or newer (macOS's built-in `pyt
 python3 scripts/bootstrap.py
 ```
 
-It downloads the Ghidra release and the latest Temurin 25 update for the current operating system and architecture, verifies their SHA-256 checksums, and extracts them under `.tools/`. It then builds Ghidra's native decompiler where the release ships none (Apple Silicon) and builds and installs the rêve Ghidra extension. Re-run it after changing `engine.proto`. Edits to `Export.java` apply on the next analysis.
+It downloads the Ghidra release and the latest Temurin 25 update for the current operating system and architecture, verifies their SHA-256 checksums, and extracts them under `.tools/`. It then builds Ghidra's native decompiler where the release ships none (Apple Silicon) and builds and installs the rêve Ghidra extension. It also compiles a fixed `CachingPool` from the release's source into `Ghidra/patch`, so each analyzer's decompiler workers start their decompiler processes in parallel instead of one at a time. This changes when decompilers start, not what the analyzers do. Re-run it after changing `engine.proto`. Edits to `Export.java` apply on the next analysis.
 
 The headless launcher is installed at:
 
