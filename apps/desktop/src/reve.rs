@@ -562,7 +562,7 @@ impl Reve {
         generation: u64,
         name: SharedString,
         result: Result<Program, ParserError>,
-        session: Option<GhidraSession>,
+        mut session: Option<GhidraSession>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -592,8 +592,10 @@ impl Reve {
                 Analysis::Failed(format!("Ghidra found no code in {name}").into())
             }
             Ok(program) => {
+                let decompilations = session.as_mut().and_then(GhidraSession::decompilations);
                 let ghidra = cx.new(|_| Ghidra::new(session));
-                let listing = cx.new(|cx| Listing::new(program, ghidra.clone(), cx));
+                let listing =
+                    cx.new(|cx| Listing::new(program, ghidra.clone(), decompilations, cx));
                 let symbols = cx.new(|cx| Symbols::new(listing.clone(), cx));
                 let decompile = cx.new(|cx| Decompile::new(listing.clone(), cx));
                 let functions = cx.new(|cx| Functions::new(listing.clone(), cx));
@@ -883,7 +885,7 @@ mod tests {
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, TestAppContext, Window,
     };
-    use reve_model::{Address, Function, Instruction, Program};
+    use reve_model::{Address, Decompilation, Function, Instruction, Program};
 
     use super::{Reve, Screen};
     use crate::panes::listing::Listing;
@@ -1019,6 +1021,31 @@ mod tests {
             );
         });
         assert_eq!(history(cx, &app), (false, false), "after analyzing");
+    }
+
+    #[gpui::test]
+    fn a_streamed_decompilation_fills_the_listing_and_is_no_edit(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        open(cx, &app, "first");
+        let listing = finish_analysis(cx, &app);
+        let streamed = Decompilation {
+            signature: "int main(void)".into(),
+            ..Decompilation::default()
+        };
+        update(cx, &app, |_, _, cx| {
+            listing.update(cx, |listing, cx| {
+                listing.fill(vec![(Address(0x1000), streamed.clone())], cx);
+            });
+        });
+        cx.read(|cx| {
+            let listing = listing.read(cx);
+            assert_eq!(listing.function().decompilation, Some(streamed));
+            assert_eq!(
+                (listing.filled(), listing.edits()),
+                (1, 0),
+                "panes that follow edits don't draw again"
+            );
+        });
     }
 
     #[gpui::test]
