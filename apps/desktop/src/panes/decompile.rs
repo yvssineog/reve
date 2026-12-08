@@ -22,6 +22,7 @@ pub struct Decompile {
     name: SharedString,
     // Its C, one line each, or why there is none.
     code: Result<Vec<Line>, SharedString>,
+    waiting: bool,
     scroll: UniformListScrollHandle,
     _sync: Subscription,
 }
@@ -72,12 +73,14 @@ impl Decompile {
         let sync = cx.observe(&listing, |this, _, cx| this.sync(cx));
         let cursor = listing.read(cx);
         let function = cursor.function();
+        let waiting = function.decompilation.is_none() && cursor.decompiling();
         Self {
             entry: function.entry,
             address: cursor.address(),
             edits: cursor.edits(),
             name: function.name.clone().into(),
-            code: code(function.decompilation.as_ref()),
+            code: code(function.decompilation.as_ref(), waiting),
+            waiting,
             listing,
             scroll: UniformListScrollHandle::new(),
             _sync: sync,
@@ -89,20 +92,19 @@ impl Decompile {
         self.name.clone()
     }
 
-    // Shows the listing cursor's function, opened at the top, once the cursor leaves the
-    // one shown, and again where it was after an edit. Then brings the first line the cursor's
-    // instruction became into view.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let listing = self.listing.read(cx);
         let (function, address, edits) = (listing.function(), listing.address(), listing.edits());
         let moved = function.entry != self.entry;
-        if !moved && address == self.address && edits == self.edits {
+        let waiting = function.decompilation.is_none() && listing.decompiling();
+        let arrived = self.waiting && !waiting;
+        if !moved && address == self.address && edits == self.edits && !arrived {
             return;
         }
-        if moved || edits != self.edits {
-            (self.entry, self.edits) = (function.entry, edits);
+        if moved || edits != self.edits || arrived {
+            (self.entry, self.edits, self.waiting) = (function.entry, edits, waiting);
             self.name = function.name.clone().into();
-            self.code = code(function.decompilation.as_ref());
+            self.code = code(function.decompilation.as_ref(), waiting);
         }
         if moved {
             self.scroll
@@ -207,9 +209,13 @@ fn hue(kind: TokenKind, palette: &Palette) -> Option<Hsla> {
 }
 
 // A function's C as lines, without the blank lines Ghidra pads it with, or why there is none.
-fn code(decompilation: Option<&Decompilation>) -> Result<Vec<Line>, SharedString> {
+fn code(decompilation: Option<&Decompilation>, waiting: bool) -> Result<Vec<Line>, SharedString> {
     let Some(decompilation) = decompilation else {
-        return Err("No decompilation.".into());
+        return Err(if waiting {
+            "Decompiling…".into()
+        } else {
+            "No decompilation.".into()
+        });
     };
     let blank = |line: &reve_model::Line| line.tokens.iter().all(|t| t.text.trim().is_empty());
     let lines = &decompilation.lines;
@@ -276,7 +282,7 @@ mod tests {
     #[test]
     fn statuses_map_to_code_or_reason() {
         let mapped = |status, lines: &[&str], error_message| {
-            code(Some(&decompilation(status, lines, error_message)))
+            code(Some(&decompilation(status, lines, error_message)), false)
                 .map(|lines| lines.into_iter().map(|line| line.text).collect::<Vec<_>>())
         };
         let reason = |text: &str| Err(SharedString::from(text.to_owned()));
@@ -302,7 +308,15 @@ mod tests {
             mapped(DecompilationStatus::TimedOut, &[], None),
             reason("Decompilation timed out."),
         );
-        assert_eq!(code(None).map(|_| vec![]), reason("No decompilation."));
+        assert_eq!(
+            code(None, false).map(|_| vec![]),
+            reason("No decompilation.")
+        );
+        assert_eq!(
+            code(None, true).map(|_| vec![]),
+            reason("Decompiling…"),
+            "Ghidra is still to send it"
+        );
         assert_eq!(
             mapped(DecompilationStatus::Succeeded, &[" ", "", " "], None),
             reason("No decompilation."),

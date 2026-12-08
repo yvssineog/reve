@@ -13,8 +13,8 @@ pub enum ParserError {
     InputNotFile(PathBuf),
     /// The Ghidra configuration is invalid.
     Configuration(ConfigError),
-    /// Creating or preparing a per-analysis directory failed.
-    JobDirectory { path: PathBuf, source: io::Error },
+    /// Preparing or reading the binary's project directory failed.
+    ProjectDirectory { path: PathBuf, source: io::Error },
     /// The Ghidra process could not be started.
     ProcessStart(io::Error),
     /// Capturing Ghidra's standard output or standard error failed.
@@ -29,12 +29,8 @@ pub enum ParserError {
     TimedOut(Duration),
     /// The caller requested that the running Ghidra analysis stop.
     Cancelled,
-    /// Ghidra exited successfully but did not create its expected export.
-    ExportMissing(PathBuf),
     /// Reading or decoding Ghidra's protobuf export failed.
     Export(ExportError),
-    /// The binary has no Ghidra project to edit; analyze it first.
-    NotAnalyzed(PathBuf),
 }
 
 impl fmt::Display for ParserError {
@@ -53,9 +49,9 @@ impl fmt::Display for ParserError {
             Self::Configuration(error) => {
                 write!(formatter, "invalid Ghidra configuration: {error}")
             }
-            Self::JobDirectory { path, source } => write!(
+            Self::ProjectDirectory { path, source } => write!(
                 formatter,
-                "could not create analysis directory {}: {source}",
+                "could not use the Ghidra project directory {}: {source}",
                 path.display()
             ),
             Self::ProcessStart(error) => {
@@ -83,17 +79,7 @@ impl fmt::Display for ParserError {
                 timeout.as_secs_f64()
             ),
             Self::Cancelled => write!(formatter, "Ghidra analysis was cancelled"),
-            Self::ExportMissing(path) => write!(
-                formatter,
-                "Ghidra completed without creating the expected protobuf export: {}",
-                path.display()
-            ),
             Self::Export(error) => write!(formatter, "could not read Ghidra export: {error}"),
-            Self::NotAnalyzed(path) => write!(
-                formatter,
-                "{} has no Ghidra project to edit; analyze it first",
-                path.display()
-            ),
         }
     }
 }
@@ -102,7 +88,7 @@ impl Error for ParserError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Configuration(error) => Some(error),
-            Self::JobDirectory { source, .. }
+            Self::ProjectDirectory { source, .. }
             | Self::ProcessStart(source)
             | Self::ProcessOutput(source) => Some(source),
             Self::Export(error) => Some(error),
@@ -110,9 +96,7 @@ impl Error for ParserError {
             | Self::InputNotFile(_)
             | Self::GhidraFailed { .. }
             | Self::TimedOut(_)
-            | Self::Cancelled
-            | Self::ExportMissing(_)
-            | Self::NotAnalyzed(_) => None,
+            | Self::Cancelled => None,
         }
     }
 }

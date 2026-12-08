@@ -9,7 +9,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, StyledExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_model::{Address, Changes, Edit, Function, Instruction, Program, Site};
+use reve_ghidra_adapter::{Decompilations, Steer};
+use reve_model::{Address, Changes, Decompilation, Edit, Function, Instruction, Program, Site};
 
 use super::{monospace, pressable};
 use crate::ghidra::{Ghidra, Status};
@@ -92,6 +93,10 @@ pub struct Listing {
     history: History,
     // Edits the program has taken, so panes can tell when to show it again.
     edits: usize,
+    filled: usize,
+    steer: Option<Steer>,
+    focused: Vec<Address>,
+    functions_view: Vec<Address>,
     // Makes the user's edits.
     ghidra: Entity<Ghidra>,
     commenting: Option<Commenting>,
@@ -142,7 +147,15 @@ impl History {
 }
 
 impl Listing {
-    pub fn new(program: Program, ghidra: Entity<Ghidra>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        program: Program,
+        ghidra: Entity<Ghidra>,
+        decompilations: Option<Decompilations>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let listing = cx.weak_entity();
+        let steer =
+            decompilations.map(|d| ghidra.update(cx, |ghidra, cx| ghidra.stream(d, listing, cx)));
         let digits = digits(&program);
         let rows = layout(&program);
         let (instructions, addresses) = index(&program, &rows);
@@ -163,6 +176,10 @@ impl Listing {
             digits,
             history: History::default(),
             edits: 0,
+            filled: 0,
+            steer,
+            focused: Vec::new(),
+            functions_view: Vec::new(),
             ghidra,
             commenting: None,
             focus: cx.focus_handle(),
@@ -396,6 +413,47 @@ impl Listing {
         self.edits
     }
 
+    pub fn fill(&mut self, decompiled: Vec<(Address, Decompilation)>, cx: &mut Context<Self>) {
+        self.program.fill(decompiled);
+        self.filled += 1;
+        cx.notify();
+    }
+
+    pub fn filled(&self) -> usize {
+        self.filled
+    }
+
+    pub fn decompiling(&self) -> bool {
+        self.steer.is_some()
+    }
+
+    pub fn streamed(&mut self, cx: &mut Context<Self>) {
+        self.steer = None;
+        cx.notify();
+    }
+
+    pub fn set_functions_view(&mut self, entries: Vec<Address>) {
+        self.functions_view = entries;
+        self.send_focus();
+    }
+
+    fn send_focus(&mut self) {
+        let Some(steer) = &self.steer else {
+            return;
+        };
+        let view = &self.rows[in_view(&self.scroll, ROW, self.rows.len())];
+        let wanted = wanted(
+            &self.program,
+            &self.rows[self.cursor],
+            view,
+            &self.functions_view,
+        );
+        if wanted != self.focused {
+            steer.focus(&wanted);
+            self.focused = wanted;
+        }
+    }
+
     // Opens a field on the cursor's instruction holding its comment, once Ghidra can save one.
     // Until then the footer says why not.
     fn comment(&mut self, _: &Comment, window: &mut Window, cx: &mut Context<Self>) {
@@ -495,7 +553,7 @@ impl Listing {
                 let field = commenting.field.clone();
                 field.update(cx, |field, cx| field.set_readonly(false, cx));
             }
-            Status::Starting | Status::Ready | Status::Editing(_) => return,
+            Status::Ready | Status::Editing(_) => return,
         }
         cx.notify();
     }
@@ -713,6 +771,7 @@ impl Focusable for Listing {
 
 impl Render for Listing {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.send_focus();
         monospace(cx)
             .size_full()
             .key_context(CONTEXT)
@@ -823,6 +882,41 @@ fn remark(comment: &str) -> String {
         Some((first, _)) => format!("; {}…", first.trim_end()),
         None => format!("; {comment}"),
     }
+}
+
+pub fn in_view(scroll: &UniformListScrollHandle, row: Pixels, rows: usize) -> Range<usize> {
+    let state = scroll.0.borrow();
+    let height = (state.base_handle.bounds().size.height / row).ceil() as usize;
+    let top = (-state.base_handle.offset().y / row).max(0.) as usize;
+    let pending = state.deferred_scroll_to_item.map(|to| to.item_index);
+    // ponytail: takes a pending scroll as centering its row; follow its strategy if edges matter.
+    let top = match pending {
+        Some(to) if !(top..top + height).contains(&to) => to.saturating_sub(height / 2),
+        _ => top,
+    };
+    top.min(rows)..(top + height).min(rows)
+}
+
+fn wanted(
+    program: &Program,
+    cursor: &Row,
+    view: &[Row],
+    functions_view: &[Address],
+) -> Vec<Address> {
+    let entry = |row: &Row| match row {
+        Row::Gap => None,
+        Row::Plate(ix) | Row::Signature(ix) | Row::Label(ix) | Row::Code(ix, _) => {
+            Some(program.functions[*ix].entry)
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    [cursor]
+        .into_iter()
+        .chain(view)
+        .filter_map(entry)
+        .chain(functions_view.iter().copied())
+        .filter(|entry| seen.insert(*entry))
+        .collect()
 }
 
 // A function's name after its namespaces, as Ghidra's Listing names a callee:
@@ -957,10 +1051,8 @@ fn hex(address: Address, digits: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use gpui_kit::{AppContext as _, Entity, Hsla, TestAppContext, white};
-    use reve_ghidra_adapter::CancellationToken;
     use reve_model::{
         Address, Decompilation, Function, Import, Imports, Instruction, Library, LibraryEntry,
         Program, Reference, ReferenceKind, References, Signature, Site, Space,
@@ -968,7 +1060,7 @@ mod tests {
 
     use super::{
         Columns, History, Listing, Row, Xrefs, digits, eol, hex, index, layout, plate, remark,
-        row_at, row_from, signature, simplified,
+        row_at, row_from, signature, simplified, wanted,
     };
     use crate::ghidra::Ghidra;
     use crate::palette::Palette;
@@ -1054,10 +1146,8 @@ mod tests {
 
     fn open(cx: &mut TestAppContext, program: Program) -> Entity<Listing> {
         cx.update(|cx| {
-            let never_starts = CancellationToken::new();
-            never_starts.cancel();
-            let ghidra = Ghidra::start(PathBuf::new(), [0; 32], never_starts, cx);
-            cx.new(|cx| Listing::new(program, ghidra, cx))
+            let ghidra = cx.new(|_| Ghidra::new(None));
+            cx.new(|cx| Listing::new(program, ghidra, None, cx))
         })
     }
 
@@ -1326,6 +1416,26 @@ mod tests {
             "the next address, in helper, not the next row"
         );
         assert_eq!(row_from(&addresses, Address(0x1031)), None, "past the last");
+    }
+
+    #[test]
+    fn ghidra_is_asked_for_the_cursors_function_then_those_in_view_then_the_other_panes() {
+        let (program, also) = (program(), [Address(0x1000)]);
+        let rows = layout(&program);
+        let first = [0x1010, 0x1000, 0x1020].map(Address);
+        assert_eq!(wanted(&program, &rows[6], &rows[2..], &also), first);
+        let mut program = program;
+        program.functions[1].plate = Some("helper".into());
+        program.functions[1].signature = Some(Signature {
+            head: "void ".into(),
+            parameters: String::new(),
+        });
+        let rows = layout(&program);
+        assert_eq!(
+            [&rows[5], &rows[6]].map(|row| wanted(&program, row, &[], &[])),
+            [[Address(0x1010)], [Address(0x1010)]],
+            "a plate or signature row stands for its function"
+        );
     }
 
     #[test]

@@ -198,10 +198,16 @@ impl Program {
     /// hold are left out.
     pub fn apply(&mut self, changes: &Changes) {
         for change in &changes.functions {
-            if let Ok(ix) = self
+            let index = self
                 .functions
                 .binary_search_by_key(&change.entry, |function| function.entry)
-            {
+                .ok()
+                .or_else(|| {
+                    self.functions
+                        .iter()
+                        .position(|function| function.entry == change.entry)
+                });
+            if let Some(ix) = index {
                 let function = &mut self.functions[ix];
                 function.name.clone_from(&change.name);
                 function.decompilation.clone_from(&change.decompilation);
@@ -240,6 +246,22 @@ impl Program {
             .flat_map(|function| &mut function.instructions)
             .find(|instruction| instruction.address == address)
     }
+
+    /// Takes in decompilations as the analysis engine streams them. One fills only a function
+    /// that has none: a function that has one got it from an edit, which is newer. Entries the
+    /// program doesn't hold are left out.
+    pub fn fill(&mut self, decompiled: impl IntoIterator<Item = (Address, Decompilation)>) {
+        for (entry, decompilation) in decompiled {
+            if let Ok(ix) = self
+                .functions
+                .binary_search_by_key(&entry, |function| function.entry)
+            {
+                self.functions[ix]
+                    .decompilation
+                    .get_or_insert(decompilation);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -265,6 +287,60 @@ mod tests {
             signature: None,
             decompilation: None,
         }
+    }
+
+    fn program() -> Program {
+        Program {
+            name: "demo".into(),
+            format: "ELF".into(),
+            architecture: "x86:LE:64:default".into(),
+            address_size_bits: 64,
+            functions: vec![function("FUN_1000", 0x1000), function("FUN_2000", 0x2000)],
+            bookmarks: vec![Address(0x1000)],
+            references: References::default(),
+            imports: Imports::default(),
+            sha256: [0; 32],
+            start: None,
+        }
+    }
+
+    #[test]
+    fn fill_never_replaces_a_decompilation() {
+        let decompilation = |signature: &str| Decompilation {
+            status: DecompilationStatus::Succeeded,
+            signature: signature.into(),
+            ..Decompilation::default()
+        };
+        let mut program = program();
+
+        program.fill([
+            (Address(0x2000), decompilation("void FUN_2000(void)")),
+            (Address(0x3000), decompilation("void elsewhere(void)")),
+        ]);
+        program.apply(&Changes {
+            functions: vec![FunctionChange {
+                entry: Address(0x1000),
+                name: "parse".into(),
+                decompilation: Some(decompilation("void parse(void)")),
+            }],
+            ..Changes::default()
+        });
+        program.fill([
+            (Address(0x1000), decompilation("void FUN_1000(void)")),
+            (Address(0x2000), decompilation("void stale(void)")),
+        ]);
+
+        let signatures: Vec<_> = program
+            .functions
+            .iter()
+            .map(|function| function.decompilation.as_ref().unwrap().signature.as_str())
+            .collect();
+        assert_eq!(
+            signatures,
+            ["void parse(void)", "void FUN_2000(void)"],
+            "an edit's decompilation and the first one streamed both stay"
+        );
+        assert_eq!(program.functions.len(), 2, "unknown functions stay out");
     }
 
     #[test]
@@ -333,18 +409,7 @@ mod tests {
 
     #[test]
     fn apply_takes_names_decompilations_comments_bookmarks_and_imports() {
-        let mut program = Program {
-            name: "demo".into(),
-            format: "ELF".into(),
-            architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
-            functions: vec![function("FUN_1000", 0x1000), function("FUN_2000", 0x2000)],
-            bookmarks: vec![Address(0x1000)],
-            references: References::default(),
-            imports: Imports::default(),
-            sha256: [0; 32],
-            start: None,
-        };
+        let mut program = program();
         let decompilation = Decompilation {
             status: DecompilationStatus::Succeeded,
             signature: "void parse(void)".into(),

@@ -63,6 +63,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -108,7 +109,7 @@ public class Export extends GhidraScript {
 		println("EXPORT_OK: " + outputPath + " (" + exported.getFunctionsCount() + " functions)");
 	}
 
-	private Engine.Program collectProgram(Program program) throws Exception {
+	protected Engine.Program collectProgram(Program program) throws Exception {
 		Language language = program.getLanguage();
 		AddressSpace defaultSpace = language.getDefaultSpace();
 		String format = program.getExecutableFormat();
@@ -543,7 +544,7 @@ public class Export extends GhidraScript {
 		return decompilations;
 	}
 
-	private DecompInterface openWorkerDecompiler(Program program) {
+	protected DecompInterface openWorkerDecompiler(Program program) {
 		DecompInterface decompiler = new DecompInterface();
 		decompiler.toggleCCode(true);
 		String openError = openDecompiler(decompiler, program);
@@ -582,7 +583,9 @@ public class Export extends GhidraScript {
 			monitor.checkCancelled();
 			result.addInstructions(collectInstruction(instructions.next()));
 		}
-		result.setDecompilation(decompilation);
+		if (decompilation != null) {
+			result.setDecompilation(decompilation);
+		}
 		return result.build();
 	}
 
@@ -662,7 +665,7 @@ public class Export extends GhidraScript {
 		};
 	}
 
-	private Engine.Decompilation failedDecompilation(String message) {
+	protected Engine.Decompilation failedDecompilation(String message) {
 		return Engine.Decompilation.newBuilder()
 			.setStatus(Engine.Decompilation.Status.FAILED)
 			.setErrorMessage(message)
@@ -689,12 +692,12 @@ public class Export extends GhidraScript {
 	}
 
 	private Engine.Instruction collectInstruction(Instruction instruction) throws Exception {
-		StringBuilder operands = new StringBuilder();
+		StringJoiner operands = new StringJoiner(", ");
 		for (int index = 0; index < instruction.getNumOperands(); index++) {
-			if (index > 0) {
-				operands.append(", ");
+			String operand = instruction.getDefaultOperandRepresentation(index);
+			if (operand != null && !operand.isEmpty()) {
+				operands.add(operand);
 			}
-			operands.append(instruction.getDefaultOperandRepresentation(index));
 		}
 
 		Engine.Instruction.Builder result = Engine.Instruction.newBuilder()
