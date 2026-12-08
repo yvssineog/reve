@@ -4,6 +4,7 @@ members = [
     "apps/engine/model",
     "apps/engine/ghidra-adapter",
     "apps/engine/native",
+    "apps/engine/sleigh-decompiler",
 ]
 resolver = "3"
 
