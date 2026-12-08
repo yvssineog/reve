@@ -1,0 +1,9 @@
+{
+  "name": "reve-native",
+  "projectType": "library",
+  "tags": ["rust"],
+  "targets": {
+    "lint": { "executor": "@monodon/rust:lint" },
+    "test": { "executor": "@monodon/rust:test" }
+  }
+}
