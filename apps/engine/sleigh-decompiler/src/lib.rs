@@ -34,6 +34,7 @@ const DEFAULT_ARCH_ID: &str = "x86:LE:64:default:gcc";
 pub enum SleighError {
     Elf(ElfError),
     Unavailable(String),
+    Cancelled,
     Io(std::io::Error),
 }
 
@@ -42,7 +43,8 @@ impl fmt::Display for SleighError {
         match self {
             Self::Elf(err) => write!(f, "{err}"),
             Self::Unavailable(msg) => f.write_str(msg),
-            Self::Io(err) => write!(f, "native Sleigh decompiler I/O error: {err}"),
+            Self::Cancelled => f.write_str("analysis cancelled"),
+            Self::Io(err) => write!(f, "decompiler I/O error: {err}"),
         }
     }
 }
@@ -380,6 +382,10 @@ fn find_sleigh_home() -> Option<PathBuf> {
 }
 
 fn scan_tools_ghidra(root: &Path) -> Option<PathBuf> {
+    let sleigh = root.join(".tools/sleigh");
+    if has_x86_sla(&sleigh) {
+        return Some(sleigh);
+    }
     let tools = root.join(".tools/ghidra");
     let entries = fs::read_dir(tools).ok()?;
     let mut dirs: Vec<PathBuf> = entries

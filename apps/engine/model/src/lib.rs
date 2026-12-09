@@ -5,7 +5,8 @@ mod imports;
 mod references;
 
 pub use engine::{
-    EditError, EngineSession, ProgramStream, ProgramUpdate, Steer, Stopper, StreamOutcome,
+    CancellationToken, EditError, EngineSession, ProgramStream, ProgramUpdate, Steer, Stopper,
+    StreamOutcome,
 };
 pub use imports::{Import, Imports, Library, LibraryEntry};
 pub use references::{Reference, ReferenceKind, References, Site, Space, XrefField};

@@ -5,8 +5,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_ghidra_adapter::{CancellationToken, ParserError};
-use reve_model::{Address, EngineSession, Program};
+use reve_model::{Address, CancellationToken, EngineSession, Program};
+use reve_sleigh_decompiler::{OpenedNative, SleighEngine, SleighError};
 
 use crate::ShowReferences;
 use crate::ShowReferencesTo;
@@ -362,8 +362,6 @@ impl Reve {
         }
     }
 
-    // Opens `binary` off the main thread (instantly via `reve-native` on cold x86-64 ELF opens
-    // while Ghidra finishes in the background), then shows the result.
     fn analyze(
         binary: PathBuf,
         name: SharedString,
@@ -373,8 +371,28 @@ impl Reve {
         cx: &mut Context<Self>,
     ) {
         let analysis = cx.background_spawn(async move {
-            match crate::hybrid::open_binary(binary, &cancellation) {
-                Ok((program, session)) => (Ok(program), Some(session)),
+            if cancellation.is_cancelled() {
+                return (Err(SleighError::Cancelled), None);
+            }
+            let Some(engine) = SleighEngine::discover() else {
+                return (
+                    Err(SleighError::Unavailable(
+                        "Decompiler not found. Run `python3 scripts/bootstrap.py` first.".into(),
+                    )),
+                    None,
+                );
+            };
+            match engine.open(&binary) {
+                Ok(OpenedNative { program, session }) => {
+                    if cancellation.is_cancelled() {
+                        let _ = Box::new(session).close();
+                        return (Err(SleighError::Cancelled), None);
+                    }
+                    (
+                        Ok(program),
+                        Some(Box::new(session) as Box<dyn EngineSession>),
+                    )
+                }
                 Err(error) => (Err(error), None),
             }
         });
@@ -579,13 +597,11 @@ impl Reve {
         }
     }
 
-    // Fills the Symbol Tree, Listing, Decompile and Functions, or says why not. The listing
-    // takes focus unless the user has already put it in a pane.
     fn analyzed(
         &mut self,
         generation: u64,
         name: SharedString,
-        result: Result<Program, ParserError>,
+        result: Result<Program, SleighError>,
         mut session: Option<Box<dyn EngineSession>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -594,7 +610,7 @@ impl Reve {
             return;
         }
         self.analysis_cancellation = None;
-        if matches!(&result, Err(ParserError::Cancelled)) {
+        if matches!(&result, Err(SleighError::Cancelled)) {
             return;
         }
         let Screen::Open(workspace) = &mut self.screen else {
@@ -604,16 +620,10 @@ impl Reve {
         workspace.analysis = match result {
             Err(error) => {
                 eprintln!("analyzing {}: {error}", path.display());
-                Analysis::Failed(match error {
-                    ParserError::GhidraFailed { status, .. } => {
-                        format!("Ghidra failed ({status})").into()
-                    }
-                    error => error.to_string().into(),
-                })
+                Analysis::Failed(error.to_string().into())
             }
-            // The listing needs an instruction to put its cursor on.
             Ok(program) if program.functions.iter().all(|f| f.instructions.is_empty()) => {
-                Analysis::Failed(format!("Ghidra found no code in {name}").into())
+                Analysis::Failed(format!("No code found in {name}").into())
             }
             Ok(program) => {
                 let updates = session.as_mut().and_then(|s| s.updates());

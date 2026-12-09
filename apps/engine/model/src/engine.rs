@@ -1,7 +1,13 @@
 //! Backend-agnostic session, streaming update, and steering traits shared between analysis
 //! engines and the desktop application.
 
-use std::{fmt, io, sync::Arc};
+use std::{
+    fmt, io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use crate::{Address, Changes, Decompilation, Edit, Program};
 
@@ -18,7 +24,7 @@ impl fmt::Display for EditError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(why) => formatter.write_str(why),
-            Self::Lost(error) => write!(formatter, "lost the connection to Ghidra: {error}"),
+            Self::Lost(error) => write!(formatter, "engine session lost: {error}"),
         }
     }
 }
@@ -51,6 +57,25 @@ pub trait Steer: Send + Sync {
 /// Ends a session from any thread, even while waiting on an edit.
 pub trait Stopper: Send + Sync {
     fn stop(&self);
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CancellationToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancellationToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
 }
 
 /// Background stream of [`ProgramUpdate`]s for an open program.

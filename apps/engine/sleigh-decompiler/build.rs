@@ -251,13 +251,22 @@ fn needs_rebuild(src: &Path, obj: &Path) -> bool {
 }
 
 fn find_ghidra_dir(manifest_dir: &Path) -> Option<PathBuf> {
-    if let Ok(dir) = env::var("REVE_GHIDRA_DIR") {
-        let path = PathBuf::from(dir);
-        if path.is_dir() {
-            return Some(path);
+    for var in ["REVE_SLEIGH_HOME", "REVE_GHIDRA_DIR"] {
+        if let Ok(dir) = env::var(var) {
+            let path = PathBuf::from(dir);
+            if path.is_dir() {
+                return Some(path);
+            }
         }
     }
     let repo_root = manifest_dir.parent()?.parent()?.parent()?;
+    let sleigh = repo_root.join(".tools/sleigh");
+    if sleigh
+        .join("Ghidra/Features/Decompiler/src/decompile/cpp")
+        .is_dir()
+    {
+        return Some(sleigh);
+    }
     let tools_ghidra = repo_root.join(".tools/ghidra");
     let entries = fs::read_dir(&tools_ghidra).ok()?;
     let mut candidates: Vec<PathBuf> = entries

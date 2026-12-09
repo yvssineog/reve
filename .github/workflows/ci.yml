@@ -37,8 +37,6 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo fmt --all --check
       - run: bunx nx affected -t lint test --exclude=tag:web
-      - if: runner.os == 'Linux'
-        run: bunx nx affected -t test-java --exclude=tag:web
 
   website:
     runs-on: ubuntu-latest

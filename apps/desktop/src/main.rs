@@ -4,7 +4,6 @@ mod ghidra;
 mod go_to;
 mod header;
 mod hud;
-mod hybrid;
 mod logo;
 mod menu;
 mod palette;
