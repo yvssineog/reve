@@ -1,5 +1,5 @@
 {
-  "name": "reve-native",
+  "name": "reve-analysis",
   "projectType": "library",
   "tags": ["rust"],
   "targets": {

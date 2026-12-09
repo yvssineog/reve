@@ -6088,6 +6088,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "reve-analysis"
+version = "0.1.0"
+dependencies = [
+ "cpp_demangle",
+ "gimli",
+ "iced-x86",
+ "object",
+ "rayon",
+ "reve-model",
+ "rustc-demangle",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "reve-desktop"
 version = "0.1.0"
 dependencies = [
@@ -6112,26 +6126,12 @@ name = "reve-model"
 version = "0.1.0"
 
 [[package]]
-name = "reve-native"
-version = "0.1.0"
-dependencies = [
- "cpp_demangle",
- "gimli",
- "iced-x86",
- "object",
- "rayon",
- "reve-model",
- "rustc-demangle",
- "sha2 0.11.3",
-]
-
-[[package]]
 name = "reve-sleigh-decompiler"
 version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
+ "reve-analysis",
  "reve-model",
- "reve-native",
  "serde",
  "serde_json",
  "tempfile",

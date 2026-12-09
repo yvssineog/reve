@@ -18,8 +18,8 @@ use std::{
     thread,
 };
 
+use reve_analysis::{BinaryAnalyzer, ElfError, ElfImage};
 use reve_model::{Address, Program, ProgramUpdate, StreamOutcome};
-use reve_native::{ElfError, LoadedElf, disassemble_elf, load_elf};
 
 use crate::{
     pool::{SharedQueue, SleighStream, WorkerSpawnSpec},
@@ -127,8 +127,8 @@ impl SleighEngine {
     /// Open `binary` natively: returns the full analyzed Listing [`Program`] in ~10–180 ms and
     /// immediately begins parallel cursor-steered C++ Sleigh decompilation in the background.
     pub fn open(&self, binary: impl AsRef<Path>) -> Result<OpenedNative, SleighError> {
-        let elf = load_elf(binary)?;
-        let mut program = disassemble_elf(&elf);
+        let elf = BinaryAnalyzer::load(binary)?;
+        let mut program = BinaryAnalyzer::analyze_image(&elf);
 
         let edits_path = self
             .config
@@ -200,7 +200,7 @@ impl SleighEngine {
 }
 
 fn build_worker_init(
-    elf: &LoadedElf,
+    elf: &ElfImage,
     program: &Program,
     index: &SessionIndex,
     edits: &SidecarEdits,

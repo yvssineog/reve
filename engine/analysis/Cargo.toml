@@ -1,12 +1,12 @@
 [package]
-name = "reve-native"
+name = "reve-analysis"
 version = "0.1.0"
 edition = "2024"
 authors.workspace = true
 publish = false
 
 [dependencies]
-reve-model = { path = "../../../engine/model" }
+reve-model = { path = "../model" }
 cpp_demangle = "0.4"
 gimli = { version = "0.32", default-features = false, features = ["read", "endian-reader"] }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "intel", "instr_info"] }

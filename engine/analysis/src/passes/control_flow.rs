@@ -1,0 +1,243 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use iced_x86::{
+    Code, Decoder, DecoderOptions, FlowControl, Instruction as IcedInstruction, Mnemonic,
+};
+use reve_model::Address;
+
+use crate::{
+    elf::{ElfImage, MemorySegment},
+    passes::in_ranges,
+};
+
+struct DecodeState {
+    entry: u64,
+    bound_end: u64,
+    by_addr: BTreeMap<u64, IcedInstruction>,
+    cold_work: VecDeque<u64>,
+    cold_seen: BTreeSet<u64>,
+}
+
+impl DecodeState {
+    fn new(entry: u64, bound_end: u64) -> Self {
+        Self {
+            entry,
+            bound_end,
+            by_addr: BTreeMap::new(),
+            cold_work: VecDeque::new(),
+            cold_seen: BTreeSet::new(),
+        }
+    }
+
+    fn queue_cold(&mut self, target: u64) {
+        if self.cold_seen.insert(target) {
+            self.cold_work.push_back(target);
+        }
+    }
+}
+
+pub(crate) struct FunctionDecoder<'a> {
+    elf: &'a ElfImage,
+    all_entries: &'a BTreeSet<Address>,
+    sized_ranges: &'a [(u64, u64)],
+    noreturn: &'a BTreeSet<Address>,
+}
+
+impl<'a> FunctionDecoder<'a> {
+    pub(crate) fn new(
+        elf: &'a ElfImage,
+        all_entries: &'a BTreeSet<Address>,
+        sized_ranges: &'a [(u64, u64)],
+        noreturn: &'a BTreeSet<Address>,
+    ) -> Self {
+        Self {
+            elf,
+            all_entries,
+            sized_ranges,
+            noreturn,
+        }
+    }
+
+    pub(crate) fn decode(
+        &self,
+        seg: &MemorySegment,
+        entry: u64,
+        bound_end: u64,
+        has_known_size: bool,
+    ) -> Vec<IcedInstruction> {
+        if entry >= bound_end {
+            return Vec::new();
+        }
+        let start_off = usize::try_from(entry.saturating_sub(seg.vaddr)).unwrap_or(seg.data.len());
+        let end_off = usize::try_from(bound_end.saturating_sub(seg.vaddr))
+            .unwrap_or(seg.data.len())
+            .min(seg.data.len());
+        if start_off >= end_off {
+            return Vec::new();
+        }
+
+        let mut state = DecodeState::new(entry, bound_end);
+        if has_known_size {
+            self.decode_sized_body(&seg.data[start_off..end_off], &mut state);
+        } else {
+            self.decode_unsized_body(seg, end_off, &mut state);
+        }
+        self.decode_cold_blocks(&mut state);
+        state.by_addr.into_values().collect()
+    }
+
+    fn is_unowned_cold(&self, state: &DecodeState, target: u64) -> bool {
+        target != 0
+            && (target < state.entry || target >= state.bound_end)
+            && self.elf.is_executable(target)
+            && !self.all_entries.contains(&Address(target))
+            && !in_ranges(self.sized_ranges, target)
+    }
+
+    fn decode_sized_body(&self, bytes: &[u8], state: &mut DecodeState) {
+        let mut hot = Vec::new();
+        let mut decoder = Decoder::with_ip(64, bytes, state.entry, DecoderOptions::NONE);
+        while decoder.can_decode() {
+            let instr = decoder.decode();
+            if instr.code() == Code::INVALID {
+                break;
+            }
+            if matches!(
+                instr.flow_control(),
+                FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch
+            ) {
+                let target = instr.near_branch_target();
+                if self.is_unowned_cold(state, target) {
+                    state.queue_cold(target);
+                }
+            }
+            hot.push(instr);
+        }
+
+        while hot
+            .last()
+            .is_some_and(|i| matches!(i.mnemonic(), Mnemonic::Nop | Mnemonic::Int3))
+            && hot.len() > 1
+            && matches!(
+                hot[hot.len() - 2].flow_control(),
+                FlowControl::Return
+                    | FlowControl::UnconditionalBranch
+                    | FlowControl::IndirectBranch
+                    | FlowControl::Exception
+            )
+        {
+            hot.pop();
+        }
+        for instr in hot {
+            state.by_addr.insert(instr.ip(), instr);
+        }
+    }
+
+    fn decode_unsized_body(&self, seg: &MemorySegment, end_off: usize, state: &mut DecodeState) {
+        let mut work = VecDeque::from([state.entry]);
+        let mut queued = BTreeSet::from([state.entry]);
+
+        while let Some(block_ip) = work.pop_front() {
+            let Some(off) =
+                usize::try_from(block_ip.checked_sub(seg.vaddr).unwrap_or(u64::MAX)).ok()
+            else {
+                continue;
+            };
+            if off >= end_off {
+                continue;
+            }
+            let mut decoder =
+                Decoder::with_ip(64, &seg.data[off..end_off], block_ip, DecoderOptions::NONE);
+            while decoder.can_decode() {
+                let instr = decoder.decode();
+                let ip = instr.ip();
+                if instr.code() == Code::INVALID || state.by_addr.contains_key(&ip) {
+                    break;
+                }
+                if ip != state.entry && self.all_entries.contains(&Address(ip)) {
+                    break;
+                }
+                let flow = instr.flow_control();
+                let target = instr.near_branch_target();
+                state.by_addr.insert(ip, instr);
+                match flow {
+                    FlowControl::Call if self.noreturn.contains(&Address(target)) => break,
+                    FlowControl::ConditionalBranch => {
+                        if target >= state.entry && target < state.bound_end {
+                            if queued.insert(target) {
+                                work.push_back(target);
+                            }
+                        } else if self.is_unowned_cold(state, target) {
+                            state.queue_cold(target);
+                        }
+                    }
+                    FlowControl::UnconditionalBranch => {
+                        if target >= state.entry && target < state.bound_end {
+                            if queued.insert(target) {
+                                work.push_back(target);
+                            }
+                        } else if self.is_unowned_cold(state, target) {
+                            state.queue_cold(target);
+                        }
+                        break;
+                    }
+                    FlowControl::Return
+                    | FlowControl::IndirectBranch
+                    | FlowControl::Exception
+                    | FlowControl::Interrupt => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn decode_cold_blocks(&self, state: &mut DecodeState) {
+        while let Some(cold_ip) = state.cold_work.pop_front() {
+            let Some(cold_seg) = self.elf.segment_at(cold_ip) else {
+                continue;
+            };
+            let Some(off) =
+                usize::try_from(cold_ip.checked_sub(cold_seg.vaddr).unwrap_or(u64::MAX)).ok()
+            else {
+                continue;
+            };
+            let mut decoder =
+                Decoder::with_ip(64, &cold_seg.data[off..], cold_ip, DecoderOptions::NONE);
+            while decoder.can_decode() {
+                let instr = decoder.decode();
+                let ip = instr.ip();
+                if instr.code() == Code::INVALID || state.by_addr.contains_key(&ip) {
+                    break;
+                }
+                if !self.elf.is_executable(ip)
+                    || self.all_entries.contains(&Address(ip))
+                    || in_ranges(self.sized_ranges, ip)
+                {
+                    break;
+                }
+                let flow = instr.flow_control();
+                let target = instr.near_branch_target();
+                state.by_addr.insert(ip, instr);
+                match flow {
+                    FlowControl::Call if self.noreturn.contains(&Address(target)) => break,
+                    FlowControl::ConditionalBranch => {
+                        if self.is_unowned_cold(state, target) {
+                            state.queue_cold(target);
+                        }
+                    }
+                    FlowControl::UnconditionalBranch => {
+                        if self.is_unowned_cold(state, target) {
+                            state.queue_cold(target);
+                        }
+                        break;
+                    }
+                    FlowControl::Return
+                    | FlowControl::IndirectBranch
+                    | FlowControl::Exception
+                    | FlowControl::Interrupt => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
