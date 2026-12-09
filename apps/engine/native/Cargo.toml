@@ -6,7 +6,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-reve-model = { path = "../model" }
+reve-model = { path = "../../../engine/model" }
 cpp_demangle = "0.4"
 gimli = { version = "0.32", default-features = false, features = ["read", "endian-reader"] }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "intel", "instr_info"] }

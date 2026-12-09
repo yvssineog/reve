@@ -1,7 +1,7 @@
 [workspace]
 members = [
     "apps/desktop",
-    "apps/engine/model",
+    "engine/model",
     "apps/engine/native",
     "apps/engine/sleigh-decompiler",
 ]

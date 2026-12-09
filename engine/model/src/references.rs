@@ -2,44 +2,28 @@ use std::ops::Range;
 
 use crate::Address;
 
-// The most references Ghidra's XREF field lists, and the most offcuts its header counts.
-const XREFS: usize = 20;
+const MAX_SHOWN_XREFS: usize = 20;
 
-/// A reference Ghidra holds: what's at `from` refers to `to`. Ordered as Ghidra orders them: by
-/// `from`, then `operand`, then `to`.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Reference {
     pub from: Site,
-    /// Which part of what's at `from` makes it, as Ghidra numbers them: 0 for the first operand,
-    /// -1 for the mnemonic, -2 for neither, as with a thunk.
     pub operand: i32,
     pub to: Address,
     pub kind: ReferenceKind,
 }
 
-/// Where a reference is made, ordered as Ghidra orders them: entry points, then memory by
-/// address, then each named space in Ghidra's order.
-// ponytail: Ghidra orders a non-overlay `OTHER` space before loaded memory, and this after it;
-// neither sample has one. Give `Space` its place relative to loaded memory if one turns up.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Site {
-    /// Ghidra's `Entry Point`: the program exports what it points to.
     EntryPoint,
     Memory(Address),
-    /// An address Ghidra writes after its space's name, like `.symtab::00000040`: one in an
-    /// overlay, or in a space other than RAM, such as an ELF section Ghidra doesn't load.
     Named(Space, Address),
 }
 
-/// A space Ghidra writes by name, by its place in `References::spaces`.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Space(pub u32);
 
-/// Ghidra's RefType, one variant per `RefType` constant, and the thunk references Ghidra lists
-/// without storing.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ReferenceKind {
-    /// A RefType this build doesn't know, from a newer Ghidra.
     #[default]
     Unspecified,
     Invalid,
@@ -64,7 +48,6 @@ pub enum ReferenceKind {
     JumpOverrideUnconditional,
     CallotherOverrideCall,
     CallotherOverrideJump,
-    /// A stored RefType.THUNK reference.
     Thunk,
     Data,
     Param,
@@ -76,13 +59,10 @@ pub enum ReferenceKind {
     WriteInd,
     ReadWriteInd,
     External,
-    /// Ghidra's THUNK reference from a thunk to the function it thunks, which Ghidra lists among
-    /// a function's references but never stores.
     ThunkReference,
 }
 
 impl ReferenceKind {
-    /// Every RefType constant, in the order Ghidra declares them.
     pub const ALL: [ReferenceKind; 33] = {
         use ReferenceKind::*;
         [
@@ -122,7 +102,6 @@ impl ReferenceKind {
         ]
     };
 
-    /// Ghidra's name for it, as its References window shows it: `UNCONDITIONAL_CALL`.
     pub fn name(self) -> &'static str {
         use ReferenceKind::*;
         match self {
@@ -163,8 +142,6 @@ impl ReferenceKind {
         }
     }
 
-    /// What Ghidra's XREF field writes after the address a reference is made from: `(c)`,
-    /// `(j)`, `(T)`, `(*)`, `(R)`, `(W)`, `(RW)` or nothing.
     pub fn mark(self) -> &'static str {
         use ReferenceKind::*;
         match self {
@@ -179,7 +156,6 @@ impl ReferenceKind {
         }
     }
 
-    /// Ghidra's `RefType.isCall()`.
     pub fn is_call(self) -> bool {
         use ReferenceKind::*;
         matches!(
@@ -196,7 +172,6 @@ impl ReferenceKind {
         )
     }
 
-    /// Ghidra's `RefType.isJump()`.
     pub fn is_jump(self) -> bool {
         use ReferenceKind::*;
         matches!(
@@ -211,7 +186,6 @@ impl ReferenceKind {
         )
     }
 
-    /// Ghidra's `RefType.isComputed()`: the operand is an expression, not the target's address.
     pub fn is_computed(self) -> bool {
         use ReferenceKind::*;
         matches!(
@@ -225,9 +199,14 @@ impl ReferenceKind {
     }
 }
 
-/// Every reference Ghidra holds to function code, found by where it's made or where it points,
-/// and Ghidra's thunk references. So the references to an address in function code are all of
-/// Ghidra's, and those made at an address only the ones into function code.
+#[derive(Debug, Eq, PartialEq)]
+pub struct XrefField<'a> {
+    pub count: usize,
+    pub offcuts: usize,
+    pub shown: Vec<&'a Reference>,
+    pub more: bool,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct References {
     by_from: Vec<Reference>,
@@ -235,24 +214,7 @@ pub struct References {
     spaces: Vec<String>,
 }
 
-/// Ghidra's XREF field on a label: the first 20 references to it Ghidra lists, then as many of
-/// those into the rest of its instruction, the offcuts, as fit in 20.
-#[derive(Debug, Eq, PartialEq)]
-pub struct XrefField<'a> {
-    /// How many references there are to the label: the `n` of `XREF[n,m]`.
-    pub count: usize,
-    /// How many offcuts there are, at most 20: the `m`.
-    pub offcuts: usize,
-    /// The references to the label it shows, by where they're made, then the offcuts it shows,
-    /// by where they're made.
-    pub shown: Vec<&'a Reference>,
-    /// Whether there are more than it shows, which Ghidra writes as `[more]`.
-    pub more: bool,
-}
-
 impl References {
-    /// Indexes `references`, those to each address given in the order Ghidra lists them, and
-    /// the `spaces` their sites name. A reference made in a space past `spaces` is dropped.
     pub fn new(mut references: Vec<Reference>, spaces: Vec<String>) -> Self {
         references.retain(|reference| match reference.from {
             Site::Named(space, _) => (space.0 as usize) < spaces.len(),
@@ -273,8 +235,18 @@ impl References {
         }
     }
 
-    /// The references made at `from` in memory, ascending by operand and where they point. Not
-    /// thunk references: Ghidra lists those among a function's, and never as made anywhere.
+    pub fn space(&self, space: Space) -> &str {
+        &self.spaces[space.0 as usize]
+    }
+
+    pub fn spaces(&self) -> &[String] {
+        &self.spaces
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, Reference> {
+        self.by_from.iter()
+    }
+
     pub fn from(&self, from: Address) -> impl Iterator<Item = &Reference> {
         let from = Site::Memory(from);
         let start = self.by_from.partition_point(|r| r.from < from);
@@ -284,15 +256,12 @@ impl References {
             .filter(|r| r.kind != ReferenceKind::ThunkReference)
     }
 
-    /// The references to `to`, in the order Ghidra lists them.
     pub fn to(&self, to: Address) -> impl ExactSizeIterator<Item = &Reference> {
         let start = self.first_to(to);
         let len = self.by_to[start..].partition_point(|&ix| self.by_from[ix as usize].to == to);
         self.listed(start..start + len)
     }
 
-    /// The references to addresses in `start..end`, by address and then in the order Ghidra
-    /// lists them.
     pub fn inside(
         &self,
         start: Address,
@@ -302,26 +271,36 @@ impl References {
         self.listed(start..self.first_to(end).max(start))
     }
 
-    /// What Ghidra's References window lists for the `len` bytes at `at`: the references to
-    /// `at`, then the offcuts, those into the rest of them.
     pub fn to_unit(&self, at: Address, len: u64) -> impl Iterator<Item = &Reference> {
         self.to(at).chain(self.offcuts(at, len))
     }
 
-    /// Ghidra's XREF field on the label at `entry`, whose instruction is `len` bytes.
+    pub fn flow(&self, from: Address) -> Option<&Reference> {
+        only(
+            self.from(from)
+                .filter(|r| r.kind.is_call() || r.kind.is_jump()),
+        )
+    }
+
+    pub fn target(&self, from: Address) -> Option<Address> {
+        self.flow(from)
+            .or_else(|| only(self.from(from)))
+            .map(|r| r.to)
+    }
+
     pub fn xref_field(&self, entry: Address, len: u64) -> XrefField<'_> {
         let (to, offcuts) = (self.to(entry), self.offcuts(entry, len));
         let (count, offcut) = (to.len(), offcuts.len());
-        let mut shown: Vec<_> = to.take(XREFS).collect();
+        let mut shown: Vec<_> = to.take(MAX_SHOWN_XREFS).collect();
         shown.sort();
-        let mut rest: Vec<_> = offcuts.take(XREFS - shown.len()).collect();
+        let mut rest: Vec<_> = offcuts.take(MAX_SHOWN_XREFS - shown.len()).collect();
         rest.sort();
         shown.extend(rest);
         XrefField {
             count,
-            offcuts: offcut.min(XREFS),
+            offcuts: offcut.min(MAX_SHOWN_XREFS),
             shown,
-            more: count + offcut > XREFS,
+            more: count + offcut > MAX_SHOWN_XREFS,
         }
     }
 
@@ -341,37 +320,6 @@ impl References {
         self.by_to[range]
             .iter()
             .map(|&ix| &self.by_from[ix as usize])
-    }
-
-    pub fn space(&self, space: Space) -> &str {
-        &self.spaces[space.0 as usize]
-    }
-
-    /// The names of the spaces sites name, in Ghidra's order.
-    pub fn spaces(&self) -> &[String] {
-        &self.spaces
-    }
-
-    /// The one call or jump made at `from`. None when it makes none, or several, like a
-    /// switch's computed jumps.
-    pub fn flow(&self, from: Address) -> Option<&Reference> {
-        only(
-            self.from(from)
-                .filter(|r| r.kind.is_call() || r.kind.is_jump()),
-        )
-    }
-
-    /// Where following the instruction at `from` goes: its one call or jump, or else the one
-    /// reference it makes into function code.
-    pub fn target(&self, from: Address) -> Option<Address> {
-        self.flow(from)
-            .or_else(|| only(self.from(from)))
-            .map(|r| r.to)
-    }
-
-    /// Every reference, in Ghidra's order.
-    pub fn iter(&self) -> std::slice::Iter<'_, Reference> {
-        self.by_from.iter()
     }
 }
 
@@ -451,7 +399,6 @@ mod tests {
                     reference(0x1000, 0x2000, UnconditionalCall),
                 ]
             ),
-            "in the order given, duplicates kept"
         );
         assert_eq!(listed(&mut references.to(Address(0x1000))), (0, Vec::new()));
         assert_eq!(
@@ -460,34 +407,28 @@ mod tests {
                 2,
                 vec![
                     reference(0x1014, 0x2001, Read),
-                    reference(0x1010, 0x2002, Read)
+                    reference(0x1010, 0x2002, Read),
                 ]
             ),
-            "by where they point"
         );
         assert_eq!(references.inside(Address(0x2001), Address(0x2001)).len(), 0);
         assert_eq!(
             made(&references, 0x1004),
             [
                 reference(0x1004, 0x2000, Data),
-                reference(0x1004, 0x3000, Read)
+                reference(0x1004, 0x3000, Read),
             ],
-            "several from one address, ascending by where they point"
         );
         assert!(made(&references, 0x1002).is_empty());
-        assert!(made(&references, 0x50).is_empty(), "only memory");
+        assert!(made(&references, 0x50).is_empty());
         assert_eq!(references.space(Space(0)), ".gnu.build.attributes");
         let sites: Vec<_> = references.iter().map(|r| r.from).collect();
         assert_eq!(sites.len(), 9);
-        assert_eq!(
-            (sites[0], sites[8]),
-            (exported.from, named.from),
-            "entry points, then memory, then named spaces"
-        );
+        assert_eq!((sites[0], sites[8]), (exported.from, named.from));
     }
 
     #[test]
-    fn a_unit_lists_the_references_to_it_then_into_it() {
+    fn to_unit_lists_references_to_start_then_offcuts() {
         use ReferenceKind::*;
         let references = References::new(
             vec![
@@ -500,21 +441,19 @@ mod tests {
             Vec::new(),
         );
         let unit = |len| {
-            let made = references.to_unit(Address(0x2000), len);
-            made.map(|r| r.from).collect::<Vec<_>>()
+            references
+                .to_unit(Address(0x2000), len)
+                .map(|r| r.from)
+                .collect::<Vec<_>>()
         };
         let at = |from| Site::Memory(Address(from));
-        assert_eq!(
-            unit(4),
-            [at(0x100c), at(0x1008), at(0x1000)],
-            "the start, then by where they point, up to its last byte"
-        );
-        assert_eq!(unit(0), [at(0x100c)], "no unit starts there");
+        assert_eq!(unit(4), [at(0x100c), at(0x1008), at(0x1000)]);
+        assert_eq!(unit(0), [at(0x100c)]);
         assert_eq!(unit(1), [at(0x100c)]);
     }
 
     #[test]
-    fn new_drops_references_made_in_spaces_it_lacks() {
+    fn new_drops_references_in_unknown_spaces() {
         use ReferenceKind::*;
         let named = |space| Reference {
             from: Site::Named(Space(space), Address(0x50)),
@@ -536,13 +475,13 @@ mod tests {
             from,
             [
                 Site::Memory(Address(0x1000)),
-                Site::Named(Space(0), Address(0x50))
+                Site::Named(Space(0), Address(0x50)),
             ]
         );
     }
 
     #[test]
-    fn following_takes_the_one_call_or_jump_else_the_one_reference() {
+    fn target_prefers_unique_flow_over_other_references() {
         use ReferenceKind::*;
         let references = References::new(
             vec![
@@ -559,20 +498,20 @@ mod tests {
         );
         let flow = |from| references.flow(Address(from)).map(|r| r.to.0);
         let target = |from| references.target(Address(from)).map(|to| to.0);
-        assert_eq!(flow(0x1000), Some(0x2000), "the call, not its parameter");
+        assert_eq!(flow(0x1000), Some(0x2000));
         assert_eq!(target(0x1000), Some(0x2000));
-        assert_eq!(target(0x1004), Some(0x1010), "a conditional jump");
-        assert_eq!(flow(0x1008), None, "no call or jump");
-        assert_eq!(target(0x1008), Some(0x6000), "the one reference");
-        assert_eq!(flow(0x100c), None, "a switch's two jumps");
+        assert_eq!(target(0x1004), Some(0x1010));
+        assert_eq!(flow(0x1008), None);
+        assert_eq!(target(0x1008), Some(0x6000));
+        assert_eq!(flow(0x100c), None);
         assert_eq!(target(0x100c), None);
-        assert_eq!(target(0x1010), None, "two references and no flow");
-        assert_eq!(flow(0x1014), None, "none made");
+        assert_eq!(target(0x1010), None);
+        assert_eq!(flow(0x1014), None);
         assert_eq!(target(0x1014), None);
     }
 
     #[test]
-    fn thunk_references_are_listed_but_never_made() {
+    fn thunk_references_are_indexed_by_target_only() {
         use ReferenceKind::*;
         let references = References::new(
             vec![
@@ -587,11 +526,7 @@ mod tests {
         assert!(made(&references, 0x1020).is_empty());
         assert_eq!(made(&references, 0x1030), [reference(0x1030, 0x1040, Read)]);
         assert_eq!(references.target(Address(0x1020)), None);
-        assert_eq!(
-            references.target(Address(0x1030)),
-            Some(Address(0x1040)),
-            "the one reference Ghidra stores there"
-        );
+        assert_eq!(references.target(Address(0x1030)), Some(Address(0x1040)));
         assert_eq!(
             (ThunkReference.name(), ThunkReference.mark()),
             ("THUNK", "(T)")
@@ -612,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn xref_fields_show_ghidras_first_20_by_address() {
+    fn xref_field_caps_at_20_sorted_by_source() {
         let latest_first = (0..25)
             .rev()
             .map(|n| reference(0x4000 + n, 0x1000, ReferenceKind::Data));
@@ -620,12 +555,12 @@ mod tests {
         let (count, offcuts, shown, more) = field(&references, 4);
         let expected: Vec<_> = (5..25).map(|n| Site::Memory(Address(0x4000 + n))).collect();
         assert_eq!((count, offcuts), (25, 0));
-        assert_eq!(shown, expected, "the first 20 Ghidra lists, by address");
+        assert_eq!(shown, expected);
         assert!(more);
     }
 
     #[test]
-    fn xref_fields_fill_with_offcuts_after_the_rest() {
+    fn xref_field_appends_offcuts_after_direct_references() {
         use ReferenceKind::*;
         let references = References::new(
             vec![
@@ -639,30 +574,28 @@ mod tests {
             Vec::new(),
         );
         let (count, offcuts, shown, more) = field(&references, 4);
-        assert_eq!((count, offcuts), (3, 2), "none past the instruction");
+        assert_eq!((count, offcuts), (3, 2));
         let at = |from| Site::Memory(Address(from));
         assert_eq!(
             shown,
-            [at(0x1008), at(0x1010), at(0x1010), at(0x1014), at(0x1020)],
-            "offcuts after the rest, each by address"
+            [at(0x1008), at(0x1010), at(0x1010), at(0x1014), at(0x1020)]
         );
         assert_eq!(
             references.xref_field(Address(0x1000), 4).shown[1].kind,
-            ThunkReference,
-            "a thunk's before an operand's, as Ghidra orders them"
+            ThunkReference
         );
         assert!(!more);
         assert_eq!(field(&references, 0), (3, 0, shown[..3].to_vec(), false));
     }
 
     #[test]
-    fn xref_fields_count_at_most_20_offcuts() {
+    fn xref_field_counts_at_most_20_offcuts() {
         let offcuts = (0..30).map(|n| reference(0x4000 + n, 0x1001 + n, ReferenceKind::Read));
         let to = (0..15).map(|n| reference(0x5000 + n, 0x1000, ReferenceKind::Read));
         let references = References::new(to.chain(offcuts).collect(), Vec::new());
         let (count, offcuts, shown, more) = field(&references, 0x100);
         assert_eq!((count, offcuts), (15, 20));
-        assert_eq!(shown.len(), 20, "15 to it, then 5 offcuts");
+        assert_eq!(shown.len(), 20);
         assert_eq!(
             shown[15..],
             [0x4000, 0x4001, 0x4002, 0x4003, 0x4004].map(|n| Site::Memory(Address(n)))
@@ -675,10 +608,10 @@ mod tests {
                 .collect(),
             Vec::new(),
         );
-        assert!(!field(&exactly, 4).3, "20 fit");
+        assert!(!field(&exactly, 4).3);
     }
 
-    const GHIDRA_12_2_REF_TYPES: &str = "\
+    const EXPECTED_REF_TYPES: &str = "\
 REFTYPE INVALID name=INVALID value=-2 mark= call=false jump=false computed=false
 REFTYPE FLOW name=FLOW value=-1 mark= call=false jump=false computed=false
 REFTYPE FALL_THROUGH name=FALL_THROUGH value=0 mark= call=false jump=false computed=false
@@ -715,8 +648,8 @@ REFTYPE EXTERNAL_REF name=EXTERNAL value=113 mark=(*) call=false jump=false comp
 ";
 
     #[test]
-    fn kinds_match_ghidras_ref_types() {
-        let lines: Vec<_> = GHIDRA_12_2_REF_TYPES.lines().collect();
+    fn reference_kind_metadata_matches_table() {
+        let lines: Vec<_> = EXPECTED_REF_TYPES.lines().collect();
         assert_eq!(lines.len(), ReferenceKind::ALL.len());
         for (line, kind) in lines.into_iter().zip(ReferenceKind::ALL) {
             let field = |key: &str| {
