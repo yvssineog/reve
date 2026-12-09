@@ -7,8 +7,8 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * rêve tokens. Surfaces are the desktop app's warm neutrals (apps/desktop/assets/themes/dark.json),
- * the accent is the logo (brand/reve.svg), and the syntax hues are apps/desktop/src/palette.rs.
+ * rêve tokens. Surfaces are the desktop app's warm neutrals (apps/desktop/assets/theme.json),
+ * the accent is the logo (brand/reve.svg), and the syntax hues are apps/desktop/src/app/theme.rs.
  * Sizes, rhythm and motion follow the reference's measured scale.
  */
 :root {
@@ -36,7 +36,7 @@
   --indigo: oklch(0.593 0.162 280.7); /* logo line #6F6EDB */
   --belly: oklch(0.964 0.012 291.3); /* logo belly #F3F2FB */
 
-  /* Syntax, from palette.rs (dark) */
+  /* Syntax, from apps/desktop/src/app/theme.rs (dark) */
   --syn-fg: oklch(1 0 0 / 0.9);
   --syn-fg-3: oklch(1 0 0 / 0.46);
   --syn-fg-4: oklch(1 0 0 / 0.3);
@@ -84,7 +84,7 @@
   --radius: 0.875rem;
 }
 
-/* The light pane in the demo: palette.rs keeps each hue and chroma and lowers the lightness. */
+/* The light pane in the demo: theme.rs keeps each hue and chroma and lowers the lightness. */
 .syntax-light {
   --syn-fg: oklch(0 0 0 / 0.85);
   --syn-fg-3: oklch(0 0 0 / 0.55);
