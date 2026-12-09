@@ -1,5 +1,5 @@
 [package]
-name = "reve-sleigh-decompiler"
+name = "reve-decompiler"
 version = "0.1.0"
 edition = "2024"
 authors.workspace = true
@@ -7,8 +7,8 @@ publish = false
 
 [dependencies]
 dirs = "7"
-reve-model = { path = "../../../engine/model" }
-reve-analysis = { path = "../../../engine/analysis" }
+reve-analysis = { path = "../analysis" }
+reve-model = { path = "../model" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

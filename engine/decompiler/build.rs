@@ -10,10 +10,8 @@ use std::{
     time::SystemTime,
 };
 
-/// Ghidra 12.2 Apache-2.0 C++ decompiler + native SLEIGH library sources (excluding JVM bridge
-/// `ghidra_*`, `libbfd`, `slgh_compile`, and interactive console files).
-const GHIDRA_CPP_SOURCES: &[&str] = &[
-    // CORE
+const SLEIGH_CPP_SOURCES: &[&str] = &[
+    // Core
     "xml",
     "marshal",
     "space",
@@ -23,7 +21,7 @@ const GHIDRA_CPP_SOURCES: &[&str] = &[
     "translate",
     "opcodes",
     "globalcontext",
-    // DECCORE
+    // Decompiler core
     "capability",
     "architecture",
     "options",
@@ -96,27 +94,30 @@ const GHIDRA_CPP_SOURCES: &[&str] = &[
     "slaformat",
     "compression",
     "filemanage",
-    // Native SleighArchitecture + inject_sleigh
     "sleigh_arch",
     "inject_sleigh",
 ];
 
+const WORKER_HEADERS: &[&str] = &["cpp/protocol.hh", "cpp/target.hh", "cpp/worker.hh"];
+
 fn main() {
-    println!("cargo:rerun-if-changed=cpp/reve_worker.cc");
+    println!("cargo:rerun-if-changed=cpp/main.cc");
+    for header in WORKER_HEADERS {
+        println!("cargo:rerun-if-changed={header}");
+    }
+    println!("cargo:rerun-if-env-changed=REVE_SLEIGH_HOME");
     println!("cargo:rerun-if-env-changed=REVE_GHIDRA_DIR");
     println!("cargo:rerun-if-env-changed=CXX");
 
     if cfg!(target_os = "windows") {
-        // Native C++ worker builds on Unix (macOS/Linux); Windows falls back cleanly to GhidraAdapter.
         return;
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let Some(ghidra_dir) = find_ghidra_dir(&manifest_dir) else {
-        // Fresh CI checkout without `.tools/ghidra` bootstrapped: skip native worker build cleanly.
+    let Some(sleigh_dir) = find_sleigh_dir(&manifest_dir) else {
         return;
     };
-    let cpp_dir = ghidra_dir.join("Ghidra/Features/Decompiler/src/decompile/cpp");
+    let cpp_dir = sleigh_dir.join("Ghidra/Features/Decompiler/src/decompile/cpp");
     if !cpp_dir.join("sleigh_arch.cc").is_file() {
         return;
     }
@@ -130,26 +131,28 @@ fn main() {
     let obj_dir = out_dir.join("objs");
     fs::create_dir_all(&obj_dir).expect("create OUT_DIR/objs");
 
-    let mut jobs: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(GHIDRA_CPP_SOURCES.len() + 1);
-    for &stem in GHIDRA_CPP_SOURCES {
+    let mut jobs: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(SLEIGH_CPP_SOURCES.len() + 1);
+    for &stem in SLEIGH_CPP_SOURCES {
         let src = cpp_dir.join(format!("{stem}.cc"));
-        if !src.is_file() {
-            panic!("missing Ghidra C++ source: {}", src.display());
-        }
+        assert!(src.is_file(), "missing C++ source: {}", src.display());
         jobs.push((src, obj_dir.join(format!("{stem}.o"))));
     }
-    let worker_src = manifest_dir.join("cpp/reve_worker.cc");
-    jobs.push((worker_src, obj_dir.join("reve_worker.o")));
+    let worker_src = manifest_dir.join("cpp/main.cc");
+    let worker_obj = obj_dir.join("reve_worker.o");
+    jobs.push((worker_src.clone(), worker_obj.clone()));
 
+    let header_mtime = latest_mtime(&manifest_dir, WORKER_HEADERS);
     let objs: Vec<PathBuf> = jobs.iter().map(|(_, o)| o.clone()).collect();
     let stale: Vec<(PathBuf, PathBuf)> = jobs
         .into_iter()
-        .filter(|(src, obj)| needs_rebuild(src, obj))
+        .filter(|(src, obj)| {
+            let extra = (*src == worker_src).then_some(header_mtime).flatten();
+            needs_rebuild(src, obj, extra)
+        })
         .collect();
 
     let worker_bin = out_dir.join("reve-decompile-worker");
     let any_recompiled = !stale.is_empty();
-
     if any_recompiled {
         compile_parallel(&cxx, &cpp_dir, stale);
     }
@@ -171,7 +174,7 @@ fn main() {
         "cargo:rustc-env=REVE_SLEIGH_WORKER={}",
         worker_bin.display()
     );
-    println!("cargo:rustc-env=REVE_SLEIGH_HOME={}", ghidra_dir.display());
+    println!("cargo:rustc-env=REVE_SLEIGH_HOME={}", sleigh_dir.display());
 }
 
 fn compile_parallel(cxx: &str, include_dir: &Path, stale: Vec<(PathBuf, PathBuf)>) {
@@ -238,7 +241,14 @@ fn compile_parallel(cxx: &str, include_dir: &Path, stale: Vec<(PathBuf, PathBuf)
     }
 }
 
-fn needs_rebuild(src: &Path, obj: &Path) -> bool {
+fn latest_mtime(root: &Path, paths: &[&str]) -> Option<SystemTime> {
+    paths
+        .iter()
+        .filter_map(|rel| fs::metadata(root.join(rel)).ok()?.modified().ok())
+        .max()
+}
+
+fn needs_rebuild(src: &Path, obj: &Path, extra_dep: Option<SystemTime>) -> bool {
     let Ok(obj_meta) = fs::metadata(obj) else {
         return true;
     };
@@ -247,36 +257,34 @@ fn needs_rebuild(src: &Path, obj: &Path) -> bool {
     };
     let obj_time = obj_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     let src_time = src_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    src_time > obj_time
+    src_time > obj_time || extra_dep.is_some_and(|t| t > obj_time)
 }
 
-fn find_ghidra_dir(manifest_dir: &Path) -> Option<PathBuf> {
+fn find_sleigh_dir(manifest_dir: &Path) -> Option<PathBuf> {
     for var in ["REVE_SLEIGH_HOME", "REVE_GHIDRA_DIR"] {
         if let Ok(dir) = env::var(var) {
             let path = PathBuf::from(dir);
-            if path.is_dir() {
+            if has_cpp_sources(&path) {
                 return Some(path);
             }
         }
     }
-    let repo_root = manifest_dir.parent()?.parent()?.parent()?;
+    let repo_root = manifest_dir.parent()?.parent()?;
     let sleigh = repo_root.join(".tools/sleigh");
-    if sleigh
-        .join("Ghidra/Features/Decompiler/src/decompile/cpp")
-        .is_dir()
-    {
+    if has_cpp_sources(&sleigh) {
         return Some(sleigh);
     }
     let tools_ghidra = repo_root.join(".tools/ghidra");
     let entries = fs::read_dir(&tools_ghidra).ok()?;
     let mut candidates: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.is_dir()
-                && p.join("Ghidra/Features/Decompiler/src/decompile/cpp")
-                    .is_dir()
-        })
+        .filter(|p| has_cpp_sources(p))
         .collect();
     candidates.sort();
     candidates.pop()
+}
+
+fn has_cpp_sources(dir: &Path) -> bool {
+    dir.join("Ghidra/Features/Decompiler/src/decompile/cpp")
+        .is_dir()
 }

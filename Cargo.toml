@@ -3,7 +3,7 @@ members = [
     "apps/desktop",
     "engine/model",
     "engine/analysis",
-    "apps/engine/sleigh-decompiler",
+    "engine/decompiler",
 ]
 resolver = "3"
 

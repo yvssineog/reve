@@ -6102,6 +6102,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reve-decompiler"
+version = "0.1.0"
+dependencies = [
+ "dirs 7.0.0",
+ "reve-analysis",
+ "reve-model",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "reve-desktop"
 version = "0.1.0"
 dependencies = [
@@ -6114,8 +6126,8 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "resvg",
+ "reve-decompiler",
  "reve-model",
- "reve-sleigh-decompiler",
  "serde",
  "serde_json",
  "tempfile",
@@ -6124,18 +6136,6 @@ dependencies = [
 [[package]]
 name = "reve-model"
 version = "0.1.0"
-
-[[package]]
-name = "reve-sleigh-decompiler"
-version = "0.1.0"
-dependencies = [
- "dirs 7.0.0",
- "reve-analysis",
- "reve-model",
- "serde",
- "serde_json",
- "tempfile",
-]
 
 [[package]]
 name = "rgb"

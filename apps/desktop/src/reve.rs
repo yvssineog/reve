@@ -5,8 +5,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use reve_decompiler::{Engine, EngineError, OpenedProgram};
 use reve_model::{Address, CancellationToken, EngineSession, Program};
-use reve_sleigh_decompiler::{OpenedNative, SleighEngine, SleighError};
 
 use crate::ShowReferences;
 use crate::ShowReferencesTo;
@@ -372,21 +372,21 @@ impl Reve {
     ) {
         let analysis = cx.background_spawn(async move {
             if cancellation.is_cancelled() {
-                return (Err(SleighError::Cancelled), None);
+                return (Err(EngineError::Cancelled), None);
             }
-            let Some(engine) = SleighEngine::discover() else {
+            let Some(engine) = Engine::discover() else {
                 return (
-                    Err(SleighError::Unavailable(
+                    Err(EngineError::Unavailable(
                         "Decompiler not found. Run `python3 scripts/bootstrap.py` first.".into(),
                     )),
                     None,
                 );
             };
             match engine.open(&binary) {
-                Ok(OpenedNative { program, session }) => {
+                Ok(OpenedProgram { program, session }) => {
                     if cancellation.is_cancelled() {
                         let _ = Box::new(session).close();
-                        return (Err(SleighError::Cancelled), None);
+                        return (Err(EngineError::Cancelled), None);
                     }
                     (
                         Ok(program),
@@ -601,7 +601,7 @@ impl Reve {
         &mut self,
         generation: u64,
         name: SharedString,
-        result: Result<Program, SleighError>,
+        result: Result<Program, EngineError>,
         mut session: Option<Box<dyn EngineSession>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -610,7 +610,7 @@ impl Reve {
             return;
         }
         self.analysis_cancellation = None;
-        if matches!(&result, Err(SleighError::Cancelled)) {
+        if matches!(&result, Err(EngineError::Cancelled)) {
             return;
         }
         let Screen::Open(workspace) = &mut self.screen else {

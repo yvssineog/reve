@@ -15,7 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 reve-model = { path = "../../engine/model" }
-reve-sleigh-decompiler = { path = "../engine/sleigh-decompiler" }
+reve-decompiler = { path = "../../engine/decompiler" }
 
 [dev-dependencies]
 # gpui-kit's GPUI with its test support: TestAppContext and #[gpui::test]. The bare 0.3
