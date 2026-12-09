@@ -5,21 +5,16 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use reve_model::{Address, Function};
 
-use super::listing::{GUTTER, Listing, in_view};
-use super::{cell, monospace, pressable};
-use crate::palette::Palette;
+use crate::app::theme::ThemeColors;
+use crate::panes::{GUTTER, PaneChrome};
+use crate::state::Document;
 
-// The height of every row.
-const ROW: Pixels = px(22.);
-// Fixed column widths: name and size. Location is the listing's address column.
-const NAME: Pixels = px(220.);
-const SIZE: Pixels = px(48.);
+const TABLE_ROW_HEIGHT: Pixels = px(22.);
+const NAME_COL: Pixels = px(220.);
+const SIZE_COL: Pixels = px(48.);
 
-// Every function in address order with its location, signature and size. Pressing one takes
-// every pane to it; the one the listing cursor is in stays marked and in view.
-pub struct Functions {
-    listing: Entity<Listing>,
-    // The marked function's entry.
+pub struct FunctionsPane {
+    document: Entity<Document>,
     current: Address,
     edits: usize,
     filled: usize,
@@ -27,26 +22,30 @@ pub struct Functions {
     _sync: Subscription,
 }
 
-impl Functions {
-    pub fn new(listing: Entity<Listing>, cx: &mut Context<Self>) -> Self {
+impl FunctionsPane {
+    pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
+        let (current, edits, filled) = {
+            let doc = document.read(cx);
+            (doc.function().entry, doc.edits(), doc.filled())
+        };
         Self {
-            current: listing.read(cx).function().entry,
-            edits: listing.read(cx).edits(),
-            filled: listing.read(cx).filled(),
-            _sync: cx.observe(&listing, |this, _, cx| this.sync(cx)),
-            listing,
+            current,
+            edits,
+            filled,
+            _sync: cx.observe(&document, |this, _, cx| this.sync(cx)),
+            document,
             scroll: UniformListScrollHandle::new(),
         }
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let listing = self.listing.read(cx);
-        let (entry, edits, filled) = (listing.function().entry, listing.edits(), listing.filled());
+        let doc = self.document.read(cx);
+        let (entry, edits, filled) = (doc.function().entry, doc.edits(), doc.filled());
         if entry == self.current && edits == self.edits && filled == self.filled {
             return;
         }
         if entry != self.current {
-            let functions = &listing.program().functions;
+            let functions = &doc.program().functions;
             if let Ok(ix) = functions.binary_search_by_key(&entry, |function| function.entry) {
                 self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
             }
@@ -56,28 +55,26 @@ impl Functions {
     }
 
     fn share_view(&self, cx: &mut Context<Self>) {
-        self.listing.update(cx, |listing, _| {
-            let functions = &listing.program().functions;
-            let view = in_view(&self.scroll, ROW, functions.len());
-            let shown = functions[view].iter().map(|function| function.entry);
-            listing.set_functions_view(shown.collect());
+        self.document.update(cx, |doc, _| {
+            let functions = &doc.program().functions;
+            let range = PaneChrome::visible_range(&self.scroll, TABLE_ROW_HEIGHT, functions.len());
+            let entries = functions[range].iter().map(|function| function.entry);
+            doc.set_functions_view(entries.collect());
         });
     }
 
-    // Goes to the function at `entry` and hands the keyboard to the listing, so arrows walk
-    // its code next.
     fn pick(&mut self, entry: Address, window: &mut Window, cx: &mut Context<Self>) {
-        self.listing
-            .update(cx, |listing, cx| listing.go_to(entry, cx));
-        window.focus(&self.listing.focus_handle(cx), cx);
+        self.document.update(cx, |doc, cx| doc.go_to(entry, cx));
+        let focus = self.document.read(cx).focus_handle();
+        window.focus(&focus, cx);
     }
 
-    fn row(
+    fn render_row(
         &self,
         ix: usize,
         function: &Function,
-        listing: &Listing,
-        palette: &Palette,
+        doc: &Document,
+        colors: &ThemeColors,
         cx: &Context<Self>,
     ) -> AnyElement {
         let entry = function.entry;
@@ -86,20 +83,25 @@ impl Functions {
             .as_ref()
             .map(|decompilation| decompilation.signature.clone())
             .unwrap_or_default();
-        let row = h_flex().id(ix).w_full().h(ROW).px(GUTTER).gap_4();
-        pressable(row, entry == self.current, palette)
-            .child(cell(
-                NAME,
+        let row = h_flex()
+            .id(ix)
+            .w_full()
+            .h(TABLE_ROW_HEIGHT)
+            .px(GUTTER)
+            .gap_4();
+        PaneChrome::pressable(row, entry == self.current, colors)
+            .child(PaneChrome::cell(
+                NAME_COL,
                 function.name.clone(),
-                palette.name(&function.name),
+                colors.function_name(&function.name),
             ))
-            .child(cell(
-                listing.address_width(),
-                listing.hex(entry),
-                palette.fg_3,
+            .child(PaneChrome::cell(
+                doc.address_width(),
+                doc.hex(entry),
+                colors.fg_3,
             ))
             .child(div().flex_1().min_w_0().truncate().child(signature))
-            .child(cell(SIZE, function.size.to_string(), palette.fg_3).text_right())
+            .child(PaneChrome::cell(SIZE_COL, function.size.to_string(), colors.fg_3).text_right())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| this.pick(entry, window, cx)),
@@ -108,12 +110,12 @@ impl Functions {
     }
 }
 
-impl Render for Functions {
+impl Render for FunctionsPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.share_view(cx);
-        let palette = Palette::of(cx);
-        let listing = self.listing.read(cx);
-        let (count, location) = (listing.program().functions.len(), listing.address_width());
+        let colors = ThemeColors::of(cx);
+        let doc = self.document.read(cx);
+        let (count, location) = (doc.program().functions.len(), doc.address_width());
         let column = |width, label| div().flex_none().w(width).child(label);
 
         v_flex()
@@ -125,29 +127,29 @@ impl Render for Functions {
                     .px(GUTTER)
                     .gap_4()
                     .border_b_1()
-                    .border_color(palette.hairline)
+                    .border_color(colors.hairline)
                     .text_size(px(11.5))
-                    .text_color(palette.fg_3)
-                    .child(column(NAME, "Name"))
+                    .text_color(colors.fg_3)
+                    .child(column(NAME_COL, "Name"))
                     .child(column(location, "Location"))
                     .child(div().flex_1().child("Signature"))
-                    .child(column(SIZE, "Size").text_right()),
+                    .child(column(SIZE_COL, "Size").text_right()),
             )
             .child(
-                monospace(cx)
+                PaneChrome::monospace(cx)
                     .flex_1()
                     .min_h_0()
-                    .text_color(palette.fg)
+                    .text_color(colors.fg)
                     .child(
                         uniform_list(
                             "functions",
                             count,
                             cx.processor(|this, range: Range<usize>, _, cx| {
-                                let palette = Palette::of(cx);
-                                let listing = this.listing.read(cx);
-                                let functions = &listing.program().functions;
+                                let colors = ThemeColors::of(cx);
+                                let doc = this.document.read(cx);
+                                let functions = &doc.program().functions;
                                 range
-                                    .map(|ix| this.row(ix, &functions[ix], listing, &palette, cx))
+                                    .map(|ix| this.render_row(ix, &functions[ix], doc, &colors, cx))
                                     .collect()
                             }),
                         )

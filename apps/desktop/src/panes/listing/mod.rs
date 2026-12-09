@@ -1,0 +1,434 @@
+pub mod comment_editor;
+pub mod layout;
+
+use std::borrow::Cow;
+use std::ops::Range;
+
+use gpui_kit::base::actions::{
+    Cancel, Confirm, SelectDown, SelectPageDown, SelectPageUp, SelectUp,
+};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{Sizable as _, StyledExt as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use reve_model::Instruction;
+
+use crate::app::theme::ThemeColors;
+use crate::panes::listing::comment_editor::{
+    CommentEditor, CommentHooks, CommentOutcome, CommentSubmit,
+};
+use crate::panes::listing::layout::{ListingLayout, ListingRow};
+use crate::panes::{GUTTER, PaneChrome, ROW_HEIGHT};
+use crate::state::document::CHAR_WIDTH;
+use crate::state::format::{CodeColumns, CodeFormatter, EOL_GAP, XrefSummary};
+use crate::state::{Document, SessionController};
+
+const CONTEXT: &str = "Code";
+const KEYS_CONTEXT: &str = "Code && !Input";
+const PAGE_STEPS: isize = 24;
+const BYTES_COL: usize = 13;
+const MNEMONIC_COL: usize = 7;
+const OPERANDS_COL: usize = 30;
+const STRINGS_BESIDE_FIELD: f32 = 0.45;
+
+actions!(listing, [HalfPageDown, HalfPageUp, Comment]);
+
+pub struct ListingPane {
+    document: Entity<Document>,
+    layout: ListingLayout,
+    edits: usize,
+    cursor_row: usize,
+    last_scroll_seq: usize,
+    comment: Option<CommentEditor>,
+    scroll: UniformListScrollHandle,
+    _sync: Subscription,
+}
+
+impl ListingPane {
+    pub fn init(cx: &mut App) {
+        cx.bind_keys([
+            KeyBinding::new("up", SelectUp, Some(KEYS_CONTEXT)),
+            KeyBinding::new("k", SelectUp, Some(KEYS_CONTEXT)),
+            KeyBinding::new("down", SelectDown, Some(KEYS_CONTEXT)),
+            KeyBinding::new("j", SelectDown, Some(KEYS_CONTEXT)),
+            KeyBinding::new("pageup", SelectPageUp, Some(KEYS_CONTEXT)),
+            KeyBinding::new("pagedown", SelectPageDown, Some(KEYS_CONTEXT)),
+            KeyBinding::new("ctrl-d", HalfPageDown, Some(KEYS_CONTEXT)),
+            KeyBinding::new("ctrl-u", HalfPageUp, Some(KEYS_CONTEXT)),
+            KeyBinding::new(";", Comment, Some(KEYS_CONTEXT)),
+            KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
+            KeyBinding::new("escape", Cancel, Some(CONTEXT)),
+        ]);
+    }
+
+    pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
+        let (layout, edits, cursor_row, last_scroll_seq) = {
+            let doc = document.read(cx);
+            let layout = ListingLayout::build(doc.program());
+            let cursor_row = layout
+                .row_of(doc.address())
+                .or_else(|| layout.row_from(doc.address()))
+                .unwrap_or_else(|| layout.first_instruction_row());
+            (layout, doc.edits(), cursor_row, doc.scroll_request().seq)
+        };
+        let scroll = UniformListScrollHandle::new();
+        scroll.scroll_to_item(cursor_row, ScrollStrategy::Center);
+        let sync = cx.observe(&document, |this, _, cx| this.sync(cx));
+        Self {
+            document,
+            layout,
+            edits,
+            cursor_row,
+            last_scroll_seq,
+            comment: None,
+            scroll,
+            _sync: sync,
+        }
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let doc = self.document.read(cx);
+        let edits = doc.edits();
+        let req = doc.scroll_request();
+        if edits != self.edits {
+            self.layout = ListingLayout::build(doc.program());
+            self.edits = edits;
+        }
+        let cursor_row = self
+            .layout
+            .row_of(doc.address())
+            .or_else(|| self.layout.row_from(doc.address()))
+            .unwrap_or_else(|| self.layout.first_instruction_row());
+        if self
+            .comment
+            .as_ref()
+            .is_some_and(|c| c.row() != cursor_row || c.address() != doc.address())
+        {
+            self.comment = None;
+        }
+        self.cursor_row = cursor_row;
+        if req.seq != self.last_scroll_seq {
+            self.last_scroll_seq = req.seq;
+            self.scroll.scroll_to_item(cursor_row, req.strategy);
+        }
+        cx.notify();
+    }
+
+    fn share_view(&self, cx: &mut Context<Self>) {
+        let range = PaneChrome::visible_range(&self.scroll, ROW_HEIGHT, self.layout.rows().len());
+        self.document.update(cx, |doc, _| {
+            let entries = self.layout.visible_entries(doc.program(), range);
+            doc.set_listing_view(entries);
+        });
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let to_row = self.layout.step_from(self.cursor_row, by);
+        self.move_cursor_to_row(to_row, cx);
+    }
+
+    fn half_page(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let view = self.scroll.0.borrow().base_handle.clone();
+        let half = (view.bounds().size.height / ROW_HEIGHT / 2.).max(1.) as isize;
+        let to_row = self.layout.step_from(self.cursor_row, direction * half);
+        let mut offset = view.offset();
+        offset.y -= ROW_HEIGHT * (to_row as f32 - self.cursor_row as f32);
+        view.set_offset(offset);
+        self.move_cursor_to_row(to_row, cx);
+    }
+
+    fn move_cursor_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        let address = self
+            .layout
+            .instruction_address(self.document.read(cx).program(), row);
+        if let Some(address) = address {
+            self.document.update(cx, |doc, cx| doc.move_to(address, cx));
+        }
+    }
+
+    fn open_comment(&mut self, _: &Comment, window: &mut Window, cx: &mut Context<Self>) {
+        let (session, address, existing) = {
+            let doc = self.document.read(cx);
+            let session = doc.session().clone();
+            if !session.read(cx).is_ready() {
+                return;
+            }
+            let (_, insn) = doc.current_code();
+            (session, insn.address, insn.comment.clone())
+        };
+        let editor = CommentEditor::open(
+            self.cursor_row,
+            address,
+            existing.as_deref(),
+            &session,
+            CommentHooks {
+                on_blur: Self::on_comment_blur,
+                on_session: Self::on_session_update,
+            },
+            window,
+            cx,
+        );
+        self.comment = Some(editor);
+        cx.notify();
+    }
+
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.comment else {
+            self.document.update(cx, |doc, cx| doc.follow_cursor(cx));
+            return;
+        };
+        let document = self.document.clone();
+        let session = document.read(cx).session().clone();
+        match editor.submit(document, &session, cx) {
+            CommentSubmit::Busy | CommentSubmit::Saving => {}
+            CommentSubmit::Unchanged => self.cancel(&Cancel, window, cx),
+            CommentSubmit::Failed(why) => eprintln!("saving a comment: {why}"),
+        }
+    }
+
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.comment {
+            Some(editor) if !editor.is_saving() => {
+                self.comment = None;
+                let focus = self.document.read(cx).focus_handle();
+                window.focus(&focus, cx);
+                cx.notify();
+            }
+            Some(_) => {}
+            None => cx.propagate(),
+        }
+    }
+
+    fn on_comment_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel(&Cancel, window, cx);
+    }
+
+    fn on_session_update(
+        &mut self,
+        session: Entity<SessionController>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let outcome = {
+            let Some(editor) = &mut self.comment else {
+                return;
+            };
+            editor.on_session_status(&session, cx)
+        };
+        match outcome {
+            CommentOutcome::Saved => {
+                self.comment = None;
+                let focus = self.document.read(cx).focus_handle();
+                window.focus(&focus, cx);
+                cx.notify();
+            }
+            CommentOutcome::Failed => cx.notify(),
+            CommentOutcome::Pending => {}
+        }
+    }
+
+    fn heading(&self, doc: &Document) -> Div {
+        h_flex()
+            .w_full()
+            .h(ROW_HEIGHT)
+            .pl(GUTTER + doc.address_width() + CHAR_WIDTH * BYTES_COL as f32)
+            .pr(GUTTER)
+            .truncate()
+    }
+
+    fn render_row(&self, ix: usize, colors: &ThemeColors, cx: &Context<Self>) -> AnyElement {
+        let doc = self.document.read(cx);
+        let program = doc.program();
+        let line = |text: String| {
+            self.heading(doc)
+                .text_color(colors.fg_3)
+                .child(div().min_w_0().truncate().child(text))
+                .into_any_element()
+        };
+        match &self.layout.rows()[ix] {
+            ListingRow::Gap => h_flex()
+                .h(ROW_HEIGHT)
+                .w_full()
+                .child(div().flex_1().h_px().bg(colors.hairline))
+                .into_any_element(),
+            ListingRow::Plate(f_ix) => {
+                let text = program.functions[*f_ix].plate.as_deref();
+                line(text.map(CodeFormatter::plate).unwrap_or_default())
+            }
+            ListingRow::Signature(f_ix) => {
+                line(CodeFormatter::signature(&program.functions[*f_ix]))
+            }
+            ListingRow::Label(f_ix) => {
+                let function = &program.functions[*f_ix];
+                let XrefSummary { text, entries } = doc.xrefs(function.entry);
+                let document = self.document.downgrade();
+                self.heading(doc)
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_semibold()
+                            .text_color(doc.function_hue(function, colors))
+                            .child(CodeFormatter::simplify_templates(&function.name)),
+                    )
+                    .when(!entries.is_empty(), |label| {
+                        let (pressable, targets): (Vec<_>, Vec<_>) = entries
+                            .iter()
+                            .filter_map(|entry| Some((entry.range.clone(), entry.target?)))
+                            .unzip();
+                        let hues = entries
+                            .into_iter()
+                            .map(|entry| (entry.range, CodeColumns::ink(colors.fg_3)));
+                        let xrefs = InteractiveText::new(
+                            ("xrefs", ix),
+                            StyledText::new(text).with_highlights(hues),
+                        )
+                        .on_click(pressable, move |n, _, cx| {
+                            document
+                                .update(cx, |doc, cx| doc.go_to(targets[n], cx))
+                                .ok();
+                        });
+                        label.child(
+                            div()
+                                .ml_auto()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(colors.fg_4)
+                                .child(xrefs),
+                        )
+                    })
+                    .into_any_element()
+            }
+            ListingRow::Code(f_ix, i_ix) => {
+                let insn = &program.functions[*f_ix].instructions[*i_ix];
+                self.render_instruction(ix, insn, doc, colors, cx)
+            }
+        }
+    }
+
+    fn render_instruction(
+        &self,
+        ix: usize,
+        instruction: &Instruction,
+        doc: &Document,
+        colors: &ThemeColors,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (operands, hue) = match doc.callee(instruction) {
+            Some(function) => (
+                Cow::Owned(CodeFormatter::qualified_name(function)),
+                doc.function_hue(function, colors),
+            ),
+            None => (Cow::Borrowed(instruction.operands.as_str()), colors.fg),
+        };
+        let bytes: Vec<String> = instruction
+            .bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let mut columns = CodeColumns::default();
+        columns.push(&doc.hex(instruction.address), doc.digits() + 2, colors.fg_3);
+        columns.push(&bytes.join(" "), BYTES_COL, colors.fg_4);
+        columns.push(&instruction.mnemonic, MNEMONIC_COL, colors.mnemonic);
+        columns.push(&operands, OPERANDS_COL, hue);
+        let field = self.comment.as_ref().filter(|c| c.row() == ix);
+        let beside = CodeFormatter::eol(&mut columns, instruction, field.is_some(), colors);
+
+        let row = h_flex().id(ix).relative().w_full().h(ROW_HEIGHT).px(GUTTER);
+        PaneChrome::pressable(row, ix == self.cursor_row, colors)
+            .whitespace_nowrap()
+            .children(doc.is_bookmarked(instruction.address).then(|| {
+                div()
+                    .absolute()
+                    .left(px(4.))
+                    .top(px(3.))
+                    .w(px(3.))
+                    .h(ROW_HEIGHT - px(6.))
+                    .rounded(px(1.5))
+                    .bg(colors.comment)
+            }))
+            .child(columns.into_text())
+            .children(field.map(|editor| {
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h(ROW_HEIGHT)
+                    .gap(CHAR_WIDTH * EOL_GAP as f32)
+                    .children(beside.map(|strings| {
+                        div()
+                            .flex_none()
+                            .max_w(relative(STRINGS_BESIDE_FIELD))
+                            .truncate()
+                            .child(strings.into_text())
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h(ROW_HEIGHT)
+                            .overflow_hidden()
+                            .text_color(colors.comment)
+                            .child("; ")
+                            .child(
+                                Input::new(editor.field())
+                                    .appearance(false)
+                                    .p_0()
+                                    .xsmall()
+                                    .text_size(px(12.)),
+                            ),
+                    )
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.move_cursor_to_row(ix, cx)),
+            )
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    this.document.update(cx, |doc, cx| doc.follow_cursor(cx));
+                }
+            }))
+            .into_any_element()
+    }
+}
+
+impl Focusable for ListingPane {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.document.read(cx).focus_handle()
+    }
+}
+
+impl Render for ListingPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.share_view(cx);
+        let focus = self.document.read(cx).focus_handle();
+        PaneChrome::monospace(cx)
+            .size_full()
+            .key_context(CONTEXT)
+            .track_focus(&focus)
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectPageUp, _, cx| this.step(-PAGE_STEPS, cx)))
+            .on_action(cx.listener(|this, _: &SelectPageDown, _, cx| this.step(PAGE_STEPS, cx)))
+            .on_action(cx.listener(|this, _: &HalfPageDown, _, cx| this.half_page(1, cx)))
+            .on_action(cx.listener(|this, _: &HalfPageUp, _, cx| this.half_page(-1, cx)))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::open_comment))
+            .child(
+                uniform_list(
+                    "listing",
+                    self.layout.rows().len(),
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        let colors = ThemeColors::of(cx);
+                        range.map(|ix| this.render_row(ix, &colors, cx)).collect()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .size_full()
+                .pt_1()
+                .pb_10(),
+            )
+            .vertical_scrollbar(&self.scroll)
+    }
+}

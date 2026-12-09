@@ -5,71 +5,62 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use reve_model::Address;
 
-use super::listing::{GUTTER, Listing};
-use super::{cell, monospace, note, pressable};
-use crate::palette::Palette;
+use crate::app::theme::ThemeColors;
+use crate::panes::{GUTTER, PaneChrome};
+use crate::state::Document;
 
-// The height of every row.
-const ROW: Pixels = px(22.);
-// Fixed column widths: function and instruction. Location is the listing's address column.
-const FUNCTION: Pixels = px(220.);
-const INSTRUCTION: Pixels = px(280.);
+const TABLE_ROW_HEIGHT: Pixels = px(22.);
+const FUNCTION_COL: Pixels = px(220.);
+const INSTRUCTION_COL: Pixels = px(280.);
 
-// Every bookmark in address order with its location, function, instruction and comment.
-// Pressing one takes every pane to it; the one under the listing cursor stays marked.
-pub struct Bookmarks {
-    listing: Entity<Listing>,
-    // The listing cursor's address and the listing's edits when last drawn.
+pub struct BookmarksPane {
+    document: Entity<Document>,
     seen: (Address, usize),
     scroll: UniformListScrollHandle,
     _sync: Subscription,
 }
 
-impl Bookmarks {
-    pub fn new(listing: Entity<Listing>, cx: &mut Context<Self>) -> Self {
+impl BookmarksPane {
+    pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
         let seen = {
-            let listing = listing.read(cx);
-            (listing.address(), listing.edits())
+            let doc = document.read(cx);
+            (doc.address(), doc.edits())
         };
         Self {
             seen,
-            _sync: cx.observe(&listing, |this, _, cx| this.sync(cx)),
-            listing,
+            _sync: cx.observe(&document, |this, _, cx| this.sync(cx)),
+            document,
             scroll: UniformListScrollHandle::new(),
         }
     }
 
-    // Draws again once the cursor moves or an edit lands.
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let listing = self.listing.read(cx);
-        let seen = (listing.address(), listing.edits());
+        let doc = self.document.read(cx);
+        let seen = (doc.address(), doc.edits());
         if seen != self.seen {
             self.seen = seen;
             cx.notify();
         }
     }
 
-    // Goes to the bookmark at `address` and hands the keyboard to the listing.
     fn pick(&mut self, address: Address, window: &mut Window, cx: &mut Context<Self>) {
-        self.listing
-            .update(cx, |listing, cx| listing.go_to(address, cx));
-        window.focus(&self.listing.focus_handle(cx), cx);
+        self.document.update(cx, |doc, cx| doc.go_to(address, cx));
+        let focus = self.document.read(cx).focus_handle();
+        window.focus(&focus, cx);
     }
 
-    // A bookmark Ghidra put where rêve shows no instruction keeps only its location.
-    fn row(
+    fn render_row(
         &self,
         ix: usize,
         address: Address,
-        listing: &Listing,
-        palette: &Palette,
+        doc: &Document,
+        colors: &ThemeColors,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let at = listing.at(address);
-        let (function, instruction, comment) = match at {
+        let (function, instruction, comment) = match doc.at(address) {
             Some((function, instruction)) => (
                 function.name.as_str(),
-                format!("{} {}", instruction.mnemonic, listing.operands(instruction)),
+                format!("{} {}", instruction.mnemonic, doc.operands(instruction)),
                 instruction
                     .comment
                     .as_deref()
@@ -77,21 +68,30 @@ impl Bookmarks {
             ),
             None => ("", String::new(), None),
         };
-        let row = h_flex().id(ix).w_full().h(ROW).px(GUTTER).gap_4();
-        pressable(row, address == self.seen.0, palette)
-            .child(cell(
-                listing.address_width(),
-                listing.hex(address),
-                palette.fg_3,
+        let row = h_flex()
+            .id(ix)
+            .w_full()
+            .h(TABLE_ROW_HEIGHT)
+            .px(GUTTER)
+            .gap_4();
+        PaneChrome::pressable(row, address == self.seen.0, colors)
+            .child(PaneChrome::cell(
+                doc.address_width(),
+                doc.hex(address),
+                colors.fg_3,
             ))
-            .child(cell(FUNCTION, function.to_owned(), palette.name(function)))
-            .child(cell(INSTRUCTION, instruction, palette.fg))
+            .child(PaneChrome::cell(
+                FUNCTION_COL,
+                function.to_owned(),
+                colors.function_name(function),
+            ))
+            .child(PaneChrome::cell(INSTRUCTION_COL, instruction, colors.fg))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(palette.comment)
+                    .text_color(colors.comment)
                     .child(comment.unwrap_or_default().to_owned()),
             )
             .on_mouse_down(
@@ -102,18 +102,18 @@ impl Bookmarks {
     }
 }
 
-impl Render for Bookmarks {
+impl Render for BookmarksPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::of(cx);
-        let listing = self.listing.read(cx);
-        let (count, location) = (listing.program().bookmarks.len(), listing.address_width());
+        let colors = ThemeColors::of(cx);
+        let doc = self.document.read(cx);
+        let (count, location) = (doc.program().bookmarks.len(), doc.address_width());
         if count == 0 {
             let key = if cfg!(target_os = "macos") {
                 "⌘D"
             } else {
                 "Ctrl+D"
             };
-            return note(
+            return PaneChrome::note(
                 format!("No bookmarks. {key} bookmarks the cursor's instruction."),
                 cx,
             )
@@ -131,29 +131,29 @@ impl Render for Bookmarks {
                     .px(GUTTER)
                     .gap_4()
                     .border_b_1()
-                    .border_color(palette.hairline)
+                    .border_color(colors.hairline)
                     .text_size(px(11.5))
-                    .text_color(palette.fg_3)
+                    .text_color(colors.fg_3)
                     .child(column(location, "Location"))
-                    .child(column(FUNCTION, "Function"))
-                    .child(column(INSTRUCTION, "Instruction"))
+                    .child(column(FUNCTION_COL, "Function"))
+                    .child(column(INSTRUCTION_COL, "Instruction"))
                     .child(div().flex_1().child("Comment")),
             )
             .child(
-                monospace(cx)
+                PaneChrome::monospace(cx)
                     .flex_1()
                     .min_h_0()
-                    .text_color(palette.fg)
+                    .text_color(colors.fg)
                     .child(
                         uniform_list(
                             "bookmarks",
                             count,
                             cx.processor(|this, range: Range<usize>, _, cx| {
-                                let palette = Palette::of(cx);
-                                let listing = this.listing.read(cx);
-                                let bookmarks = &listing.program().bookmarks;
+                                let colors = ThemeColors::of(cx);
+                                let doc = this.document.read(cx);
+                                let bookmarks = &doc.program().bookmarks;
                                 range
-                                    .map(|ix| this.row(ix, bookmarks[ix], listing, &palette, cx))
+                                    .map(|ix| this.render_row(ix, bookmarks[ix], doc, &colors, cx))
                                     .collect()
                             }),
                         )

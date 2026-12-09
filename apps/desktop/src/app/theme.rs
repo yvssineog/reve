@@ -1,9 +1,7 @@
-use gpui_kit::component::{ActiveTheme as _, oklch};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeRegistry, h_flex, oklch};
 use gpui_kit::*;
 
-// The Electron build's palette. Text sits on contrast steps against the pane: fg 15:1
-// primary, fg_3 4.7:1 labels and addresses, fg_4 2.7:1 decoration only. Hues carry one meaning each, in code and in icons alike.
-pub struct Palette {
+pub struct ThemeColors {
     pub fg: Hsla,
     pub fg_3: Hsla,
     pub fg_4: Hsla,
@@ -18,9 +16,15 @@ pub struct Palette {
     pub external: Hsla,
 }
 
-impl Palette {
-    // Dark is Electron's, in OKLCH. Light keeps each hue and chroma and lowers only the
-    // lightness, so every hue reads at 4.8:1 on white; its ink steps hit the same ratios.
+impl ThemeColors {
+    pub fn install(cx: &mut App) {
+        ThemeRegistry::global_mut(cx)
+            .load_themes_from_str(include_str!("../../assets/theme.json"))
+            .unwrap();
+        Theme::global_mut(cx).dark_theme = ThemeRegistry::global(cx).themes()["rêve Dark"].clone();
+        Theme::sync_system_appearance(None, cx);
+    }
+
     pub fn of(cx: &App) -> Self {
         let dark = cx.theme().mode.is_dark();
         let (ink, steps) = if dark {
@@ -44,18 +48,29 @@ impl Palette {
             string: hue(0.794, 0.535, 0.15, 149.),
             number: hue(0.802, 0.545, 0.108, 224.6),
             comment: hue(0.826, 0.55, 0.098, 86.3),
-            // Electron's 0.136 chroma leaves sRGB at the light lightness.
             external: hue(0.805, 0.555, 0.13, 60.),
         }
     }
 
-    // A function name's hue. Ghidra calls the ones nobody has named yet `FUN_<address>`;
-    // those stay muted, so the color shows analysis progress.
-    pub fn name(&self, name: &str) -> Hsla {
+    pub fn function_name(&self, name: &str) -> Hsla {
         if name.starts_with("FUN_") {
             self.fg_3
         } else {
             self.symbol
         }
     }
+}
+
+pub fn key_badge(key: impl IntoElement, cx: &App) -> Div {
+    let ink = cx.theme().foreground;
+    h_flex()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px_1()
+        .justify_center()
+        .rounded(px(5.))
+        .bg(ink.opacity(0.08))
+        .text_size(px(11.))
+        .text_color(ink.opacity(0.64))
+        .child(key)
 }
