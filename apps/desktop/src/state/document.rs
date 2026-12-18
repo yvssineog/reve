@@ -15,9 +15,14 @@ use crate::state::session::SessionController;
 pub const CHAR_WIDTH: Pixels = px(7.2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScrollRequest {
-    pub seq: usize,
-    pub strategy: ScrollStrategy,
+pub enum DocumentEvent {
+    /// The cursor was placed, and views that show it should scroll this way.
+    CursorMoved(ScrollStrategy),
+    FunctionsRenamed,
+    /// Comments, bookmarks or the strings beside an instruction changed.
+    AnnotationsChanged,
+    /// Streamed decompilations arrived, or the stream ended.
+    DecompilationsFilled,
 }
 
 #[derive(Default)]
@@ -53,16 +58,13 @@ impl NavigationHistory {
     }
 }
 
-/// Shared program state, cursor, navigation history, and decompiler steering observed by all panes.
+/// Shared program state, cursor, navigation history, and decompiler steering; panes subscribe to its events.
 pub struct Document {
     program: Program,
     addresses: Vec<(Address, usize, usize)>,
     cursor: Address,
     digits: usize,
     history: NavigationHistory,
-    edits: usize,
-    filled: usize,
-    scroll_request: ScrollRequest,
     steer: Option<Arc<dyn Steer>>,
     focused: Vec<Address>,
     listing_view: Vec<Address>,
@@ -94,12 +96,6 @@ impl Document {
             cursor,
             digits,
             history: NavigationHistory::default(),
-            edits: 0,
-            filled: 0,
-            scroll_request: ScrollRequest {
-                seq: 0,
-                strategy: ScrollStrategy::Center,
-            },
             steer,
             focused: Vec::new(),
             listing_view: Vec::new(),
@@ -133,20 +129,8 @@ impl Document {
         CHAR_WIDTH * (self.digits + 2) as f32
     }
 
-    pub fn edits(&self) -> usize {
-        self.edits
-    }
-
-    pub fn filled(&self) -> usize {
-        self.filled
-    }
-
     pub fn decompiling(&self) -> bool {
         self.steer.is_some()
-    }
-
-    pub fn scroll_request(&self) -> ScrollRequest {
-        self.scroll_request
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -343,19 +327,28 @@ impl Document {
 
     pub fn apply(&mut self, changes: &Changes, cx: &mut Context<Self>) {
         self.program.apply(changes);
-        self.edits += 1;
-        cx.notify();
+        let Changes {
+            functions,
+            comments,
+            bookmarks,
+            strings,
+        } = changes;
+        if !functions.is_empty() {
+            cx.emit(DocumentEvent::FunctionsRenamed);
+        }
+        if !(comments.is_empty() && bookmarks.is_empty() && strings.is_empty()) {
+            cx.emit(DocumentEvent::AnnotationsChanged);
+        }
     }
 
     pub fn fill(&mut self, decompiled: Vec<(Address, Decompilation)>, cx: &mut Context<Self>) {
         self.program.fill(decompiled);
-        self.filled += 1;
-        cx.notify();
+        cx.emit(DocumentEvent::DecompilationsFilled);
     }
 
     pub fn finish_stream(&mut self, cx: &mut Context<Self>) {
         self.steer = None;
-        cx.notify();
+        cx.emit(DocumentEvent::DecompilationsFilled);
     }
 
     pub fn set_listing_view(&mut self, entries: Vec<Address>) {
@@ -370,12 +363,8 @@ impl Document {
 
     fn set_cursor(&mut self, address: Address, strategy: ScrollStrategy, cx: &mut Context<Self>) {
         self.cursor = address;
-        self.scroll_request = ScrollRequest {
-            seq: self.scroll_request.seq + 1,
-            strategy,
-        };
         self.send_focus();
-        cx.notify();
+        cx.emit(DocumentEvent::CursorMoved(strategy));
     }
 
     fn send_focus(&mut self) {
@@ -430,15 +419,17 @@ impl Document {
     }
 }
 
+impl EventEmitter<DocumentEvent> for Document {}
+
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use gpui_kit::{AppContext as _, Entity, ScrollStrategy, TestAppContext};
     use reve_model::{
-        Address, Function, Import, Imports, Instruction, Library, LibraryEntry, Program, Reference,
-        ReferenceKind, References, Site,
+        Address, Changes, Function, FunctionChange, Import, Imports, Instruction, Library,
+        LibraryEntry, Program, Reference, ReferenceKind, References, Site,
     };
 
-    use super::{Document, NavigationHistory};
+    use super::{Document, DocumentEvent, NavigationHistory};
     use crate::app::theme::ThemeColors;
     use crate::state::format::XrefSummary;
     use crate::state::session::SessionController;
@@ -687,6 +678,57 @@ mod tests {
         assert_eq!(entries.len(), 20);
         assert!(text.starts_with("XREF[21,1]: 00004000(*), 00004001(*),"));
         assert!(text.ends_with("00004013(*), [more]"));
+    }
+
+    #[gpui::test]
+    fn each_change_announces_only_what_it_touched(cx: &mut TestAppContext) {
+        use DocumentEvent::*;
+        let doc = open(cx, demo_program());
+        let mut events = cx.events(&doc);
+        let mut announced = || std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
+
+        doc.update(cx, |doc, cx| doc.go_to(Address(0x1010), cx));
+        assert_eq!(announced(), [CursorMoved(ScrollStrategy::Center)]);
+        doc.update(cx, |doc, cx| doc.move_to(Address(0x1014), cx));
+        assert_eq!(announced(), [CursorMoved(ScrollStrategy::Nearest)]);
+        doc.update(cx, |doc, cx| doc.go_to(Address(0x1012), cx));
+        assert_eq!(announced(), [], "0x1012 is inside an instruction");
+        doc.update(cx, |doc, cx| doc.back(cx));
+        assert_eq!(announced(), [CursorMoved(ScrollStrategy::Center)]);
+
+        let rename = Changes {
+            functions: vec![FunctionChange {
+                entry: Address(0x1010),
+                name: "parse".into(),
+                decompilation: None,
+            }],
+            ..Changes::default()
+        };
+        let comment = Changes {
+            comments: vec![(Address(0x1000), Some("entry".into()))],
+            strings: vec![(Address(0x1000), Vec::new())],
+            ..Changes::default()
+        };
+        let bookmark = Changes {
+            bookmarks: vec![(Address(0x1004), true)],
+            ..Changes::default()
+        };
+        doc.update(cx, |doc, cx| doc.apply(&rename, cx));
+        assert_eq!(announced(), [FunctionsRenamed]);
+        doc.update(cx, |doc, cx| doc.apply(&comment, cx));
+        assert_eq!(announced(), [AnnotationsChanged]);
+        doc.update(cx, |doc, cx| doc.apply(&bookmark, cx));
+        assert_eq!(announced(), [AnnotationsChanged]);
+        doc.update(cx, |doc, cx| doc.apply(&Changes::default(), cx));
+        assert_eq!(announced(), []);
+        cx.read(|cx| {
+            let doc = doc.read(cx);
+            assert_eq!(doc.label(Address(0x1010)), "parse");
+            assert!(doc.is_bookmarked(Address(0x1004)));
+        });
+
+        doc.update(cx, |doc, cx| doc.fill(Vec::new(), cx));
+        assert_eq!(announced(), [DecompilationsFilled]);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use reve_model::Address;
 
 use crate::app::theme::ThemeColors;
 use crate::panes::{GUTTER, PaneChrome};
-use crate::state::Document;
+use crate::state::{Document, DocumentEvent};
 
 const TABLE_ROW_HEIGHT: Pixels = px(22.);
 const FUNCTION_COL: Pixels = px(220.);
@@ -15,31 +15,22 @@ const INSTRUCTION_COL: Pixels = px(280.);
 
 pub struct BookmarksPane {
     document: Entity<Document>,
-    seen: (Address, usize),
     scroll: UniformListScrollHandle,
-    _sync: Subscription,
+    _events: Subscription,
 }
 
 impl BookmarksPane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
-        let seen = {
-            let doc = document.read(cx);
-            (doc.address(), doc.edits())
-        };
+        let events = cx.subscribe(&document, |_, _, event, cx| match event {
+            DocumentEvent::CursorMoved(_)
+            | DocumentEvent::FunctionsRenamed
+            | DocumentEvent::AnnotationsChanged => cx.notify(),
+            DocumentEvent::DecompilationsFilled => {}
+        });
         Self {
-            seen,
-            _sync: cx.observe(&document, |this, _, cx| this.sync(cx)),
+            _events: events,
             document,
             scroll: UniformListScrollHandle::new(),
-        }
-    }
-
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let doc = self.document.read(cx);
-        let seen = (doc.address(), doc.edits());
-        if seen != self.seen {
-            self.seen = seen;
-            cx.notify();
         }
     }
 
@@ -74,7 +65,7 @@ impl BookmarksPane {
             .h(TABLE_ROW_HEIGHT)
             .px(GUTTER)
             .gap_4();
-        PaneChrome::pressable(row, address == self.seen.0, colors)
+        PaneChrome::pressable(row, address == doc.address(), colors)
             .child(PaneChrome::cell(
                 doc.address_width(),
                 doc.hex(address),

@@ -7,7 +7,7 @@ use reve_model::{Address, Decompilation, TokenKind};
 
 use crate::app::theme::ThemeColors;
 use crate::panes::{GUTTER, PaneChrome, ROW_HEIGHT};
-use crate::state::Document;
+use crate::state::{Document, DocumentEvent};
 
 #[derive(Debug, PartialEq)]
 struct DecompileLine {
@@ -49,30 +49,28 @@ pub struct DecompilePane {
     document: Entity<Document>,
     entry: Address,
     address: Address,
-    edits: usize,
     name: SharedString,
     code: Result<Vec<DecompileLine>, SharedString>,
     waiting: bool,
     scroll: UniformListScrollHandle,
-    _sync: Subscription,
+    _events: Subscription,
 }
 
 impl DecompilePane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
-        let sync = cx.observe(&document, |this, _, cx| this.sync(cx));
+        let events = cx.subscribe(&document, Self::on_document_event);
         let doc = document.read(cx);
         let function = doc.function();
         let waiting = function.decompilation.is_none() && doc.decompiling();
         Self {
             entry: function.entry,
             address: doc.address(),
-            edits: doc.edits(),
             name: function.name.clone().into(),
             code: Self::build_lines(function.decompilation.as_ref(), waiting),
             waiting,
             document,
             scroll: UniformListScrollHandle::new(),
-            _sync: sync,
+            _events: events,
         }
     }
 
@@ -80,17 +78,24 @@ impl DecompilePane {
         self.name.clone()
     }
 
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let doc = self.document.read(cx);
-        let (function, address, edits) = (doc.function(), doc.address(), doc.edits());
-        let moved = function.entry != self.entry;
+    fn on_document_event(
+        &mut self,
+        document: Entity<Document>,
+        event: &DocumentEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = document.read(cx);
+        let function = doc.function();
         let waiting = function.decompilation.is_none() && doc.decompiling();
-        let arrived = self.waiting && !waiting;
-        if !moved && address == self.address && edits == self.edits && !arrived {
-            return;
-        }
-        if moved || edits != self.edits || arrived {
-            (self.entry, self.edits, self.waiting) = (function.entry, edits, waiting);
+        let moved = function.entry != self.entry;
+        let reload = match event {
+            DocumentEvent::CursorMoved(_) => moved,
+            DocumentEvent::FunctionsRenamed => true,
+            DocumentEvent::DecompilationsFilled if self.waiting && !waiting => true,
+            DocumentEvent::DecompilationsFilled | DocumentEvent::AnnotationsChanged => return,
+        };
+        if reload {
+            (self.entry, self.waiting) = (function.entry, waiting);
             self.name = function.name.clone().into();
             self.code = Self::build_lines(function.decompilation.as_ref(), waiting);
         }
@@ -101,9 +106,9 @@ impl DecompilePane {
                 .base_handle
                 .set_offset(Point::default());
         }
-        self.address = address;
+        self.address = doc.address();
         let lines = self.code.as_deref().unwrap_or_default();
-        if let Some(ix) = lines.iter().position(|line| line.contains(address)) {
+        if let Some(ix) = lines.iter().position(|line| line.contains(self.address)) {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
         cx.notify();
@@ -234,10 +239,14 @@ impl Render for DecompilePane {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::SharedString;
-    use reve_model::{Address, Decompilation, Token, TokenKind};
+    use gpui_kit::{AppContext as _, SharedString, TestAppContext};
+    use reve_model::{
+        Address, Changes, Decompilation, FunctionChange, StreamOutcome, Token, TokenKind,
+    };
 
     use super::{DecompileLine, DecompilePane};
+    use crate::state::testing::{self, FakeStream};
+    use crate::state::{Document, SessionController};
 
     fn line(tokens: &[(&str, TokenKind)]) -> reve_model::Line {
         reve_model::Line {
@@ -327,6 +336,63 @@ mod tests {
                 (8..9, TokenKind::Plain),
                 (9..10, TokenKind::Parameter),
             ]
+        );
+    }
+
+    fn shown(cx: &TestAppContext, pane: &gpui_kit::Entity<DecompilePane>) -> (String, String) {
+        cx.read(|cx| {
+            let pane = pane.read(cx);
+            let code = match &pane.code {
+                Ok(lines) => lines.iter().map(|line| &*line.text).collect(),
+                Err(why) => why.to_string(),
+            };
+            (pane.name().to_string(), code)
+        })
+    }
+
+    #[gpui::test]
+    fn the_pane_shows_what_the_stream_fills_and_what_it_never_reaches(cx: &mut TestAppContext) {
+        let stream = FakeStream::new(
+            vec![vec![(
+                Address(0x1000),
+                testing::decompiled("int main(void)"),
+            )]],
+            StreamOutcome::Whole,
+        );
+        let document = cx.update(|cx| {
+            let session = cx.new(|_| SessionController::new(None));
+            cx.new(|cx| Document::new(testing::demo_program(), session, Some(stream), cx))
+        });
+        let pane = cx.update(|cx| cx.new(|cx| DecompilePane::new(document.clone(), cx)));
+        assert_eq!(shown(cx, &pane), ("main".into(), "Decompiling…".into()));
+
+        cx.run_until_parked();
+        assert_eq!(shown(cx, &pane), ("main".into(), "int main(void)".into()));
+
+        document.update(cx, |doc, cx| doc.go_to(Address(0x1010), cx));
+        assert_eq!(
+            shown(cx, &pane),
+            ("helper".into(), "No decompilation.".into())
+        );
+    }
+
+    #[gpui::test]
+    fn a_rename_reloads_the_name_and_code(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let pane = cx.update(|cx| cx.new(|cx| DecompilePane::new(document.clone(), cx)));
+
+        let rename = Changes {
+            functions: vec![FunctionChange {
+                entry: Address(0x1000),
+                name: "start".into(),
+                decompilation: Some(testing::decompiled("void start(void)")),
+            }],
+            ..Changes::default()
+        };
+        document.update(cx, |doc, cx| doc.apply(&rename, cx));
+        assert_eq!(
+            shown(cx, &pane),
+            ("start".into(), "void start(void)".into())
         );
     }
 }

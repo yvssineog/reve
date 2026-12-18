@@ -22,7 +22,7 @@ use crate::panes::listing::layout::{ListingLayout, ListingRow};
 use crate::panes::{GUTTER, PaneChrome, ROW_HEIGHT};
 use crate::state::document::CHAR_WIDTH;
 use crate::state::format::{CodeColumns, CodeFormatter, EOL_GAP, XrefSummary};
-use crate::state::{Document, SessionController};
+use crate::state::{Document, DocumentEvent, SessionController};
 
 const CONTEXT: &str = "Code";
 const KEYS_CONTEXT: &str = "Code && !Input";
@@ -37,12 +37,10 @@ actions!(listing, [HalfPageDown, HalfPageUp, Comment]);
 pub struct ListingPane {
     document: Entity<Document>,
     layout: ListingLayout,
-    edits: usize,
     cursor_row: usize,
-    last_scroll_seq: usize,
     comment: Option<CommentEditor>,
     scroll: UniformListScrollHandle,
-    _sync: Subscription,
+    _events: Subscription,
 }
 
 impl ListingPane {
@@ -63,54 +61,46 @@ impl ListingPane {
     }
 
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
-        let (layout, edits, cursor_row, last_scroll_seq) = {
+        let (layout, cursor_row) = {
             let doc = document.read(cx);
             let layout = ListingLayout::build(doc.program());
-            let cursor_row = layout
-                .row_of(doc.address())
-                .or_else(|| layout.row_from(doc.address()))
-                .unwrap_or_else(|| layout.first_instruction_row());
-            (layout, doc.edits(), cursor_row, doc.scroll_request().seq)
+            let cursor_row = layout.cursor_row(doc.address());
+            (layout, cursor_row)
         };
         let scroll = UniformListScrollHandle::new();
         scroll.scroll_to_item(cursor_row, ScrollStrategy::Center);
-        let sync = cx.observe(&document, |this, _, cx| this.sync(cx));
+        let events = cx.subscribe(&document, Self::on_document_event);
         Self {
             document,
             layout,
-            edits,
             cursor_row,
-            last_scroll_seq,
             comment: None,
             scroll,
-            _sync: sync,
+            _events: events,
         }
     }
 
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let doc = self.document.read(cx);
-        let edits = doc.edits();
-        let req = doc.scroll_request();
-        if edits != self.edits {
-            self.layout = ListingLayout::build(doc.program());
-            self.edits = edits;
-        }
-        let cursor_row = self
-            .layout
-            .row_of(doc.address())
-            .or_else(|| self.layout.row_from(doc.address()))
-            .unwrap_or_else(|| self.layout.first_instruction_row());
-        if self
-            .comment
-            .as_ref()
-            .is_some_and(|c| c.row() != cursor_row || c.address() != doc.address())
-        {
-            self.comment = None;
-        }
-        self.cursor_row = cursor_row;
-        if req.seq != self.last_scroll_seq {
-            self.last_scroll_seq = req.seq;
-            self.scroll.scroll_to_item(cursor_row, req.strategy);
+    fn on_document_event(
+        &mut self,
+        document: Entity<Document>,
+        event: &DocumentEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = document.read(cx);
+        match *event {
+            DocumentEvent::CursorMoved(strategy) => {
+                let (row, address) = (self.layout.cursor_row(doc.address()), doc.address());
+                self.comment
+                    .take_if(|editor| editor.row() != row || editor.address() != address);
+                self.cursor_row = row;
+                self.scroll.scroll_to_item(row, strategy);
+            }
+            DocumentEvent::FunctionsRenamed => {
+                self.layout = ListingLayout::build(doc.program());
+                self.cursor_row = self.layout.cursor_row(doc.address());
+            }
+            DocumentEvent::AnnotationsChanged => {}
+            DocumentEvent::DecompilationsFilled => return,
         }
         cx.notify();
     }
@@ -430,5 +420,60 @@ impl Render for ListingPane {
                 .pb_10(),
             )
             .vertical_scrollbar(&self.scroll)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, ScrollStrategy, TestAppContext};
+    use reve_model::{Address, Changes, FunctionChange};
+
+    use super::ListingPane;
+    use crate::state::testing;
+
+    #[gpui::test]
+    fn only_a_rename_rebuilds_the_layout(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let pane = cx.update(|cx| cx.new(|cx| ListingPane::new(document.clone(), cx)));
+        let rows = |cx: &TestAppContext| cx.read(|cx| pane.read(cx).layout.rows().as_ptr());
+        let built = rows(cx);
+
+        let annotations = Changes {
+            comments: vec![(Address(0x1000), Some("entry".into()))],
+            bookmarks: vec![(Address(0x1004), true)],
+            ..Changes::default()
+        };
+        document.update(cx, |doc, cx| doc.apply(&annotations, cx));
+        assert_eq!(rows(cx), built, "a comment or bookmark keeps the layout");
+
+        let rename = Changes {
+            functions: vec![FunctionChange {
+                entry: Address(0x1010),
+                name: "parse".into(),
+                decompilation: None,
+            }],
+            ..Changes::default()
+        };
+        document.update(cx, |doc, cx| doc.apply(&rename, cx));
+        assert_ne!(rows(cx), built);
+    }
+
+    #[gpui::test]
+    fn the_cursor_row_follows_the_document_with_its_scroll_strategy(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let pane = cx.update(|cx| cx.new(|cx| ListingPane::new(document.clone(), cx)));
+        let pending = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let pane = pane.read(cx);
+                let to = pane.scroll.0.borrow().deferred_scroll_to_item;
+                (pane.cursor_row, to.map(|to| (to.item_index, to.strategy)))
+            })
+        };
+
+        document.update(cx, |doc, cx| doc.go_to(Address(0x1014), cx));
+        assert_eq!(pending(cx), (6, Some((6, ScrollStrategy::Center))));
+
+        document.update(cx, |doc, cx| doc.move_to(Address(0x1004), cx));
+        assert_eq!(pending(cx), (2, Some((2, ScrollStrategy::Nearest))));
     }
 }

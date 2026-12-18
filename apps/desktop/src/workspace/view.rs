@@ -24,7 +24,7 @@ use crate::panes::functions::FunctionsPane;
 use crate::panes::listing::ListingPane;
 use crate::panes::references::ReferencesPane;
 use crate::panes::symbols::SymbolsPane;
-use crate::state::{Document, SessionController};
+use crate::state::{Document, DocumentEvent, SessionController};
 use crate::workspace::commands::{CommandContext, CommandRegistry};
 use crate::workspace::footer::{StatusBar, StatusView};
 use crate::workspace::frame_stats::FrameStats;
@@ -250,11 +250,13 @@ impl WorkspaceView {
                 let functions = cx.new(|cx| FunctionsPane::new(document.clone(), cx));
                 let references = cx.new(|cx| ReferencesPane::new(document.clone(), cx));
                 let bookmarks = cx.new(|cx| BookmarksPane::new(document.clone(), cx));
-                let history = cx.observe(&document, |this, document, cx| {
-                    let doc = document.read(cx);
-                    let (back, forward) = (doc.can_go_back(), doc.can_go_forward());
-                    this.header
-                        .update(cx, |header, cx| header.set_history(back, forward, cx));
+                let history = cx.subscribe(&document, |this, document, event, cx| {
+                    if let DocumentEvent::CursorMoved(_) = event {
+                        let doc = document.read(cx);
+                        let (back, forward) = (doc.can_go_back(), doc.can_go_forward());
+                        this.header
+                            .update(cx, |header, cx| header.set_history(back, forward, cx));
+                    }
                 });
                 if self.focus.is_focused(window) {
                     let focus = document.read(cx).focus_handle();
@@ -651,7 +653,7 @@ mod tests {
     use crate::app::window;
     use crate::dialogs::QuickPicker;
     use crate::panes::listing::ListingPane;
-    use crate::state::Document;
+    use crate::state::{Document, DocumentEvent};
 
     type AppWindow = (AnyWindowHandle, Entity<WorkspaceView>);
 
@@ -780,10 +782,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn streamed_decompilation_fills_document_without_bumping_edits(cx: &mut TestAppContext) {
+    fn streamed_decompilation_fills_the_document_and_announces_only_that(cx: &mut TestAppContext) {
         let app = launch(cx);
         open(cx, &app, "first");
         let doc = finish_analysis(cx, &app);
+        let mut events = cx.events(&doc);
         let streamed = Decompilation::Succeeded {
             signature: "int main(void)".into(),
             lines: Vec::new(),
@@ -793,11 +796,12 @@ mod tests {
                 doc.fill(vec![(Address(0x1000), streamed.clone())], cx);
             });
         });
-        cx.read(|cx| {
-            let doc = doc.read(cx);
-            assert_eq!(doc.function().decompilation, Some(streamed));
-            assert_eq!((doc.filled(), doc.edits()), (1, 0));
-        });
+        cx.read(|cx| assert_eq!(doc.read(cx).function().decompilation, Some(streamed)));
+        assert_eq!(
+            events.try_recv().ok(),
+            Some(DocumentEvent::DecompilationsFilled)
+        );
+        assert!(events.try_recv().is_err(), "nothing else was announced");
     }
 
     #[gpui::test]

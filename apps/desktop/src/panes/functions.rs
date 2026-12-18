@@ -7,7 +7,7 @@ use reve_model::{Address, Decompilation, Function};
 
 use crate::app::theme::ThemeColors;
 use crate::panes::{GUTTER, PaneChrome};
-use crate::state::Document;
+use crate::state::{Document, DocumentEvent};
 
 const TABLE_ROW_HEIGHT: Pixels = px(22.);
 const NAME_COL: Pixels = px(220.);
@@ -16,41 +16,42 @@ const SIZE_COL: Pixels = px(48.);
 pub struct FunctionsPane {
     document: Entity<Document>,
     current: Address,
-    edits: usize,
-    filled: usize,
     scroll: UniformListScrollHandle,
-    _sync: Subscription,
+    _events: Subscription,
 }
 
 impl FunctionsPane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
-        let (current, edits, filled) = {
-            let doc = document.read(cx);
-            (doc.function().entry, doc.edits(), doc.filled())
-        };
         Self {
-            current,
-            edits,
-            filled,
-            _sync: cx.observe(&document, |this, _, cx| this.sync(cx)),
+            current: document.read(cx).function().entry,
+            _events: cx.subscribe(&document, Self::on_document_event),
             document,
             scroll: UniformListScrollHandle::new(),
         }
     }
 
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let doc = self.document.read(cx);
-        let (entry, edits, filled) = (doc.function().entry, doc.edits(), doc.filled());
-        if entry == self.current && edits == self.edits && filled == self.filled {
-            return;
-        }
-        if entry != self.current {
-            let functions = &doc.program().functions;
-            if let Ok(ix) = functions.binary_search_by_key(&entry, |function| function.entry) {
-                self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+    fn on_document_event(
+        &mut self,
+        document: Entity<Document>,
+        event: &DocumentEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DocumentEvent::CursorMoved(_) => {
+                let doc = document.read(cx);
+                let entry = doc.function().entry;
+                if entry == self.current {
+                    return;
+                }
+                let functions = &doc.program().functions;
+                if let Ok(ix) = functions.binary_search_by_key(&entry, |function| function.entry) {
+                    self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+                }
+                self.current = entry;
             }
+            DocumentEvent::FunctionsRenamed | DocumentEvent::DecompilationsFilled => {}
+            DocumentEvent::AnnotationsChanged => return,
         }
-        (self.current, self.edits, self.filled) = (entry, edits, filled);
         cx.notify();
     }
 
@@ -158,5 +159,33 @@ impl Render for FunctionsPane {
                     )
                     .vertical_scrollbar(&self.scroll),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use reve_model::Address;
+
+    use super::FunctionsPane;
+    use crate::state::testing;
+
+    #[gpui::test]
+    fn the_table_scrolls_to_the_cursors_function_when_it_changes(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let pane = cx.update(|cx| cx.new(|cx| FunctionsPane::new(document.clone(), cx)));
+        let pending = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let pane = pane.read(cx);
+                let to = pane.scroll.0.borrow().deferred_scroll_to_item;
+                (pane.current, to.map(|to| to.item_index))
+            })
+        };
+
+        document.update(cx, |doc, cx| doc.move_to(Address(0x1004), cx));
+        assert_eq!(pending(cx), (Address(0x1000), None));
+
+        document.update(cx, |doc, cx| doc.go_to(Address(0x1014), cx));
+        assert_eq!(pending(cx), (Address(0x1010), Some(1)));
     }
 }

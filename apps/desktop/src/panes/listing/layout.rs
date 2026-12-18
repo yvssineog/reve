@@ -58,21 +58,13 @@ impl ListingLayout {
         &self.rows
     }
 
-    pub fn row_of(&self, address: Address) -> Option<usize> {
-        let ix = self
-            .addresses
-            .binary_search_by_key(&address, |&(addr, _)| addr)
-            .ok()?;
-        Some(self.addresses[ix].1)
-    }
-
-    pub fn row_from(&self, address: Address) -> Option<usize> {
+    /// The row of the instruction at `address`, else of the next one, else of the first.
+    pub fn cursor_row(&self, address: Address) -> usize {
         let ix = self.addresses.partition_point(|&(at, _)| at < address);
-        self.addresses.get(ix).map(|&(_, row)| row)
-    }
-
-    pub fn first_instruction_row(&self) -> usize {
-        self.instructions.first().copied().unwrap_or(0)
+        match self.addresses.get(ix) {
+            Some(&(_, row)) => row,
+            None => self.instructions.first().copied().unwrap_or(0),
+        }
     }
 
     pub fn step_from(&self, row: usize, by: isize) -> usize {
@@ -163,12 +155,12 @@ mod tests {
         program.functions[0].instructions[2].address = Address(0x1030);
         let layout = ListingLayout::build(&program);
         for &(address, row) in &layout.addresses {
-            assert_eq!(layout.row_of(address), Some(row), "{:x}", address.0);
+            assert_eq!(layout.cursor_row(address), row, "{:x}", address.0);
         }
         assert_eq!(layout.instructions, [1, 2, 3, 6, 7, 10]);
-        assert_eq!(layout.row_from(Address(0x1002)), Some(2));
-        assert_eq!(layout.row_from(Address(0x1008)), Some(6));
-        assert_eq!(layout.row_from(Address(0x1031)), None);
+        assert_eq!(layout.cursor_row(Address(0x1002)), 2);
+        assert_eq!(layout.cursor_row(Address(0x1008)), 6);
+        assert_eq!(layout.cursor_row(Address(0x1031)), 1);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use reve_model::{Address, Function, Library, LibraryEntry, Program};
 use crate::app::actions::ShowReferencesTo;
 use crate::app::assets::AppAssets;
 use crate::app::theme::ThemeColors;
-use crate::state::Document;
+use crate::state::{Document, DocumentEvent};
 
 const SETTLE_DELAY: Duration = Duration::from_millis(50);
 
@@ -30,54 +30,62 @@ pub struct SymbolsPane {
     tree: Entity<TreeState>,
     leaves: Rc<HashMap<SharedString, SymbolLeaf>>,
     current: Address,
-    edits: usize,
     pending_mark: Option<Task<()>>,
-    _sync: Subscription,
+    _events: Subscription,
 }
 
 impl SymbolsPane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
-        let (items, leaves, entry, edits) = {
+        let (items, leaves, entry) = {
             let doc = document.read(cx);
             let (items, leaves) = SymbolTreeBuilder::build(doc.program(), &HashMap::new());
-            (items, leaves, doc.function().entry, doc.edits())
+            (items, leaves, doc.function().entry)
         };
         let tree = cx.new(|cx| {
             let mut tree = TreeState::new(cx).items(items);
             SymbolTreeBuilder::select_entry(&mut tree, &leaves, entry, cx);
             tree
         });
-        let sync = cx.observe(&document, |this, document, cx| {
-            let doc = document.read(cx);
-            let entry = doc.function().entry;
-            if doc.edits() != this.edits {
-                this.edits = doc.edits();
-                let open = SymbolTreeBuilder::expanded_folders(this.tree.read(cx));
-                let (items, leaves) = SymbolTreeBuilder::build(doc.program(), &open);
-                this.leaves = leaves.into();
-                let marked = this.current;
-                let leaves = &this.leaves;
-                this.tree.update(cx, |tree, cx| {
-                    tree.set_items(items, cx);
-                    SymbolTreeBuilder::select_entry(tree, leaves, marked, cx);
-                });
-            }
-            if entry != this.current {
-                this.current = entry;
-                this.pending_mark = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(SETTLE_DELAY).await;
-                    this.update(cx, |this, cx| this.select_current(cx)).ok();
-                }));
-            }
-        });
+        let events = cx.subscribe(&document, Self::on_document_event);
         Self {
             document,
             tree,
             leaves: leaves.into(),
             current: entry,
-            edits,
             pending_mark: None,
-            _sync: sync,
+            _events: events,
+        }
+    }
+
+    fn on_document_event(
+        &mut self,
+        document: Entity<Document>,
+        event: &DocumentEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = document.read(cx);
+        match event {
+            DocumentEvent::CursorMoved(_) => {
+                let entry = doc.function().entry;
+                if entry != self.current {
+                    self.current = entry;
+                    self.pending_mark = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(SETTLE_DELAY).await;
+                        this.update(cx, |this, cx| this.select_current(cx)).ok();
+                    }));
+                }
+            }
+            DocumentEvent::FunctionsRenamed => {
+                let open = SymbolTreeBuilder::expanded_folders(self.tree.read(cx));
+                let (items, leaves) = SymbolTreeBuilder::build(doc.program(), &open);
+                self.leaves = leaves.into();
+                let (leaves, marked) = (&self.leaves, self.current);
+                self.tree.update(cx, |tree, cx| {
+                    tree.set_items(items, cx);
+                    SymbolTreeBuilder::select_entry(tree, leaves, marked, cx);
+                });
+            }
+            DocumentEvent::AnnotationsChanged | DocumentEvent::DecompilationsFilled => {}
         }
     }
 
@@ -335,14 +343,17 @@ impl SymbolTreeBuilder {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::rc::Rc;
 
     use gpui_kit::base::TreeState;
     use gpui_kit::{AppContext as _, Entity, SharedString, TestAppContext};
     use reve_model::{
-        Address, Function, Import, Imports, Instruction, Library, LibraryEntry, Program, References,
+        Address, Changes, Function, FunctionChange, Import, Imports, Instruction, Library,
+        LibraryEntry, Program, References,
     };
 
-    use super::{SymbolLeaf, SymbolTreeBuilder};
+    use super::{SymbolLeaf, SymbolTreeBuilder, SymbolsPane};
+    use crate::state::testing;
 
     fn function(name: &str, namespace: &[&str], entry: u64) -> Function {
         Function {
@@ -558,6 +569,46 @@ mod tests {
         assert_eq!(
             cx.read(|cx| tree.read(cx).selected_item().map(|item| item.id.clone())),
             Some("00001000".into()),
+        );
+    }
+
+    #[gpui::test]
+    fn only_a_rename_rebuilds_the_tree(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let pane = cx.update(|cx| cx.new(|cx| SymbolsPane::new(document.clone(), cx)));
+        let leaves = |cx: &TestAppContext| cx.read(|cx| pane.read(cx).leaves.clone());
+        let built = leaves(cx);
+
+        let annotations = Changes {
+            comments: vec![(Address(0x1000), Some("entry".into()))],
+            bookmarks: vec![(Address(0x1004), true)],
+            ..Changes::default()
+        };
+        document.update(cx, |doc, cx| doc.apply(&annotations, cx));
+        assert!(
+            Rc::ptr_eq(&built, &leaves(cx)),
+            "a comment or bookmark leaves the tree as built"
+        );
+
+        let rename = Changes {
+            functions: vec![FunctionChange {
+                entry: Address(0x1010),
+                name: "parse".into(),
+                decompilation: None,
+            }],
+            ..Changes::default()
+        };
+        document.update(cx, |doc, cx| doc.apply(&rename, cx));
+        assert!(!Rc::ptr_eq(&built, &leaves(cx)));
+        let tree = cx.read(|cx| pane.read(cx).tree.clone());
+        assert_eq!(
+            shown(cx, &tree),
+            [
+                "Imports Imports/",
+                "Functions Functions/",
+                "  main 00001000",
+                "  parse 00001010",
+            ],
         );
     }
 }

@@ -7,9 +7,9 @@ use reve_model::{Address, Reference, Site};
 
 use crate::app::theme::ThemeColors;
 use crate::panes::{GUTTER, PaneChrome};
-use crate::state::Document;
 use crate::state::document::CHAR_WIDTH;
 use crate::state::format::CodeFormatter;
+use crate::state::{Document, DocumentEvent};
 
 const TABLE_ROW_HEIGHT: Pixels = px(22.);
 const FUNCTION_COL: Pixels = px(220.);
@@ -21,23 +21,21 @@ pub struct ReferencesPane {
     target: Option<Address>,
     rows: Vec<Reference>,
     location_width: Pixels,
-    seen: (Address, usize),
     scroll: UniformListScrollHandle,
-    _sync: Subscription,
+    _events: Subscription,
 }
 
 impl ReferencesPane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
-        let seen = {
-            let doc = document.read(cx);
-            (doc.address(), doc.edits())
-        };
+        let events = cx.subscribe(&document, |_, _, event, cx| match event {
+            DocumentEvent::CursorMoved(_) | DocumentEvent::FunctionsRenamed => cx.notify(),
+            DocumentEvent::AnnotationsChanged | DocumentEvent::DecompilationsFilled => {}
+        });
         Self {
             target: None,
             rows: Vec::new(),
             location_width: px(0.),
-            seen,
-            _sync: cx.observe(&document, |this, _, cx| this.sync(cx)),
+            _events: events,
             document,
             scroll: UniformListScrollHandle::new(),
         }
@@ -69,15 +67,6 @@ impl ReferencesPane {
     pub fn detail(&self, cx: &App) -> Option<SharedString> {
         let target = self.target?;
         Some(format!("to {}", self.document.read(cx).label(target)).into())
-    }
-
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let doc = self.document.read(cx);
-        let seen = (doc.address(), doc.edits());
-        if seen != self.seen {
-            self.seen = seen;
-            cx.notify();
-        }
     }
 
     fn pick(&mut self, from: Address, window: &mut Window, cx: &mut Context<Self>) {
@@ -142,7 +131,7 @@ impl ReferencesPane {
                     .child(reference.kind.name()),
             );
         match code {
-            Some((from, _)) => PaneChrome::pressable(row, from == self.seen.0, colors)
+            Some((from, _)) => PaneChrome::pressable(row, from == doc.address(), colors)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| this.pick(from, window, cx)),
