@@ -1,3 +1,4 @@
+mod edit_file;
 mod edits;
 mod engine;
 mod index;

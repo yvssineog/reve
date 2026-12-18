@@ -1,10 +1,11 @@
-use std::{io, path::PathBuf, sync::Arc};
+use std::{io, sync::Arc};
 
 use reve_model::{
     Address, Changes, Edit, EditError, EngineSession, FunctionChange, ProgramStream, Stopper,
 };
 
 use crate::{
+    edit_file::EditFile,
     edits::EditStore,
     index::ProgramIndex,
     pool::{WorkQueue, WorkerEdit, WorkerPool, WorkerSpawnSpec},
@@ -13,13 +14,14 @@ use crate::{
 
 /// Live decompiler session handling streaming decompilations and persisted edits.
 pub struct DecompilerSession {
+    // First, so its lock is released before a pool that was never streamed joins its workers.
+    file: EditFile,
     spec: WorkerSpawnSpec,
     queue: Arc<WorkQueue>,
     stream: Option<WorkerPool>,
     stopper: Arc<dyn Stopper>,
     edit_worker: Option<WorkerProcess>,
     edit_cursor: usize,
-    edits_path: Option<PathBuf>,
     edits: EditStore,
     index: ProgramIndex,
 }
@@ -29,19 +31,19 @@ impl DecompilerSession {
         spec: WorkerSpawnSpec,
         queue: Arc<WorkQueue>,
         stream: WorkerPool,
-        edits_path: Option<PathBuf>,
+        file: EditFile,
         edits: EditStore,
         index: ProgramIndex,
     ) -> Self {
         let stopper = stream.stopper();
         Self {
+            file,
             spec,
             queue,
             stream: Some(stream),
             stopper,
             edit_worker: None,
             edit_cursor: 0,
-            edits_path,
             edits,
             index,
         }
@@ -69,10 +71,7 @@ impl DecompilerSession {
     }
 
     fn persist_edits(&self) -> Result<(), EditError> {
-        if let Some(path) = &self.edits_path {
-            self.edits.save(path).map_err(EditError::Lost)?;
-        }
-        Ok(())
+        self.file.save(&self.edits).map_err(EditError::Lost)
     }
 
     fn apply_rename(&mut self, entry: Address, name: &str) -> Result<Changes, EditError> {
@@ -192,6 +191,9 @@ impl EngineSession for DecompilerSession {
     }
 
     fn edit(&mut self, edit: &Edit) -> Result<Changes, EditError> {
+        if let Some(refusal) = self.file.refusal() {
+            return Err(refusal);
+        }
         match edit {
             Edit::Rename { entry, name } => self.apply_rename(*entry, name),
             Edit::Comment { address, text } => self.apply_comment(*address, text),

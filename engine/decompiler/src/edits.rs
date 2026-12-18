@@ -7,6 +7,29 @@ use std::{
 use reve_model::{Address, Program};
 use serde::{Deserialize, Serialize};
 
+const VERSION: u32 = 1;
+
+#[derive(Deserialize)]
+struct Header {
+    #[serde(default)]
+    version: u32,
+}
+
+#[derive(Serialize)]
+struct Versioned<'a> {
+    version: u32,
+    #[serde(flatten)]
+    edits: &'a EditStore,
+}
+
+#[derive(Debug)]
+pub(crate) enum LoadError {
+    Unreadable(io::Error),
+    Unparseable(serde_json::Error),
+    /// Written by a later release, whose format this one cannot be trusted to rewrite.
+    Newer(u32),
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 pub(crate) struct EditStore {
     #[serde(default)]
@@ -18,18 +41,29 @@ pub(crate) struct EditStore {
 }
 
 impl EditStore {
-    pub(crate) fn load(path: &Path) -> Self {
-        let Ok(raw) = fs::read_to_string(path) else {
-            return Self::default();
+    /// Empty only when no file exists: any other failure is the caller's to keep from being overwritten.
+    pub(crate) fn load(path: &Path) -> Result<Self, LoadError> {
+        let raw = match fs::read(path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(LoadError::Unreadable(err)),
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let header: Header = serde_json::from_slice(&raw).map_err(LoadError::Unparseable)?;
+        if header.version > VERSION {
+            return Err(LoadError::Newer(header.version));
+        }
+        serde_json::from_slice(&raw).map_err(LoadError::Unparseable)
     }
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self)
+        let versioned = Versioned {
+            version: VERSION,
+            edits: self,
+        };
+        let json = serde_json::to_string_pretty(&versioned)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, json)?;
@@ -102,6 +136,37 @@ mod tests {
     }
 
     #[test]
+    fn load_treats_only_a_missing_file_as_empty() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("demo.json");
+        assert_eq!(EditStore::load(&path).unwrap(), EditStore::default());
+
+        fs::write(&path, r#"{"bookmarks": [4100]}"#).unwrap();
+        let unversioned = EditStore::load(&path).expect("files written before versioning load");
+        assert_eq!(unversioned.bookmarks, BTreeSet::from([4100]));
+
+        unversioned.save(&path).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""version": 1"#)
+        );
+        assert_eq!(EditStore::load(&path).unwrap(), unversioned);
+
+        fs::write(&path, r#"{"bookmarks": [41"#).unwrap();
+        assert!(matches!(
+            EditStore::load(&path),
+            Err(LoadError::Unparseable(_))
+        ));
+        fs::write(&path, r#"{"version": 2, "bookmarks": {}}"#).unwrap();
+        assert!(matches!(EditStore::load(&path), Err(LoadError::Newer(2))));
+        assert!(matches!(
+            EditStore::load(dir.path()),
+            Err(LoadError::Unreadable(_))
+        ));
+    }
+
+    #[test]
     fn migration_moves_edits_once_and_never_replaces_a_newer_copy() {
         let root = tempdir().unwrap();
         let (old, new) = (root.path().join("cache"), root.path().join("data"));
@@ -142,7 +207,7 @@ mod tests {
         edits.bookmarks.insert(0x1004);
         edits.save(&path).unwrap();
 
-        let loaded = EditStore::load(&path);
+        let loaded = EditStore::load(&path).unwrap();
         assert_eq!(loaded, edits);
 
         let mut program = Program {

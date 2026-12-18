@@ -11,7 +11,8 @@ use reve_analysis::{BinaryAnalyzer, ElfError};
 use reve_model::{Address, EngineSession as _, Program, StreamOutcome};
 
 use crate::{
-    edits::{self, EditStore},
+    edit_file::EditFile,
+    edits,
     index::ProgramIndex,
     pool::{WorkQueue, WorkerPool, WorkerSpawnSpec},
     protocol::WorkerPayload,
@@ -197,10 +198,7 @@ impl Engine {
             .edits_dir
             .as_ref()
             .map(|dir| dir.join(format!("{}.json", Self::hex_digest(&program.sha256))));
-        let saved_edits = edits_path
-            .as_deref()
-            .map(EditStore::load)
-            .unwrap_or_default();
+        let (edit_file, saved_edits) = EditFile::open(edits_path);
 
         // Build index before applying edits so restore-on-clear keeps original names and strings.
         let index = ProgramIndex::from_program(&program, &saved_edits);
@@ -231,7 +229,7 @@ impl Engine {
         };
         let stream =
             WorkerPool::start(spec.clone(), Arc::clone(&queue), total, self.config.workers);
-        let session = DecompilerSession::new(spec, queue, stream, edits_path, saved_edits, index);
+        let session = DecompilerSession::new(spec, queue, stream, edit_file, saved_edits, index);
 
         Ok(OpenedProgram { program, session })
     }
@@ -285,11 +283,94 @@ pub(crate) fn test_engine(edits_dir: &Path) -> Option<Engine> {
 
 #[cfg(test)]
 mod tests {
-    use reve_model::Edit;
+    use reve_model::{Edit, EditError};
     use tempfile::tempdir;
 
     use super::*;
     use crate::markup::c_text;
+
+    const BOOKMARK: Edit = Edit::Bookmark {
+        address: Address(0x1000),
+        on: true,
+    };
+
+    /// Bookmarks never reach the worker, so persistence is testable where none is built.
+    fn workerless_engine(edits_dir: &Path) -> Engine {
+        Engine::new(EngineConfig {
+            worker_bin: "missing-worker".into(),
+            sleigh_home: "missing-sleigh".into(),
+            edits_dir: Some(edits_dir.to_path_buf()),
+            workers: 1,
+        })
+    }
+
+    fn edits_path(edits_dir: &Path, program: &Program) -> PathBuf {
+        edits_dir.join(format!("{}.json", Engine::hex_digest(&program.sha256)))
+    }
+
+    #[test]
+    fn second_session_on_a_binary_refuses_edits_until_the_first_closes() {
+        let dir = tempdir().unwrap();
+        let engine = workerless_engine(dir.path());
+        let mut first = engine.open(SAMPLE_ELF).unwrap().session;
+        let mut second = engine.open(SAMPLE_ELF).unwrap().session;
+
+        first
+            .edit(&BOOKMARK)
+            .expect("the first session owns the edits");
+        let Err(EditError::Refused(why)) = second.edit(&BOOKMARK) else {
+            panic!("the second session must refuse edits");
+        };
+        assert!(why.contains("another rêve session"), "{why}");
+
+        drop((first, second));
+        let mut reopened = engine.open(SAMPLE_ELF).unwrap();
+        assert_eq!(reopened.program.bookmarks, [Address(0x1000)]);
+        reopened
+            .session
+            .edit(&BOOKMARK)
+            .expect("the lock was released");
+    }
+
+    #[test]
+    fn unparseable_edits_are_set_aside_not_overwritten() {
+        let dir = tempdir().unwrap();
+        let engine = workerless_engine(dir.path());
+        let path = edits_path(dir.path(), &engine.open(SAMPLE_ELF).unwrap().program);
+        fs::write(&path, "{\"renames\": {\"4198\": \"parse_hea").unwrap();
+
+        let mut opened = engine.open(SAMPLE_ELF).unwrap();
+        assert!(opened.program.bookmarks.is_empty());
+        opened
+            .session
+            .edit(&BOOKMARK)
+            .expect("an empty session accepts edits");
+
+        let kept: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|kept| *kept != path && kept.extension().is_some_and(|ext| ext == "json"))
+            .map(|kept| fs::read_to_string(kept).unwrap())
+            .collect();
+        assert_eq!(kept, ["{\"renames\": {\"4198\": \"parse_hea"]);
+    }
+
+    #[test]
+    fn edits_from_a_newer_version_are_never_overwritten() {
+        let dir = tempdir().unwrap();
+        let engine = workerless_engine(dir.path());
+        let path = edits_path(dir.path(), &engine.open(SAMPLE_ELF).unwrap().program);
+        let newer = "{\"version\": 99, \"renames\": [\"a shape this version cannot read\"]}";
+        fs::write(&path, newer).unwrap();
+
+        let mut session = engine.open(SAMPLE_ELF).unwrap().session;
+        let Err(EditError::Refused(why)) = session.edit(&BOOKMARK) else {
+            panic!("edits must be refused");
+        };
+        assert!(why.contains("newer version"), "{why}");
+        drop(session);
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+    }
 
     #[test]
     #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
