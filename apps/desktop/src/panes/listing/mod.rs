@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use reve_model::Instruction;
 
+use crate::app::notice;
 use crate::app::theme::ThemeColors;
 use crate::panes::listing::comment_editor::CommentEditor;
 use crate::panes::listing::layout::{ListingLayout, ListingRow};
@@ -138,7 +139,8 @@ impl ListingPane {
     fn open_comment(&mut self, _: &Comment, window: &mut Window, cx: &mut Context<Self>) {
         let (address, existing) = {
             let doc = self.document.read(cx);
-            if !doc.session().read(cx).is_ready() {
+            if let Some(why) = doc.session().read(cx).unavailable() {
+                notice::failure(why, window, cx);
                 return;
             }
             let (_, insn) = doc.current_code();
@@ -208,7 +210,7 @@ impl ListingPane {
         match outcome {
             Ok(()) => self.close_comment(window, cx),
             Err(why) => {
-                eprintln!("saving a comment: {why}");
+                notice::failure(why, window, cx);
                 if let Some(editor) = &mut self.comment {
                     editor.unlock(cx);
                 }
@@ -428,9 +430,10 @@ mod tests {
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Context, Entity, ScrollStrategy, TestAppContext, Window,
     };
-    use reve_model::{Address, Changes, EditError, FunctionChange};
+    use reve_model::{Address, Changes, Edit, EditError, FunctionChange};
 
     use super::{Comment, ListingPane};
+    use crate::app::notice;
     use crate::state::Document;
     use crate::state::testing::{self, FakeSession};
 
@@ -493,12 +496,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_comment_saved_during_another_edit_says_so_and_keeps_its_text(cx: &mut TestAppContext) {
+        let listing = show(cx, FakeSession::new(Vec::new()));
+        let rename = Edit::Rename {
+            entry: Address(0x1010),
+            name: "parse".into(),
+        };
+        let renamed = update(cx, &listing, |pane, _, cx| {
+            let document = pane.document.clone();
+            let session = document.read(cx).session().clone();
+            session.update(cx, |session, cx| session.edit(rename, document, cx))
+        });
+
+        type_comment(cx, &listing, "entry point");
+        assert_eq!(
+            notice::shown(cx, listing.0),
+            1,
+            "told that an edit is running"
+        );
+        assert_eq!(editor(cx, &listing), Some(false), "kept open with its text");
+        assert_eq!(comment(cx, &listing), None);
+        drop(renamed);
+
+        update(cx, &listing, |pane, window, cx| {
+            pane.confirm(&Confirm { secondary: false }, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(comment(cx, &listing).as_deref(), Some("entry point"));
+    }
+
+    #[gpui::test]
+    fn a_comment_on_a_closed_session_says_so_instead_of_opening(cx: &mut TestAppContext) {
+        let listing = show(cx, FakeSession::new(Vec::new()));
+
+        update(cx, &listing, |pane, window, cx| {
+            let session = pane.document.read(cx).session().clone();
+            session.update(cx, |session, _| session.close());
+            pane.open_comment(&Comment, window, cx);
+        });
+        assert_eq!(editor(cx, &listing), None);
+        assert_eq!(notice::shown(cx, listing.0), 1);
+    }
+
+    #[gpui::test]
     fn a_comment_that_fails_to_save_stays_open_for_another_try(cx: &mut TestAppContext) {
         let refusal = EditError::Refused("No instruction at 00001000.".into());
         let listing = show(cx, FakeSession::new(vec![Err(refusal)]));
 
         type_comment(cx, &listing, "entry point");
-        cx.run_until_parked();
+        assert_eq!(notice::shown(cx, listing.0), 1, "the refusal is shown");
         assert_eq!(comment(cx, &listing), None);
         assert_eq!(editor(cx, &listing), Some(false), "unlocked again");
 

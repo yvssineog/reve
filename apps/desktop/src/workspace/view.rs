@@ -14,7 +14,7 @@ use crate::app::actions::{
 };
 use crate::app::recent::RecentStore;
 use crate::app::theme::ThemeColors;
-use crate::app::window;
+use crate::app::{notice, window};
 use crate::dialogs::{GoToDialog, QuickPicker, RenameDialog};
 use crate::home::{AnimatedLogo, HomeScreen};
 use crate::panes::PaneChrome;
@@ -24,7 +24,7 @@ use crate::panes::functions::FunctionsPane;
 use crate::panes::listing::ListingPane;
 use crate::panes::references::ReferencesPane;
 use crate::panes::symbols::SymbolsPane;
-use crate::state::{Document, DocumentEvent, SessionController};
+use crate::state::{Document, DocumentEvent, SessionController, SessionLost};
 use crate::workspace::commands::{CommandContext, CommandRegistry};
 use crate::workspace::footer::{StatusBar, StatusView};
 use crate::workspace::frame_stats::FrameStats;
@@ -64,7 +64,7 @@ struct WorkspacePanes {
     references: Entity<ReferencesPane>,
     bookmarks: Entity<BookmarksPane>,
     _history: Subscription,
-    _session: Subscription,
+    _session: [Subscription; 2],
 }
 
 pub struct WorkspaceView {
@@ -94,6 +94,9 @@ impl WorkspaceView {
         })
         .detach();
         RecentStore::refresh(cx);
+        if let Some(why) = cx.global_mut::<RecentStore>().take_load_failure() {
+            notice::failure(format!("Could not load recent binaries: {why}"), window, cx);
+        }
         let mut this = Self {
             focus,
             header: cx.new(|_| HeaderBar::new()),
@@ -146,7 +149,12 @@ impl WorkspaceView {
 
     fn open(&mut self, binary: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = cx.global_mut::<RecentStore>().record(&binary) {
-            eprintln!("could not save recent binary {}: {error}", binary.display());
+            let path = binary.display();
+            notice::failure(
+                format!("Could not add {path} to recent binaries: {error}"),
+                window,
+                cx,
+            );
         }
         RecentStore::refresh(cx);
         let name = SharedString::from(
@@ -234,7 +242,8 @@ impl WorkspaceView {
         let path = workspace.path.clone();
         workspace.analysis = match result {
             Err(error) => {
-                eprintln!("analyzing {}: {error}", path.display());
+                let path = path.display();
+                notice::failure(format!("Could not analyze {path}: {error}"), window, cx);
                 AnalysisState::Failed(error.to_string().into())
             }
             Ok(program) if program.functions.iter().all(|f| f.instructions.is_empty()) => {
@@ -262,9 +271,13 @@ impl WorkspaceView {
                     let focus = document.read(cx).focus_handle();
                     window.focus(&focus, cx);
                 }
+                let lost = cx.subscribe_in(&session, window, |_, _, lost, window, cx| {
+                    let SessionLost(why) = lost;
+                    notice::failure(why.clone(), window, cx);
+                });
                 AnalysisState::Ready(Box::new(WorkspacePanes {
                     document,
-                    _session: cx.observe(&session, |_, _, cx| cx.notify()),
+                    _session: [cx.observe(&session, |_, _, cx| cx.notify()), lost],
                     session,
                     symbols,
                     listing,
@@ -329,10 +342,8 @@ impl WorkspaceView {
             let Some(binary) = paths.into_iter().next() else {
                 return;
             };
-            this.update_in(cx, |_, _, cx| {
-                if let Err(error) = window::open(cx, Some(binary.clone())) {
-                    eprintln!("opening {} in a new window: {error}", binary.display());
-                }
+            this.update_in(cx, |_, window, cx| {
+                Self::open_in_new_window(binary, window, cx)
             })
             .ok();
         })
@@ -355,40 +366,53 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if !action.path.is_file() {
-            eprintln!(
-                "recent binary is no longer available: {}",
-                action.path.display()
-            );
+            let path = action.path.display();
+            notice::failure(format!("{path} is no longer available."), window, cx);
             RecentStore::refresh(cx);
             return;
         }
         if action.in_new_window {
-            if let Err(error) = window::open(cx, Some(action.path.clone())) {
-                eprintln!("opening {} in a new window: {error}", action.path.display());
-            }
+            Self::open_in_new_window(action.path.clone(), window, cx);
         } else {
             self.open(action.path.clone(), window, cx);
+        }
+    }
+
+    fn open_in_new_window(binary: PathBuf, window: &mut Window, cx: &mut App) {
+        if let Err(error) = window::open(cx, Some(binary.clone())) {
+            let path = binary.display();
+            notice::failure(
+                format!("Could not open {path} in a new window: {error}"),
+                window,
+                cx,
+            );
         }
     }
 
     fn on_remove_recent_binary(
         &mut self,
         action: &RemoveRecentBinary,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Err(error) = cx.global_mut::<RecentStore>().remove(&action.path) {
-            eprintln!(
-                "could not remove recent binary {}: {error}",
-                action.path.display()
+            let path = action.path.display();
+            notice::failure(
+                format!("Could not remove {path} from recent binaries: {error}"),
+                window,
+                cx,
             );
         }
         cx.notify();
     }
 
-    fn on_clear_recent(&mut self, _: &ClearRecent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_clear_recent(&mut self, _: &ClearRecent, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = cx.global_mut::<RecentStore>().clear() {
-            eprintln!("could not clear recent binaries: {error}");
+            notice::failure(
+                format!("Could not clear recent binaries: {error}"),
+                window,
+                cx,
+            );
         }
         cx.notify();
     }
@@ -554,12 +578,13 @@ impl WorkspaceView {
                     document.update(cx, Document::forward);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleBookmark, window, cx| {
                 if let Some(document) = this.document() {
                     let saved = document.update(cx, Document::toggle_bookmark);
-                    cx.spawn(async move |_, _| {
+                    cx.spawn_in(window, async move |_, cx| {
                         if let Err(why) = saved.await {
-                            eprintln!("bookmarking: {why}");
+                            cx.update(|window, cx| notice::failure(why, window, cx))
+                                .ok();
                         }
                     })
                     .detach();
@@ -650,15 +675,22 @@ impl Render for WorkspaceView {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window};
-    use reve_model::{Address, Decompilation, Function, Instruction, Program};
+    use reve_decompiler::EngineError;
+    use reve_model::{Address, Decompilation, Edit, EngineSession, Function, Instruction, Program};
 
     use super::{BottomTab, Screen, WorkspaceView};
-    use crate::app::actions::{CloseBinary, ShowReferencesTo, bind_keys};
+    use crate::app::actions::{
+        ClearRecent, CloseBinary, OpenRecentBinary, ShowReferencesTo, ToggleBookmark, bind_keys,
+    };
+    use crate::app::notice;
     use crate::app::recent::RecentStore;
     use crate::app::window;
     use crate::dialogs::QuickPicker;
     use crate::panes::listing::ListingPane;
+    use crate::state::testing::FakeSession;
     use crate::state::{Document, DocumentEvent};
 
     type AppWindow = (AnyWindowHandle, Entity<WorkspaceView>);
@@ -695,12 +727,16 @@ mod tests {
     }
 
     fn launch(cx: &mut TestAppContext) -> AppWindow {
+        launch_with(cx, RecentStore::load(None))
+    }
+
+    fn launch_with(cx: &mut TestAppContext, recent: RecentStore) -> AppWindow {
         cx.update(|cx| {
             gpui_kit::init(cx);
             ListingPane::init(cx);
             QuickPicker::init(cx);
             bind_keys(cx);
-            cx.set_global(RecentStore::load(None));
+            cx.set_global(recent);
             window::open(cx, None).unwrap()
         })
     }
@@ -724,13 +760,21 @@ mod tests {
     }
 
     fn finish_analysis(cx: &mut TestAppContext, app: &AppWindow) -> Entity<Document> {
+        finish_analysis_with(cx, app, None)
+    }
+
+    fn finish_analysis_with(
+        cx: &mut TestAppContext,
+        app: &AppWindow,
+        session: Option<Box<dyn EngineSession>>,
+    ) -> Entity<Document> {
         update(cx, app, |view, window, cx| {
             let generation = view.analysis_generation;
             view.finish_analysis(
                 generation,
                 "demo".into(),
                 Ok(demo_program()),
-                None,
+                session,
                 window,
                 cx,
             );
@@ -808,6 +852,81 @@ mod tests {
             Some(DocumentEvent::DecompilationsFilled)
         );
         assert!(events.try_recv().is_err(), "nothing else was announced");
+    }
+
+    #[gpui::test]
+    fn a_bookmark_requested_during_another_edit_says_so(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        open(cx, &app, "first");
+        let doc = finish_analysis_with(cx, &app, Some(FakeSession::new(Vec::new())));
+        let rename = Edit::Rename {
+            entry: Address(0x1000),
+            name: "start".into(),
+        };
+        let renamed = update(cx, &app, |_, _, cx| {
+            let session = doc.read(cx).session().clone();
+            session.update(cx, |session, cx| session.edit(rename, doc.clone(), cx))
+        });
+
+        cx.dispatch_action(app.0, ToggleBookmark);
+        assert_eq!(notice::shown(cx, app.0), 1);
+        cx.read(|cx| {
+            let doc = doc.read(cx);
+            assert_eq!(
+                doc.label(Address(0x1000)),
+                "start",
+                "the rename went through"
+            );
+            assert!(!doc.is_bookmarked(Address(0x1000)));
+        });
+        drop(renamed);
+    }
+
+    #[gpui::test]
+    fn a_recent_list_that_cannot_be_read_is_reported_in_the_first_window(cx: &mut TestAppContext) {
+        let settings = tempfile::NamedTempFile::new().unwrap();
+        fs::write(settings.path(), r#"{"version": 99, "paths": []}"#).unwrap();
+
+        let app = launch_with(cx, RecentStore::load(Some(settings.path().into())));
+        assert_eq!(notice::shown(cx, app.0), 1);
+    }
+
+    #[gpui::test]
+    fn failures_outside_a_session_are_shown_too(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        assert_eq!(notice::shown(cx, app.0), 0);
+
+        cx.dispatch_action(
+            app.0,
+            OpenRecentBinary {
+                path: "/no/such/binary".into(),
+                in_new_window: false,
+            },
+        );
+        assert_eq!(notice::shown(cx, app.0), 1, "a recent binary that is gone");
+
+        let blocked = tempfile::NamedTempFile::new().unwrap();
+        let settings = blocked.path().join("settings.json");
+        cx.update(|cx| cx.set_global(RecentStore::load(Some(settings))));
+        cx.dispatch_action(app.0, ClearRecent);
+        assert_eq!(
+            notice::shown(cx, app.0),
+            2,
+            "a recent list that cannot be saved"
+        );
+
+        open(cx, &app, "first");
+        assert_eq!(
+            notice::shown(cx, app.0),
+            3,
+            "a binary that cannot be remembered"
+        );
+        update(cx, &app, |view, window, cx| {
+            let generation = view.analysis_generation;
+            let failed = Err(EngineError::Unavailable("Decompiler not found.".into()));
+            view.finish_analysis(generation, "demo".into(), failed, None, window, cx);
+        });
+        assert_eq!(notice::shown(cx, app.0), 4, "an analysis that failed");
     }
 
     #[gpui::test]
