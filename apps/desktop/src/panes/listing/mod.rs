@@ -15,14 +15,12 @@ use gpui_kit::*;
 use reve_model::Instruction;
 
 use crate::app::theme::ThemeColors;
-use crate::panes::listing::comment_editor::{
-    CommentEditor, CommentHooks, CommentOutcome, CommentSubmit,
-};
+use crate::panes::listing::comment_editor::CommentEditor;
 use crate::panes::listing::layout::{ListingLayout, ListingRow};
 use crate::panes::{GUTTER, PaneChrome, ROW_HEIGHT};
 use crate::state::document::CHAR_WIDTH;
 use crate::state::format::{CodeColumns, CodeFormatter, EOL_GAP, XrefSummary};
-use crate::state::{Document, DocumentEvent, SessionController};
+use crate::state::{Document, DocumentEvent, EditOutcome};
 
 const CONTEXT: &str = "Code";
 const KEYS_CONTEXT: &str = "Code && !Input";
@@ -138,24 +136,19 @@ impl ListingPane {
     }
 
     fn open_comment(&mut self, _: &Comment, window: &mut Window, cx: &mut Context<Self>) {
-        let (session, address, existing) = {
+        let (address, existing) = {
             let doc = self.document.read(cx);
-            let session = doc.session().clone();
-            if !session.read(cx).is_ready() {
+            if !doc.session().read(cx).is_ready() {
                 return;
             }
             let (_, insn) = doc.current_code();
-            (session, insn.address, insn.comment.clone())
+            (insn.address, insn.comment.clone())
         };
         let editor = CommentEditor::open(
             self.cursor_row,
             address,
             existing.as_deref(),
-            &session,
-            CommentHooks {
-                on_blur: Self::on_comment_blur,
-                on_session: Self::on_session_update,
-            },
+            Self::on_comment_blur,
             window,
             cx,
         );
@@ -168,53 +161,59 @@ impl ListingPane {
             self.document.update(cx, |doc, cx| doc.follow_cursor(cx));
             return;
         };
+        if editor.is_saving() {
+            return;
+        }
+        let Some(edit) = editor.edit(cx) else {
+            return self.close_comment(window, cx);
+        };
         let document = self.document.clone();
         let session = document.read(cx).session().clone();
-        match editor.submit(document, &session, cx) {
-            CommentSubmit::Busy | CommentSubmit::Saving => {}
-            CommentSubmit::Unchanged => self.cancel(&Cancel, window, cx),
-            CommentSubmit::Failed(why) => eprintln!("saving a comment: {why}"),
-        }
+        let saved = session.update(cx, |session, cx| session.edit(edit, document, cx));
+        let saving = cx.spawn_in(window, async move |this, cx| {
+            let outcome = saved.await;
+            this.update_in(cx, |this, window, cx| {
+                this.on_comment_saved(outcome, window, cx)
+            })
+            .ok();
+        });
+        editor.lock(saving, cx);
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         match &self.comment {
-            Some(editor) if !editor.is_saving() => {
-                self.comment = None;
-                let focus = self.document.read(cx).focus_handle();
-                window.focus(&focus, cx);
-                cx.notify();
-            }
-            Some(_) => {}
+            Some(editor) if editor.is_saving() => {}
+            Some(_) => self.close_comment(window, cx),
             None => cx.propagate(),
         }
+    }
+
+    fn close_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.comment = None;
+        let focus = self.document.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        cx.notify();
     }
 
     fn on_comment_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel(&Cancel, window, cx);
     }
 
-    fn on_session_update(
+    fn on_comment_saved(
         &mut self,
-        session: Entity<SessionController>,
+        outcome: EditOutcome,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let outcome = {
-            let Some(editor) = &mut self.comment else {
-                return;
-            };
-            editor.on_session_status(&session, cx)
-        };
         match outcome {
-            CommentOutcome::Saved => {
-                self.comment = None;
-                let focus = self.document.read(cx).focus_handle();
-                window.focus(&focus, cx);
+            Ok(()) => self.close_comment(window, cx),
+            Err(why) => {
+                eprintln!("saving a comment: {why}");
+                if let Some(editor) = &mut self.comment {
+                    editor.unlock(cx);
+                }
                 cx.notify();
             }
-            CommentOutcome::Failed => cx.notify(),
-            CommentOutcome::Pending => {}
         }
     }
 
@@ -425,11 +424,91 @@ impl Render for ListingPane {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, ScrollStrategy, TestAppContext};
-    use reve_model::{Address, Changes, FunctionChange};
+    use gpui_kit::base::actions::Confirm;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Context, Entity, ScrollStrategy, TestAppContext, Window,
+    };
+    use reve_model::{Address, Changes, EditError, FunctionChange};
 
-    use super::ListingPane;
-    use crate::state::testing;
+    use super::{Comment, ListingPane};
+    use crate::state::Document;
+    use crate::state::testing::{self, FakeSession};
+
+    type Listing = (AnyWindowHandle, Entity<ListingPane>, Entity<Document>);
+
+    fn show(cx: &mut TestAppContext, session: Box<FakeSession>) -> Listing {
+        let document = testing::open_editable(cx, testing::demo_program(), session);
+        let (window, pane) = cx
+            .update(|cx| {
+                gpui_kit::init(cx);
+                ListingPane::init(cx);
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
+                    cx.new(|cx| ListingPane::new(document.clone(), cx))
+                })
+            })
+            .unwrap();
+        (window, pane, document)
+    }
+
+    fn update<R>(
+        cx: &mut TestAppContext,
+        (window, pane, _): &Listing,
+        f: impl FnOnce(&mut ListingPane, &mut Window, &mut Context<ListingPane>) -> R,
+    ) -> R {
+        cx.update_window(*window, |_, window, cx| {
+            pane.update(cx, |pane, cx| f(pane, window, cx))
+        })
+        .unwrap()
+    }
+
+    fn type_comment(cx: &mut TestAppContext, listing: &Listing, text: &str) {
+        update(cx, listing, |pane, window, cx| {
+            pane.open_comment(&Comment, window, cx);
+            let field = pane.comment.as_ref().expect("editor opens").field().clone();
+            field.update(cx, |field, cx| field.set_value(text, window, cx));
+            pane.confirm(&Confirm { secondary: false }, window, cx);
+        });
+    }
+
+    fn editor(cx: &mut TestAppContext, listing: &Listing) -> Option<bool> {
+        update(cx, listing, |pane, _, _| {
+            pane.comment.as_ref().map(|editor| editor.is_saving())
+        })
+    }
+
+    fn comment(cx: &TestAppContext, (_, _, document): &Listing) -> Option<String> {
+        cx.read(|cx| document.read(cx).current_code().1.comment.clone())
+    }
+
+    #[gpui::test]
+    fn a_saved_comment_closes_its_editor(cx: &mut TestAppContext) {
+        let listing = show(cx, FakeSession::new(Vec::new()));
+
+        type_comment(cx, &listing, "entry point");
+        assert_eq!(editor(cx, &listing), Some(true), "locked while saving");
+        cx.run_until_parked();
+
+        assert_eq!(comment(cx, &listing).as_deref(), Some("entry point"));
+        assert_eq!(editor(cx, &listing), None);
+    }
+
+    #[gpui::test]
+    fn a_comment_that_fails_to_save_stays_open_for_another_try(cx: &mut TestAppContext) {
+        let refusal = EditError::Refused("No instruction at 00001000.".into());
+        let listing = show(cx, FakeSession::new(vec![Err(refusal)]));
+
+        type_comment(cx, &listing, "entry point");
+        cx.run_until_parked();
+        assert_eq!(comment(cx, &listing), None);
+        assert_eq!(editor(cx, &listing), Some(false), "unlocked again");
+
+        update(cx, &listing, |pane, window, cx| {
+            pane.confirm(&Confirm { secondary: false }, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(comment(cx, &listing).as_deref(), Some("entry point"));
+        assert_eq!(editor(cx, &listing), None);
+    }
 
     #[gpui::test]
     fn only_a_rename_rebuilds_the_layout(cx: &mut TestAppContext) {

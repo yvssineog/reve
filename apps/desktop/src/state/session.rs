@@ -11,6 +11,19 @@ use crate::state::Document;
 
 const SESSION_LOST: &str = "Engine session lost; reopen the binary to edit it.";
 
+pub type EditOutcome = Result<(), SharedString>;
+
+/// Lets an edit run to its end when the caller stops waiting for the outcome.
+struct Unabandoned(Option<Task<EditOutcome>>);
+
+impl Drop for Unabandoned {
+    fn drop(&mut self) {
+        if let Some(edit) = self.0.take() {
+            edit.detach();
+        }
+    }
+}
+
 enum SessionState {
     Idle(Box<dyn EngineSession>),
     Editing {
@@ -89,23 +102,25 @@ impl SessionController {
         steer
     }
 
+    /// Starts `edit` and resolves with what became of it; the edit finishes even if the task is dropped.
     pub fn edit(
         &mut self,
         edit: Edit,
         document: Entity<Document>,
         cx: &mut Context<Self>,
-    ) -> Result<(), SharedString> {
+    ) -> Task<EditOutcome> {
         let mut session = match mem::replace(&mut self.state, SessionState::Gone) {
             SessionState::Idle(session) => session,
             state => {
                 self.state = state;
-                return Err(match &self.status {
+                // ponytail: one edit at a time, later ones are turned away; queue them here if that grates.
+                return Task::ready(Err(match &self.status {
                     SessionStatus::Editing(_) => "An edit is already in progress.".into(),
                     SessionStatus::Failed(why) => why.clone(),
                     SessionStatus::Ready | SessionStatus::Edited(_) => {
                         "Engine session is not available for edits.".into()
                     }
-                });
+                }));
             }
         };
         self.status = SessionStatus::Editing(Self::describe_pending(&edit));
@@ -120,15 +135,18 @@ impl SessionController {
             let changes = session.edit(&edit);
             (session, edit, changes)
         });
-        cx.spawn(async move |this, cx| {
+        let finished = cx.spawn(async move |this, cx| {
             let (session, edit, changes) = made.await;
             this.update(cx, |this, cx| {
                 this.finish_edit(session, &edit, changes, &document, cx)
             })
-            .ok();
+            .unwrap_or_else(|_| Err(SESSION_LOST.into()))
+        });
+        let mut finished = Unabandoned(Some(finished));
+        cx.spawn(async move |_, _| {
+            let edit = finished.0.as_mut().expect("held until dropped");
+            edit.await
         })
-        .detach();
-        Ok(())
     }
 
     fn mark_lost(&mut self, cx: &mut Context<Self>) {
@@ -150,38 +168,41 @@ impl SessionController {
         changes: Result<Changes, EditError>,
         document: &WeakEntity<Document>,
         cx: &mut Context<Self>,
-    ) {
-        let SessionState::Editing { lost, .. } = self.state else {
-            return;
+    ) -> EditOutcome {
+        let SessionState::Editing { mut lost, .. } = self.state else {
+            return Err(SESSION_LOST.into());
         };
-        let summary = changes.map(|changes| {
-            document
+        let said = match changes {
+            Ok(changes) => Ok(document
                 .update(cx, |doc, cx| {
-                    let summary = Self::describe_result(edit, &changes, doc.program());
+                    let said = Self::describe_result(edit, &changes, doc.program());
                     doc.apply(&changes, cx);
-                    summary
+                    said
                 })
-                .unwrap_or_default()
-        });
-        (self.state, self.status) = match summary {
+                .unwrap_or_default()),
+            Err(EditError::Refused(why)) => Err(SharedString::from(why)),
+            Err(error @ EditError::Lost(_)) => {
+                eprintln!("editing: {error}");
+                lost = true;
+                Err(SESSION_LOST.into())
+            }
+        };
+        (self.state, self.status) = match &said {
             _ if lost => (
                 SessionState::Gone,
                 SessionStatus::Failed(SESSION_LOST.into()),
             ),
-            Ok(lines) => (SessionState::Idle(session), SessionStatus::Edited(lines)),
-            Err(EditError::Refused(why)) => (
+            Ok(lines) => (
                 SessionState::Idle(session),
-                SessionStatus::Failed(why.into()),
+                SessionStatus::Edited(lines.clone()),
             ),
-            Err(error) => {
-                eprintln!("editing: {error}");
-                (
-                    SessionState::Gone,
-                    SessionStatus::Failed(SESSION_LOST.into()),
-                )
-            }
+            Err(why) => (
+                SessionState::Idle(session),
+                SessionStatus::Failed(why.clone()),
+            ),
         };
         cx.notify();
+        said.map(|_| ())
     }
 
     fn function_name(program: &Program, entry: Address) -> &str {
@@ -245,9 +266,170 @@ impl Drop for SessionController {
 
 #[cfg(test)]
 mod tests {
-    use reve_model::{Address, Changes, Decompilation, Edit, Function, FunctionChange, Program};
+    use std::io;
 
-    use super::SessionController;
+    use gpui_kit::{Entity, Task, TestAppContext};
+    use reve_model::{
+        Address, Changes, Decompilation, Edit, EditError, Function, FunctionChange, Program,
+    };
+
+    use super::{EditOutcome, SESSION_LOST, SessionController, SessionStatus};
+    use crate::state::Document;
+    use crate::state::testing::{self, FakeSession};
+
+    const BOOKMARK: Edit = Edit::Bookmark {
+        address: Address(0x1004),
+        on: true,
+    };
+
+    fn rename(name: &str) -> Edit {
+        Edit::Rename {
+            entry: Address(0x1010),
+            name: name.into(),
+        }
+    }
+
+    fn open(cx: &mut TestAppContext, session: Box<FakeSession>) -> Entity<Document> {
+        testing::open_editable(cx, testing::demo_program(), session)
+    }
+
+    type EditTask = Task<EditOutcome>;
+
+    fn request(cx: &mut TestAppContext, document: &Entity<Document>, edit: Edit) -> EditTask {
+        let session = cx.read(|cx| document.read(cx).session().clone());
+        let document = document.clone();
+        session.update(cx, |session, cx| session.edit(edit, document, cx))
+    }
+
+    async fn outcome(_: &mut TestAppContext, requested: EditTask) -> Result<(), String> {
+        requested.await.map_err(|why| why.to_string())
+    }
+
+    fn status(cx: &TestAppContext, document: &Entity<Document>) -> (bool, String) {
+        cx.read(|cx| {
+            let session = document.read(cx).session().read(cx);
+            let said = match session.status() {
+                SessionStatus::Ready => "ready".to_owned(),
+                SessionStatus::Editing(doing) => format!("editing: {doing}"),
+                SessionStatus::Edited(lines) => format!("edited: {}", lines.join("; ")),
+                SessionStatus::Failed(why) => format!("failed: {why}"),
+            };
+            (session.is_ready(), said)
+        })
+    }
+
+    #[gpui::test]
+    async fn an_edit_that_succeeds_changes_the_document(cx: &mut TestAppContext) {
+        let document = open(cx, FakeSession::new(Vec::new()));
+
+        let saved = request(cx, &document, BOOKMARK);
+        assert_eq!(
+            status(cx, &document),
+            (false, "editing: Saving bookmark".into())
+        );
+        assert_eq!(outcome(cx, saved).await, Ok(()));
+
+        assert!(cx.read(|cx| document.read(cx).is_bookmarked(Address(0x1004))));
+        assert_eq!(
+            status(cx, &document),
+            (true, "edited: Bookmarked 00001004".into())
+        );
+    }
+
+    #[gpui::test]
+    async fn a_refused_edit_says_why_and_leaves_the_session_usable(cx: &mut TestAppContext) {
+        let refusal = || EditError::Refused("Function names cannot contain whitespace.".into());
+        let document = open(cx, FakeSession::new(vec![Err(refusal())]));
+
+        let renamed = request(cx, &document, rename("two words"));
+        assert_eq!(outcome(cx, renamed).await, Err(refusal().to_string()));
+        assert_eq!(
+            cx.read(|cx| document.read(cx).label(Address(0x1010))),
+            "helper"
+        );
+        assert_eq!(
+            status(cx, &document),
+            (
+                true,
+                "failed: Function names cannot contain whitespace.".into()
+            )
+        );
+
+        let renamed = request(cx, &document, rename("parse"));
+        assert_eq!(outcome(cx, renamed).await, Ok(()));
+        assert_eq!(
+            cx.read(|cx| document.read(cx).label(Address(0x1010))),
+            "parse"
+        );
+    }
+
+    #[gpui::test]
+    async fn an_edit_that_loses_the_session_fails_and_ends_editing(cx: &mut TestAppContext) {
+        let broken = EditError::Lost(io::Error::other("worker exited"));
+        let document = open(cx, FakeSession::new(vec![Err(broken)]));
+
+        let saved = request(cx, &document, BOOKMARK);
+        assert_eq!(outcome(cx, saved).await, Err(SESSION_LOST.to_owned()));
+        assert_eq!(
+            status(cx, &document),
+            (false, format!("failed: {SESSION_LOST}"))
+        );
+
+        let again = request(cx, &document, BOOKMARK);
+        assert_eq!(outcome(cx, again).await, Err(SESSION_LOST.to_owned()));
+    }
+
+    #[gpui::test]
+    async fn a_session_lost_while_editing_keeps_the_edit_and_ends_editing(cx: &mut TestAppContext) {
+        let document = open(cx, FakeSession::new(Vec::new()));
+
+        let saved = request(cx, &document, BOOKMARK);
+        let session = cx.read(|cx| document.read(cx).session().clone());
+        session.update(cx, |session, cx| session.mark_lost(cx));
+        assert_eq!(outcome(cx, saved).await, Ok(()));
+
+        assert!(cx.read(|cx| document.read(cx).is_bookmarked(Address(0x1004))));
+        assert_eq!(
+            status(cx, &document),
+            (false, format!("failed: {SESSION_LOST}"))
+        );
+    }
+
+    #[gpui::test]
+    fn an_edit_nobody_waits_for_still_finishes(cx: &mut TestAppContext) {
+        let document = open(cx, FakeSession::new(Vec::new()));
+
+        drop(request(cx, &document, BOOKMARK));
+        cx.run_until_parked();
+
+        assert!(cx.read(|cx| document.read(cx).is_bookmarked(Address(0x1004))));
+        assert_eq!(
+            status(cx, &document),
+            (true, "edited: Bookmarked 00001004".into())
+        );
+    }
+
+    #[gpui::test]
+    async fn an_edit_requested_during_another_is_turned_away(cx: &mut TestAppContext) {
+        let fake = FakeSession::new(Vec::new());
+        let asked = fake.asked();
+        let document = open(cx, fake);
+
+        let renamed = request(cx, &document, rename("parse"));
+        let saved = request(cx, &document, BOOKMARK);
+        assert_eq!(
+            outcome(cx, saved).await,
+            Err("An edit is already in progress.".to_owned())
+        );
+        assert_eq!(outcome(cx, renamed).await, Ok(()));
+
+        assert_eq!(*asked.lock().unwrap(), [rename("parse")]);
+        assert!(!cx.read(|cx| document.read(cx).is_bookmarked(Address(0x1004))));
+        assert_eq!(
+            status(cx, &document),
+            (true, "edited: Renamed helper to parse".into())
+        );
+    }
 
     #[test]
     fn renames_report_both_names_and_redecompiled_count() {

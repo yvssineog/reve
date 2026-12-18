@@ -10,7 +10,7 @@ use reve_model::{
 
 use crate::app::theme::ThemeColors;
 use crate::state::format::{CodeFormatter, XrefLink, XrefSummary};
-use crate::state::session::SessionController;
+use crate::state::session::{EditOutcome, SessionController};
 
 pub const CHAR_WIDTH: Pixels = px(7.2);
 
@@ -310,19 +310,14 @@ impl Document {
         }
     }
 
-    pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
-        if !self.session.read(cx).is_ready() {
-            return;
-        }
+    pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) -> Task<EditOutcome> {
         let address = self.cursor;
         let edit = Edit::Bookmark {
             address,
             on: !self.is_bookmarked(address),
         };
         let document = cx.entity();
-        if let Err(why) = self.session.update(cx, |s, cx| s.edit(edit, document, cx)) {
-            eprintln!("bookmarking: {why}");
-        }
+        self.session.update(cx, |s, cx| s.edit(edit, document, cx))
     }
 
     pub fn apply(&mut self, changes: &Changes, cx: &mut Context<Self>) {

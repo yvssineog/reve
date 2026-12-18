@@ -1,10 +1,12 @@
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::io;
+use std::sync::{Arc, Mutex};
 
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use reve_model::{
-    Address, Decompilation, Function, Imports, Instruction, Line, Program, ProgramStream,
-    References, Steer, StreamOutcome, Token, TokenKind,
+    Address, Changes, Decompilation, Edit, EditError, EngineSession, Function, FunctionChange,
+    Imports, Instruction, Line, Program, ProgramStream, References, Steer, Stopper, StreamOutcome,
+    Token, TokenKind,
 };
 
 use crate::state::{Document, SessionController};
@@ -71,6 +73,84 @@ pub fn open(cx: &mut TestAppContext, program: Program) -> Entity<Document> {
         let session = cx.new(|_| SessionController::new(None));
         cx.new(|cx| Document::new(program, session, None, cx))
     })
+}
+
+pub fn open_editable(
+    cx: &mut TestAppContext,
+    program: Program,
+    session: Box<FakeSession>,
+) -> Entity<Document> {
+    cx.update(|cx| {
+        let session = cx.new(|_| SessionController::new(Some(session)));
+        cx.new(|cx| Document::new(program, session, None, cx))
+    })
+}
+
+struct Unstoppable;
+
+impl Stopper for Unstoppable {
+    fn stop(&self) {}
+}
+
+/// An engine session that answers edits from a script, then by doing what was asked.
+pub struct FakeSession {
+    replies: VecDeque<Result<Changes, EditError>>,
+    asked: Arc<Mutex<Vec<Edit>>>,
+}
+
+impl FakeSession {
+    pub fn new(replies: Vec<Result<Changes, EditError>>) -> Box<Self> {
+        Box::new(Self {
+            replies: replies.into(),
+            asked: Arc::default(),
+        })
+    }
+
+    /// The edits that reached the engine, shared so a test can read them after handing the session over.
+    pub fn asked(&self) -> Arc<Mutex<Vec<Edit>>> {
+        self.asked.clone()
+    }
+
+    fn carry_out(edit: &Edit) -> Changes {
+        match edit.clone() {
+            Edit::Rename { entry, name } => Changes {
+                functions: vec![FunctionChange {
+                    entry,
+                    name,
+                    decompilation: None,
+                }],
+                ..Changes::default()
+            },
+            Edit::Comment { address, text } => Changes {
+                comments: vec![(address, (!text.is_empty()).then_some(text))],
+                ..Changes::default()
+            },
+            Edit::Bookmark { address, on } => Changes {
+                bookmarks: vec![(address, on)],
+                ..Changes::default()
+            },
+        }
+    }
+}
+
+impl EngineSession for FakeSession {
+    fn updates(&mut self) -> Option<Box<dyn ProgramStream>> {
+        None
+    }
+
+    fn edit(&mut self, edit: &Edit) -> Result<Changes, EditError> {
+        self.asked.lock().unwrap().push(edit.clone());
+        let scripted = self.replies.pop_front();
+        scripted.unwrap_or_else(|| Ok(Self::carry_out(edit)))
+    }
+
+    fn stopper(&self) -> Arc<dyn Stopper> {
+        Arc::new(Unstoppable)
+    }
+
+    fn close(self: Box<Self>) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 struct Unsteered;

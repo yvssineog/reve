@@ -556,7 +556,13 @@ impl WorkspaceView {
             }))
             .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| {
                 if let Some(document) = this.document() {
-                    document.update(cx, Document::toggle_bookmark);
+                    let saved = document.update(cx, Document::toggle_bookmark);
+                    cx.spawn(async move |_, _| {
+                        if let Err(why) = saved.await {
+                            eprintln!("bookmarking: {why}");
+                        }
+                    })
+                    .detach();
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowReferences, _, cx| {

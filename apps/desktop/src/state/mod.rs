@@ -5,4 +5,4 @@ pub mod session;
 pub mod testing;
 
 pub use document::{Document, DocumentEvent};
-pub use session::{SessionController, SessionStatus};
+pub use session::{EditOutcome, SessionController, SessionStatus};
