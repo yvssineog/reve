@@ -11,7 +11,7 @@ use reve_analysis::{BinaryAnalyzer, ElfError};
 use reve_model::{Address, EngineSession as _, Program, StreamOutcome};
 
 use crate::{
-    edits::EditStore,
+    edits::{self, EditStore},
     index::ProgramIndex,
     pool::{WorkQueue, WorkerPool, WorkerSpawnSpec},
     protocol::WorkerPayload,
@@ -63,9 +63,20 @@ pub struct EngineConfig {
 
 impl EngineConfig {
     pub fn discover() -> Option<Self> {
+        let edits_in = |base: PathBuf| base.join("reve").join("edits");
+        let config = Self::with_edits_dir(dirs::data_local_dir().map(edits_in))?;
+        // Edits used to live in the cache directory, where clearing caches deleted them.
+        if let (Some(cache), Some(edits_dir)) = (dirs::cache_dir(), &config.edits_dir)
+            && let Err(err) = edits::migrate_dir(&edits_in(cache), edits_dir)
+        {
+            eprintln!("moving edits out of the cache directory: {err}");
+        }
+        Some(config)
+    }
+
+    fn with_edits_dir(edits_dir: Option<PathBuf>) -> Option<Self> {
         let worker_bin = Self::find_worker_bin()?;
         let sleigh_home = Self::find_sleigh_home()?;
-        let edits_dir = dirs::cache_dir().map(|c| c.join("reve").join("edits"));
         let workers = thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
@@ -261,13 +272,13 @@ pub(crate) const SAMPLE_ELF: &str = concat!(
 /// `None` after one stderr line when the worker is not built here; a failure under `CI`.
 #[cfg(test)]
 pub(crate) fn test_engine(edits_dir: &Path) -> Option<Engine> {
-    let Some(mut config) = EngineConfig::discover() else {
+    // Not `discover`: that would move the developer's real edits out of their cache directory.
+    let Some(mut config) = EngineConfig::with_edits_dir(Some(edits_dir.to_path_buf())) else {
         let why = "decompiler worker or SLEIGH specs not found; run scripts/bootstrap.py";
         assert!(env::var_os("CI").is_none(), "{why}");
         eprintln!("skipping worker-backed test: {why}");
         return None;
     };
-    config.edits_dir = Some(edits_dir.to_path_buf());
     config.workers = 2;
     Some(Engine::new(config))
 }

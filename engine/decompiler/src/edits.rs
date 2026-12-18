@@ -54,12 +54,82 @@ impl EditStore {
     }
 }
 
+/// Moves edit files from `old` into `new`, keeping the newer copy when both hold a binary's edits.
+pub(crate) fn migrate_dir(old: &Path, new: &Path) -> io::Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    let entries = match fs::read_dir(old) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    fs::create_dir_all(new)?;
+    for entry in entries {
+        let from = entry?.path();
+        if from.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let to = new.join(from.file_name().expect("directory entries are named"));
+        let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified());
+        if let Ok(kept) = modified(&to)
+            && kept >= modified(&from)?
+        {
+            continue;
+        }
+        // The cache and data directories can sit on different filesystems, where rename fails.
+        fs::rename(&from, &to)
+            .or_else(|_| fs::copy(&from, &to).and_then(|_| fs::remove_file(&from)))?;
+    }
+    let _ = fs::remove_dir(old);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use reve_model::{Function, Imports, Instruction, References};
     use tempfile::tempdir;
 
     use super::*;
+
+    fn write_at(path: &Path, text: &str, seconds: u64) {
+        fs::write(path, text).unwrap();
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    #[test]
+    fn migration_moves_edits_once_and_never_replaces_a_newer_copy() {
+        let root = tempdir().unwrap();
+        let (old, new) = (root.path().join("cache"), root.path().join("data"));
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        write_at(&old.join("only-old.json"), "only old", 100);
+        write_at(&old.join("new-is-newer.json"), "stale", 100);
+        write_at(&new.join("new-is-newer.json"), "current", 200);
+        write_at(&old.join("old-is-newer.json"), "current", 200);
+        write_at(&new.join("old-is-newer.json"), "stale", 100);
+        write_at(&old.join("half-written.json.tmp"), "junk", 100);
+
+        let read = |dir: &Path, name: &str| fs::read_to_string(dir.join(name)).ok();
+        for _ in 0..2 {
+            migrate_dir(&old, &new).unwrap();
+            assert_eq!(read(&new, "only-old.json").as_deref(), Some("only old"));
+            assert_eq!(read(&old, "only-old.json"), None);
+            assert_eq!(read(&new, "new-is-newer.json").as_deref(), Some("current"));
+            assert_eq!(read(&old, "new-is-newer.json").as_deref(), Some("stale"));
+            assert_eq!(read(&new, "old-is-newer.json").as_deref(), Some("current"));
+            assert_eq!(read(&old, "old-is-newer.json"), None);
+            assert_eq!(read(&new, "half-written.json.tmp"), None);
+        }
+
+        migrate_dir(&new, &new).unwrap();
+        assert_eq!(read(&new, "only-old.json").as_deref(), Some("only old"));
+        migrate_dir(&root.path().join("never-existed"), &new).unwrap();
+    }
 
     #[test]
     fn edit_store_round_trips_and_applies_to_program() {
