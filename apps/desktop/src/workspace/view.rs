@@ -675,11 +675,13 @@ impl Render for WorkspaceView {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, io};
 
     use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window};
     use reve_decompiler::EngineError;
-    use reve_model::{Address, Decompilation, Edit, EngineSession, Function, Instruction, Program};
+    use reve_model::{
+        Address, Decompilation, Edit, EditError, EngineSession, Function, Instruction, Program,
+    };
 
     use super::{BottomTab, Screen, WorkspaceView};
     use crate::app::actions::{
@@ -880,6 +882,25 @@ mod tests {
             assert!(!doc.is_bookmarked(Address(0x1000)));
         });
         drop(renamed);
+    }
+
+    #[gpui::test]
+    fn a_session_lost_by_an_edit_nobody_waits_for_is_still_reported(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        open(cx, &app, "first");
+        let broken = EditError::Lost(io::Error::other("worker exited"));
+        let doc = finish_analysis_with(cx, &app, Some(FakeSession::new(vec![Err(broken)])));
+        assert_eq!(notice::shown(cx, app.0), 0);
+
+        update(cx, &app, |_, _, cx| {
+            let session = doc.read(cx).session().clone();
+            let bookmark = Edit::Bookmark {
+                address: Address(0x1000),
+                on: true,
+            };
+            drop(session.update(cx, |session, cx| session.edit(bookmark, doc.clone(), cx)));
+        });
+        assert_eq!(notice::shown(cx, app.0), 1);
     }
 
     #[gpui::test]
