@@ -5,6 +5,12 @@ updates:
     schedule:
       interval: weekly
     groups:
+      # First match wins. These two sets break the build on their own, so a red bump
+      # there no longer holds back everything else.
+      gpui:
+        patterns: ["gpui*", "resvg", "image"]
+      elf:
+        patterns: ["object", "gimli", "cpp_demangle", "iced-x86"]
       cargo:
         patterns: ["*"]
   - package-ecosystem: github-actions
