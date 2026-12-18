@@ -33,7 +33,9 @@ impl GoToDialog {
     fn sections(document: &Entity<Document>, query: &str, cx: &App) -> Vec<PickerSection> {
         let colors = ThemeColors::of(cx);
         let doc = document.read(cx);
+        let explicit = query.starts_with("0x");
         let address_rows: Vec<PickerRow> = Self::parse_address(query)
+            .filter(|&address| explicit || doc.spans(address))
             .and_then(|address| doc.at_or_after(address))
             .map(|(function, instruction)| PickerRow {
                 icon: AppAssets::icon("cpu-duotone", PICKER_GLYPH).text_color(colors.mnemonic),
@@ -48,6 +50,13 @@ impl GoToDialog {
             Self::matching_functions(&doc.program().functions, query),
             Self::matching_imports(doc.program(), query),
         );
+        let named_first = !explicit
+            && named.first().is_some_and(|function| {
+                function
+                    .name
+                    .to_lowercase()
+                    .starts_with(&query.to_lowercase())
+            });
         let function_rows = named
             .into_iter()
             .map(|function| PickerRow {
@@ -72,7 +81,7 @@ impl GoToDialog {
                 pick: Self::show_references(document, to),
             })
             .collect();
-        vec![
+        let mut sections = vec![
             PickerSection {
                 heading: "Address",
                 rows: address_rows,
@@ -85,7 +94,11 @@ impl GoToDialog {
                 heading: "Imports",
                 rows: import_rows,
             },
-        ]
+        ];
+        if named_first {
+            sections.swap(0, 1);
+        }
+        sections
     }
 
     fn balance_results<F, I>(
@@ -168,11 +181,14 @@ impl GoToDialog {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{AppContext as _, Empty, Entity, TestAppContext, WindowOptions};
     use reve_model::{
         Address, Function, Import, Imports, Instruction, Library, LibraryEntry, Program, References,
     };
 
     use super::GoToDialog;
+    use crate::dialogs::QuickPicker;
+    use crate::state::{Document, SessionController};
 
     fn function(name: &str, entry: u64, code: bool) -> Function {
         let instruction = Instruction {
@@ -278,6 +294,96 @@ mod tests {
             lengths(GoToDialog::balance_results(8, vec![0; 3], vec![0; 20])),
             (3, 5)
         );
+    }
+
+    fn open(cx: &mut TestAppContext, functions: Vec<Function>) -> Entity<Document> {
+        let program = Program {
+            name: "demo".into(),
+            architecture: "x86:LE:64:default".into(),
+            functions,
+            bookmarks: Vec::new(),
+            references: References::default(),
+            imports: Imports::default(),
+            sha256: [0; 32],
+            start: None,
+        };
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            QuickPicker::init(cx);
+            let session = cx.new(|_| SessionController::new(None));
+            cx.new(|cx| Document::new(program, session, None, cx))
+        })
+    }
+
+    fn offered(cx: &TestAppContext, document: &Entity<Document>, query: &str) -> Vec<String> {
+        cx.read(|cx| {
+            GoToDialog::sections(document, query, cx)
+                .iter()
+                .flat_map(|section| &section.rows)
+                .map(|row| row.label.to_string())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn typing_a_hex_looking_name_and_enter_goes_to_that_function(cx: &mut TestAppContext) {
+        let document = open(
+            cx,
+            vec![
+                function("main", 0x1000, true),
+                function("add", 0x1010, true),
+            ],
+        );
+        let (window, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
+            })
+            .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            GoToDialog::open(document.clone(), window, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.simulate_input(window, "add");
+        cx.simulate_keystrokes(window, "enter");
+
+        assert_eq!(
+            cx.read(|cx| document.read(cx).address()),
+            Address(0x1010),
+            "Enter on `add` lands on the function, not on the first instruction"
+        );
+    }
+
+    #[gpui::test]
+    fn bare_hex_is_an_address_only_inside_the_program(cx: &mut TestAppContext) {
+        let low = open(
+            cx,
+            vec![
+                function("main", 0x0a00, true),
+                function("add", 0x0b00, true),
+                function("tail", 0x0c00, true),
+            ],
+        );
+        assert_eq!(offered(cx, &low, "add"), ["add", "00000b00"]);
+        assert_eq!(offered(cx, &low, "ad0"), ["00000b00"]);
+        assert_eq!(offered(cx, &low, "0xadd"), ["00000b00"]);
+        assert_eq!(offered(cx, &low, "f"), Vec::<String>::new());
+        assert_eq!(offered(cx, &low, "0xf"), ["00000a00"]);
+        assert_eq!(offered(cx, &low, "c01"), Vec::<String>::new());
+
+        let high = open(
+            cx,
+            vec![
+                function("main", 0x1000, true),
+                function("add", 0x1010, true),
+                function("badge", 0x1020, true),
+            ],
+        );
+        assert_eq!(offered(cx, &high, "add"), ["add"]);
+        assert_eq!(offered(cx, &high, "bad"), ["badge"]);
+        assert_eq!(offered(cx, &high, "1010"), ["00001010"]);
+        assert_eq!(offered(cx, &high, "101c"), ["00001020"]);
     }
 
     #[test]

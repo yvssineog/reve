@@ -191,6 +191,14 @@ impl Document {
         Some((func, &func.instructions[i_ix]))
     }
 
+    /// Whether `address` lies between the first and the last instruction.
+    pub fn spans(&self, address: Address) -> bool {
+        match (self.addresses.first(), self.addresses.last()) {
+            (Some(&(first, ..)), Some(&(last, ..))) => (first..=last).contains(&address),
+            _ => false,
+        }
+    }
+
     pub fn current_code(&self) -> (&Function, &Instruction) {
         self.at(self.cursor)
             .expect("document cursor points to a valid instruction")
