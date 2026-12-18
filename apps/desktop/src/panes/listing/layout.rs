@@ -176,8 +176,11 @@ mod tests {
         let mut program = demo_program();
         program.functions[1].plate = Some("helper".into());
         program.functions[1].signature = Some(Signature {
-            head: "void ".into(),
-            parameters: String::new(),
+            thunk: false,
+            noreturn: false,
+            return_type: Some("void".into()),
+            convention: None,
+            parameters: None,
         });
         let layout = ListingLayout::build(&program);
         assert_eq!(

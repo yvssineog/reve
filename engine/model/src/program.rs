@@ -1,4 +1,4 @@
-use crate::{Address, Changes, Decompilation, Import, Imports, References};
+use crate::{Address, Changes, Decompilation, Import, Imports, References, Signature};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Program {
@@ -22,12 +22,6 @@ pub struct Function {
     pub plate: Option<String>,
     pub signature: Option<Signature>,
     pub decompilation: Option<Decompilation>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Signature {
-    pub head: String,
-    pub parameters: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

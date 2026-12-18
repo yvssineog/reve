@@ -161,12 +161,12 @@ private:
     ghidra::Funcdata *fd = fsym->getFunction();
     if (fd == nullptr) return;
 
-    if ((fn.flags & 1u) != 0) {
+    if ((fn.flags & FUNC_NORETURN) != 0) {
       fd->getFuncProto().setNoReturn(true);
     }
-    if ((fn.flags & 8u) != 0) {
+    if ((fn.flags & FUNC_HAS_PROTO) != 0) {
       ghidra::PrototypePieces pieces;
-      pieces.model = ((fn.flags & 4u) != 0 && arch_->hasModel("__thiscall"))
+      pieces.model = ((fn.flags & FUNC_THISCALL) != 0 && arch_->hasModel("__thiscall"))
                          ? arch_->getModel("__thiscall")
                          : arch_->defaultfp;
       pieces.name = fn.name;
@@ -177,15 +177,15 @@ private:
         pieces.innames.push_back(p.name);
       }
       pieces.firstVarArgSlot =
-          (fn.flags & 16u) != 0 ? static_cast<ghidra::int4>(pieces.intypes.size()) : -1;
+          (fn.flags & FUNC_VARARGS) != 0 ? static_cast<ghidra::int4>(pieces.intypes.size()) : -1;
       fd->getFuncProto().setPieces(pieces);
       if (!lock_out) {
         fd->getFuncProto().setOutputLock(false);
       }
-      if ((fn.flags & 1u) != 0) {
+      if ((fn.flags & FUNC_NORETURN) != 0) {
         fd->getFuncProto().setNoReturn(true);
       }
-    } else if ((fn.flags & 4u) != 0 && arch_->hasModel("__thiscall")) {
+    } else if ((fn.flags & FUNC_THISCALL) != 0 && arch_->hasModel("__thiscall")) {
       fd->getFuncProto().setModel(arch_->getModel("__thiscall"));
     }
   }

@@ -1,10 +1,34 @@
+use reve_model::{CallingConvention, Parameter, ParameterList};
+
 pub(super) struct LibcSignatures;
 
 impl LibcSignatures {
     pub(super) fn lookup(
         name: &str,
         is_thunk: bool,
-    ) -> Option<(&'static str, &'static str, &'static str)> {
+    ) -> Option<(&'static str, Option<CallingConvention>, ParameterList)> {
+        let (return_type, convention, parameters) = Self::entry(name, is_thunk)?;
+        let convention = (convention == "__stdcall").then_some(CallingConvention::Stdcall);
+        Some((return_type, convention, Self::parameters(parameters)))
+    }
+
+    /// The table spells a list as `type name` items, a trailing `...` for varargs, or `void`.
+    fn parameters(list: &str) -> ParameterList {
+        let mut parameters = ParameterList::default();
+        for item in list.split(", ") {
+            if item == "..." {
+                parameters.varargs = true;
+            } else if let Some((ty, name)) = item.rsplit_once(' ') {
+                parameters.items.push(Parameter {
+                    ty: ty.to_owned(),
+                    name: name.to_owned(),
+                });
+            }
+        }
+        parameters
+    }
+
+    fn entry(name: &str, is_thunk: bool) -> Option<(&'static str, &'static str, &'static str)> {
         if !is_thunk {
             return match name {
                 "_init" => Some(("int", "__stdcall", "EVP_PKEY_CTX * ctx")),
@@ -109,5 +133,59 @@ impl LibcSignatures {
             )),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(items: &[(&str, &str)], varargs: bool) -> ParameterList {
+        ParameterList {
+            items: items
+                .iter()
+                .map(|&(ty, name)| Parameter {
+                    ty: ty.into(),
+                    name: name.into(),
+                })
+                .collect(),
+            varargs,
+        }
+    }
+
+    #[test]
+    fn table_lists_convert_to_typed_parameters() {
+        assert_eq!(
+            LibcSignatures::lookup("printf", true),
+            Some(("int", None, list(&[("char *", "__format")], true)))
+        );
+        assert_eq!(
+            LibcSignatures::lookup("getchar", true),
+            Some(("int", None, ParameterList::default()))
+        );
+        assert_eq!(
+            LibcSignatures::lookup("strtol", true),
+            Some((
+                "long",
+                None,
+                list(
+                    &[
+                        ("char *", "__nptr"),
+                        ("char * *", "__endptr"),
+                        ("int", "__base")
+                    ],
+                    false
+                )
+            ))
+        );
+        assert_eq!(
+            LibcSignatures::lookup("_init", false),
+            Some((
+                "int",
+                Some(CallingConvention::Stdcall),
+                list(&[("EVP_PKEY_CTX *", "ctx")], false)
+            ))
+        );
+        assert_eq!(LibcSignatures::lookup("printf", false), None);
     }
 }

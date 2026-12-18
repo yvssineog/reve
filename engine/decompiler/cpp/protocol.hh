@@ -15,6 +15,12 @@ constexpr uint8_t CMD_COMMENT = 3;
 constexpr uint8_t STATUS_OK = 1;
 constexpr uint8_t STATUS_ERR = 2;
 
+constexpr uint8_t FUNC_NORETURN = 0x01;
+constexpr uint8_t FUNC_THUNK = 0x02;
+constexpr uint8_t FUNC_THISCALL = 0x04;
+constexpr uint8_t FUNC_HAS_PROTO = 0x08;
+constexpr uint8_t FUNC_VARARGS = 0x10;
+
 struct Segment {
   uint64_t vaddr = 0;
   uint64_t mem_size = 0;
@@ -34,7 +40,6 @@ struct ParamInit {
 
 struct FuncInit {
   uint64_t entry = 0;
-  // Bits: 0=noreturn, 1=thunk, 2=thiscall, 3=has_proto, 4=varargs.
   uint8_t flags = 0;
   std::vector<std::string> ns;
   std::string name;
@@ -118,7 +123,7 @@ public:
         if (!readString(part)) return false;
       }
       if (!readString(fn.name)) return false;
-      if ((fn.flags & 8u) != 0) {
+      if ((fn.flags & FUNC_HAS_PROTO) != 0) {
         uint32_t param_len = 0;
         if (!readString(fn.ret_type) || !readU32(param_len)) return false;
         fn.params.resize(param_len);

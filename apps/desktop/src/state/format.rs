@@ -98,8 +98,7 @@ impl CodeFormatter {
             .signature
             .as_ref()
             .map_or_else(String::new, |signature| {
-                let name = Self::simplify_templates(&function.name);
-                format!("{}{name}({})", signature.head, signature.parameters)
+                signature.declaration(&Self::simplify_templates(&function.name))
             })
     }
 
@@ -182,7 +181,10 @@ impl CodeFormatter {
 #[cfg(test)]
 mod tests {
     use gpui_kit::{Hsla, TestAppContext, white};
-    use reve_model::{Address, Function, Imports, Instruction, Program, References, Signature};
+    use reve_model::{
+        Address, CallingConvention, Function, Imports, Instruction, Parameter, ParameterList,
+        Program, References, Signature,
+    };
 
     use super::{CodeColumns, CodeFormatter};
     use crate::app::theme::ThemeColors;
@@ -212,6 +214,30 @@ mod tests {
         }
     }
 
+    fn signature(
+        thunk: bool,
+        return_type: Option<&str>,
+        convention: Option<CallingConvention>,
+        parameters: Option<&[(&str, &str)]>,
+    ) -> Signature {
+        Signature {
+            thunk,
+            noreturn: false,
+            return_type: return_type.map(str::to_owned),
+            convention,
+            parameters: parameters.map(|items| ParameterList {
+                items: items
+                    .iter()
+                    .map(|&(ty, name)| Parameter {
+                        ty: ty.into(),
+                        name: name.into(),
+                    })
+                    .collect(),
+                varargs: false,
+            }),
+        }
+    }
+
     #[test]
     fn templates_simplify_past_ten_utf16_units() {
         let cases = [
@@ -235,23 +261,38 @@ mod tests {
     #[test]
     fn signatures_format_head_simplified_name_and_params() {
         let cases = [
-            ("int __stdcall ", "_init", "EVP_PKEY_CTX * ctx"),
-            ("undefined ", "FUN_004043c0", ""),
-            ("thunk void * ", "operator.new[]", "ulong param_1"),
-            ("thunk undefined ", "put", "char param_1"),
             (
-                "basic_ostream<> * ",
-                "operator<<<char,std::char_traits<char>>",
-                "basic_ostream<> * param_1, char * param_2",
+                "_init",
+                signature(
+                    false,
+                    Some("int"),
+                    Some(CallingConvention::Stdcall),
+                    Some(&[("EVP_PKEY_CTX *", "ctx")]),
+                ),
             ),
-            ("void ", "_fini", "void"),
+            ("FUN_004043c0", signature(false, None, None, None)),
+            (
+                "operator.new[]",
+                signature(true, Some("void *"), None, Some(&[("ulong", "param_1")])),
+            ),
+            (
+                "put",
+                signature(true, None, None, Some(&[("char", "param_1")])),
+            ),
+            (
+                "operator<<<char,std::char_traits<char>>",
+                signature(
+                    false,
+                    Some("basic_ostream<> *"),
+                    None,
+                    Some(&[("basic_ostream<> *", "param_1"), ("char *", "param_2")]),
+                ),
+            ),
+            ("_fini", signature(false, Some("void"), None, Some(&[]))),
         ];
-        let shown = cases.map(|(head, name, parameters)| {
+        let shown = cases.map(|(name, signature)| {
             let mut f = function(name, 0x1000, Vec::new());
-            f.signature = Some(Signature {
-                head: head.into(),
-                parameters: parameters.into(),
-            });
+            f.signature = Some(signature);
             CodeFormatter::signature(&f)
         });
         assert_eq!(

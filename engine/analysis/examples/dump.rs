@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let signature = function
             .signature
             .as_ref()
-            .map(|signature| format!("{}{}", signature.head, signature.parameters));
+            .map(|signature| format!("{}{}", signature.head(), signature.parameter_text()));
         writeln!(
             out,
             "fn {:08x} size={} name={:?} namespace={:?} signature={:?} plate={:?}",

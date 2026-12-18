@@ -4,7 +4,7 @@ use std::{
 };
 
 use reve_analysis::ElfImage;
-use reve_model::{Address, Program, Signature};
+use reve_model::{Address, CallingConvention, Function, Program};
 
 use crate::{edits::EditStore, index::ProgramIndex};
 
@@ -14,11 +14,11 @@ pub(crate) const CMD_RENAME: u8 = 2;
 pub(crate) const CMD_COMMENT: u8 = 3;
 pub(crate) const STATUS_OK: u8 = 1;
 
-struct FuncProtoInit {
-    ret_type: String,
-    params: Vec<(String, String)>,
-    varargs: bool,
-}
+const FUNC_NORETURN: u8 = 0x01;
+const FUNC_THUNK: u8 = 0x02;
+const FUNC_THISCALL: u8 = 0x04;
+const FUNC_HAS_PROTO: u8 = 0x08;
+const FUNC_VARARGS: u8 = 0x10;
 
 #[derive(Clone, Debug)]
 pub(crate) struct WorkerPayload {
@@ -53,38 +53,7 @@ impl WorkerPayload {
 
         Self::write_u32_vec(&mut buf, program.functions.len() as u32);
         for func in &program.functions {
-            let sig_head = func.signature.as_ref().map_or("", |s| s.head.as_str());
-            let is_thunk = sig_head.starts_with("thunk ");
-            let is_thiscall = sig_head.contains("__thiscall ");
-            let is_noreturn = sig_head.contains("noreturn ");
-            let proto = is_thunk
-                .then(|| func.signature.as_ref().and_then(Self::parse_thunk_proto))
-                .flatten();
-
-            let mut flags =
-                u8::from(is_noreturn) | (u8::from(is_thunk) << 1) | (u8::from(is_thiscall) << 2);
-            if let Some(p) = &proto {
-                flags |= 8;
-                if p.varargs {
-                    flags |= 16;
-                }
-            }
-
-            Self::write_u64_vec(&mut buf, func.entry.0);
-            buf.push(flags);
-            Self::write_u32_vec(&mut buf, func.namespace.len() as u32);
-            for ns in &func.namespace {
-                Self::write_str_vec(&mut buf, ns);
-            }
-            Self::write_str_vec(&mut buf, &func.name);
-            if let Some(p) = proto {
-                Self::write_str_vec(&mut buf, &p.ret_type);
-                Self::write_u32_vec(&mut buf, p.params.len() as u32);
-                for (ty, name) in &p.params {
-                    Self::write_str_vec(&mut buf, ty);
-                    Self::write_str_vec(&mut buf, name);
-                }
-            }
+            Self::write_function(&mut buf, func);
         }
 
         let globals: Vec<(u64, u32, &str)> = elf
@@ -147,51 +116,42 @@ impl WorkerPayload {
         ranges
     }
 
-    fn parse_thunk_proto(sig: &Signature) -> Option<FuncProtoInit> {
-        let mut ret = sig.head.trim();
-        for prefix in ["thunk ", "inline ", "noreturn "] {
-            if let Some(rest) = ret.strip_prefix(prefix) {
-                ret = rest.trim_start();
-            }
-        }
-        for cc in [" __thiscall", " __stdcall", " __cdecl", " __fastcall"] {
-            if let Some(rest) = ret.strip_suffix(cc) {
-                ret = rest.trim_end();
-            }
-        }
-        let params_raw = sig.parameters.trim();
-        if (ret.is_empty() || ret == "undefined") && params_raw.is_empty() {
-            return None;
-        }
+    fn write_function(buf: &mut Vec<u8>, func: &Function) {
+        let signature = func.signature.as_ref();
+        let noreturn = signature.is_some_and(|s| s.noreturn);
+        let thunk = signature.is_some_and(|s| s.thunk);
+        let thiscall = signature.is_some_and(|s| s.convention == Some(CallingConvention::Thiscall));
+        let prototype =
+            signature.filter(|s| s.thunk && (s.return_type.is_some() || s.parameters.is_some()));
+        let parameters = prototype.and_then(|s| s.parameters.as_ref());
+        let varargs = parameters.is_some_and(|list| list.varargs);
+        let flags = [
+            (noreturn, FUNC_NORETURN),
+            (thunk, FUNC_THUNK),
+            (thiscall, FUNC_THISCALL),
+            (prototype.is_some(), FUNC_HAS_PROTO),
+            (varargs, FUNC_VARARGS),
+        ]
+        .into_iter()
+        .filter_map(|(set, bit)| set.then_some(bit))
+        .fold(0, |flags, bit| flags | bit);
 
-        let mut params = Vec::new();
-        let mut varargs = false;
-        if !params_raw.is_empty() && params_raw != "void" {
-            for item in params_raw.split(',') {
-                let item = item.trim();
-                if item.is_empty() {
-                    continue;
-                }
-                if item == "..." {
-                    varargs = true;
-                    break;
-                }
-                let Some(split) = item.rfind(' ') else {
-                    continue;
-                };
-                let ty = item[..split].trim();
-                let name = item[split + 1..].trim();
-                if !ty.is_empty() && !name.is_empty() {
-                    params.push((ty.to_owned(), name.to_owned()));
-                }
+        Self::write_u64_vec(buf, func.entry.0);
+        buf.push(flags);
+        Self::write_u32_vec(buf, func.namespace.len() as u32);
+        for ns in &func.namespace {
+            Self::write_str_vec(buf, ns);
+        }
+        Self::write_str_vec(buf, &func.name);
+        if let Some(prototype) = prototype {
+            let items = parameters.map_or(&[][..], |list| &list.items);
+            Self::write_str_vec(buf, prototype.return_type.as_deref().unwrap_or("undefined"));
+            Self::write_u32_vec(buf, items.len() as u32);
+            for parameter in items {
+                Self::write_str_vec(buf, &parameter.ty);
+                Self::write_str_vec(buf, &parameter.name);
             }
         }
-
-        Some(FuncProtoInit {
-            ret_type: ret.to_owned(),
-            params,
-            varargs,
-        })
     }
 
     fn write_u32_vec(buf: &mut Vec<u8>, v: u32) {
@@ -240,23 +200,85 @@ pub(crate) fn read_string(r: &mut impl Read) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use reve_model::{Parameter, ParameterList, Signature};
+
     use super::*;
 
-    #[test]
-    fn parse_thunk_proto_extracts_libc_and_varargs() {
-        let sig = Signature {
-            head: "thunk int ".into(),
-            parameters: "char * __format, ...".into(),
+    fn written(signature: Signature) -> (u8, Vec<u8>) {
+        let func = Function {
+            name: "f".into(),
+            namespace: Vec::new(),
+            entry: Address(0x1000),
+            size: 0,
+            instructions: Vec::new(),
+            plate: None,
+            signature: Some(signature),
+            decompilation: None,
         };
-        let proto = WorkerPayload::parse_thunk_proto(&sig).unwrap();
-        assert_eq!(proto.ret_type, "int");
-        assert_eq!(proto.params, vec![("char *".into(), "__format".into())]);
-        assert!(proto.varargs);
+        let mut buf = Vec::new();
+        WorkerPayload::write_function(&mut buf, &func);
+        let after_name = 8 + 1 + 4 + 4 + func.name.len();
+        (buf[8], buf[after_name..].to_vec())
+    }
 
+    fn text(s: &str) -> Vec<u8> {
+        [&(s.len() as u32).to_le_bytes(), s.as_bytes()].concat()
+    }
+
+    #[test]
+    fn thunk_prototypes_are_written_from_typed_signature_fields() {
         let unknown = Signature {
-            head: "thunk undefined ".into(),
-            parameters: String::new(),
+            thunk: true,
+            noreturn: false,
+            return_type: None,
+            convention: None,
+            parameters: None,
         };
-        assert!(WorkerPayload::parse_thunk_proto(&unknown).is_none());
+        assert_eq!(written(unknown.clone()), (FUNC_THUNK, Vec::new()));
+
+        let printf = Signature {
+            return_type: Some("int".into()),
+            parameters: Some(ParameterList {
+                items: vec![Parameter {
+                    ty: "char *".into(),
+                    name: "__format".into(),
+                }],
+                varargs: true,
+            }),
+            ..unknown.clone()
+        };
+        assert_eq!(
+            written(printf.clone()),
+            (
+                FUNC_THUNK | FUNC_HAS_PROTO | FUNC_VARARGS,
+                [
+                    text("int"),
+                    1u32.to_le_bytes().to_vec(),
+                    text("char *"),
+                    text("__format")
+                ]
+                .concat()
+            )
+        );
+
+        let noreturn_void_list = Signature {
+            noreturn: true,
+            parameters: Some(ParameterList::default()),
+            ..unknown
+        };
+        assert_eq!(
+            written(noreturn_void_list),
+            (
+                FUNC_NORETURN | FUNC_THUNK | FUNC_HAS_PROTO,
+                [text("undefined"), 0u32.to_le_bytes().to_vec()].concat()
+            )
+        );
+
+        let method = Signature {
+            thunk: false,
+            convention: Some(CallingConvention::Thiscall),
+            ..printf
+        };
+        assert_eq!(written(method), (FUNC_THISCALL, Vec::new()));
     }
 }
