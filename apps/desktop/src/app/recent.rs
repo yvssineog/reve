@@ -65,10 +65,7 @@ impl RecentStore {
             .iter()
             .map(|path| RecentFile {
                 path: path.clone(),
-                name: path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string()),
+                name: file_name(path),
                 folder: path
                     .parent()
                     .map(|folder| folder.display().to_string())
@@ -184,6 +181,13 @@ impl RecentStore {
 }
 
 impl Global for RecentStore {}
+
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
 
 #[cfg(test)]
 mod tests {

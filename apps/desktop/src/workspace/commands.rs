@@ -10,12 +10,11 @@ use crate::app::assets::AppAssets;
 use crate::app::recent::{RecentFile, RecentStore};
 use crate::dialogs::{PICKER_GLYPH, PickerNote, PickerRow, PickerSection, QuickPicker};
 use crate::panes::listing::Comment;
-use crate::state::Document;
+use crate::workspace::binary::BinaryView;
 use crate::workspace::header::HeaderBar;
 
 pub struct CommandContext<'a> {
-    pub document: Option<&'a Entity<Document>>,
-    pub header: &'a Entity<HeaderBar>,
+    pub binary: Option<&'a BinaryView>,
     pub has_open_binary: bool,
     pub stats_visible: bool,
 }
@@ -62,47 +61,47 @@ impl CommandRegistry {
                 "Close binary",
                 Box::new(CloseBinary),
             ));
-            if let Some(document) = ctx.document {
-                let doc = document.read(cx);
-                navigate = vec![
-                    command(
-                        glyph("magnifying-glass"),
-                        "Go to address or symbol",
-                        Box::new(GoTo),
-                    ),
-                    command(glyph("caret-left"), "Go back", Box::new(GoBack)),
-                    command(glyph("caret-right"), "Go forward", Box::new(GoForward)),
-                    QuickPicker::command_row(
-                        glyph("arrows-left-right-duotone"),
-                        format!("Show references to {}", doc.label(doc.subject())),
-                        Box::new(ShowReferences),
-                        window,
-                        cx,
-                    ),
-                ];
-                annotate.extend([
-                    command(
-                        glyph("function-duotone"),
-                        "Rename function",
-                        Box::new(RenameFunction),
-                    ),
-                    command(
-                        glyph("cpu-duotone"),
-                        "Comment instruction",
-                        Box::new(Comment),
-                    ),
-                    command(
-                        glyph("bookmark-simple-duotone"),
-                        if doc.is_bookmarked(doc.address()) {
-                            "Remove bookmark"
-                        } else {
-                            "Bookmark instruction"
-                        },
-                        Box::new(ToggleBookmark),
-                    ),
-                ]);
-            }
-            let header = ctx.header.read(cx);
+        }
+        if let Some(binary) = ctx.binary {
+            let doc = binary.document().read(cx);
+            navigate = vec![
+                command(
+                    glyph("magnifying-glass"),
+                    "Go to address or symbol",
+                    Box::new(GoTo),
+                ),
+                command(glyph("caret-left"), "Go back", Box::new(GoBack)),
+                command(glyph("caret-right"), "Go forward", Box::new(GoForward)),
+                QuickPicker::command_row(
+                    glyph("arrows-left-right-duotone"),
+                    format!("Show references to {}", doc.label(doc.subject())),
+                    Box::new(ShowReferences),
+                    window,
+                    cx,
+                ),
+            ];
+            annotate.extend([
+                command(
+                    glyph("function-duotone"),
+                    "Rename function",
+                    Box::new(RenameFunction),
+                ),
+                command(
+                    glyph("cpu-duotone"),
+                    "Comment instruction",
+                    Box::new(Comment),
+                ),
+                command(
+                    glyph("bookmark-simple-duotone"),
+                    if doc.is_bookmarked(doc.address()) {
+                        "Remove bookmark"
+                    } else {
+                        "Bookmark instruction"
+                    },
+                    Box::new(ToggleBookmark),
+                ),
+            ]);
+            let header = binary.header().read(cx);
             view.extend([
                 command(
                     HeaderBar::sidebar_glyph(header.is_sidebar_open(), PICKER_GLYPH)

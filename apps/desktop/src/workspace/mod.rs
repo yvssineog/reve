@@ -1,3 +1,4 @@
+pub mod binary;
 pub mod commands;
 pub mod file_menu;
 pub mod footer;

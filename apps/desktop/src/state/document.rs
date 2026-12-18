@@ -420,8 +420,8 @@ impl EventEmitter<DocumentEvent> for Document {}
 mod tests {
     use gpui_kit::{AppContext as _, Entity, ScrollStrategy, TestAppContext};
     use reve_model::{
-        Address, Changes, Function, FunctionChange, Import, Imports, Instruction, Library,
-        LibraryEntry, Program, Reference, ReferenceKind, References, Site,
+        Address, Changes, Decompilation, Function, FunctionChange, Import, Imports, Instruction,
+        Library, LibraryEntry, Program, Reference, ReferenceKind, References, Site,
     };
 
     use super::{Document, DocumentEvent, NavigationHistory};
@@ -722,8 +722,18 @@ mod tests {
             assert!(doc.is_bookmarked(Address(0x1004)));
         });
 
-        doc.update(cx, |doc, cx| doc.fill(Vec::new(), cx));
+        let streamed = Decompilation::Succeeded {
+            signature: "int main(void)".into(),
+            lines: Vec::new(),
+        };
+        doc.update(cx, |doc, cx| {
+            doc.fill(vec![(Address(0x1000), streamed.clone())], cx)
+        });
         assert_eq!(announced(), [DecompilationsFilled]);
+        cx.read(|cx| {
+            let main = doc.read(cx).function_at(Address(0x1000));
+            assert_eq!(main.unwrap().decompilation, Some(streamed));
+        });
     }
 
     #[test]

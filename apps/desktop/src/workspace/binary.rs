@@ -1,0 +1,366 @@
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::*;
+use reve_model::{Address, EngineSession, Program};
+
+use crate::app::actions::{
+    GoBack, GoForward, GoTo, RenameFunction, ShowReferences, ShowReferencesTo, ToggleBookmark,
+    ToggleBottom, ToggleSidebar, WORKSPACE_CONTEXT,
+};
+use crate::app::notice;
+use crate::app::theme::ThemeColors;
+use crate::dialogs::{GoToDialog, RenameDialog};
+use crate::panes::PaneChrome;
+use crate::panes::bookmarks::BookmarksPane;
+use crate::panes::decompile::DecompilePane;
+use crate::panes::functions::FunctionsPane;
+use crate::panes::listing::ListingPane;
+use crate::panes::references::ReferencesPane;
+use crate::panes::symbols::SymbolsPane;
+use crate::state::{Document, DocumentEvent, SessionController, SessionLost};
+use crate::workspace::footer::StatusBar;
+use crate::workspace::header::HeaderBar;
+
+#[derive(Clone, Copy, PartialEq)]
+enum BottomTab {
+    Functions,
+    References,
+    Bookmarks,
+}
+
+/// An analysed binary: its document, the panes laid out around it, and the actions that work on it.
+pub struct BinaryView {
+    name: SharedString,
+    document: Entity<Document>,
+    header: Entity<HeaderBar>,
+    symbols: Entity<SymbolsPane>,
+    listing: Entity<ListingPane>,
+    decompile: Entity<DecompilePane>,
+    functions: Entity<FunctionsPane>,
+    references: Entity<ReferencesPane>,
+    bookmarks: Entity<BookmarksPane>,
+    bottom_tab: BottomTab,
+    _subscriptions: [Subscription; 3],
+}
+
+impl BinaryView {
+    pub fn new(
+        name: SharedString,
+        program: Program,
+        mut session: Box<dyn EngineSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let updates = session.updates();
+        let session = cx.new(|_| SessionController::new(Some(session)));
+        let document = cx.new(|cx| Document::new(program, session.clone(), updates, cx));
+        let subscriptions = [
+            cx.subscribe(&document, |this, document, event, cx| {
+                if let DocumentEvent::CursorMoved(_) = event {
+                    let doc = document.read(cx);
+                    let (back, forward) = (doc.can_go_back(), doc.can_go_forward());
+                    this.header
+                        .update(cx, |header, cx| header.set_history(back, forward, cx));
+                }
+            }),
+            cx.observe(&session, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&session, window, |_, _, SessionLost(why), window, cx| {
+                notice::failure(why.clone(), window, cx);
+            }),
+        ];
+        Self {
+            name,
+            header: cx.new(|_| HeaderBar::new()),
+            listing: cx.new(|cx| ListingPane::new(document.clone(), cx)),
+            symbols: cx.new(|cx| SymbolsPane::new(document.clone(), cx)),
+            decompile: cx.new(|cx| DecompilePane::new(document.clone(), cx)),
+            functions: cx.new(|cx| FunctionsPane::new(document.clone(), cx)),
+            references: cx.new(|cx| ReferencesPane::new(document.clone(), cx)),
+            bookmarks: cx.new(|cx| BookmarksPane::new(document.clone(), cx)),
+            document,
+            bottom_tab: BottomTab::Functions,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn document(&self) -> &Entity<Document> {
+        &self.document
+    }
+
+    pub fn header(&self) -> &Entity<HeaderBar> {
+        &self.header
+    }
+
+    /// Releases the engine session now instead of when GPUI drops the old view tree.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        let session = self.document.read(cx).session().clone();
+        session.update(cx, |session, _| session.close());
+    }
+
+    fn show_references_to(&mut self, target: Address, cx: &mut Context<Self>) {
+        self.references
+            .update(cx, |references, cx| references.show(target, cx));
+        self.bottom_tab = BottomTab::References;
+        self.header
+            .update(cx, |header, cx| header.set_bottom_open(true, cx));
+        cx.notify();
+    }
+
+    fn toggle_bookmark(&mut self, _: &ToggleBookmark, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.document.update(cx, Document::toggle_bookmark);
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(why) = saved.await {
+                cx.update(|window, cx| notice::failure(why, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn render_body(&self, cx: &mut Context<Self>) -> Div {
+        let (sidebar_open, bottom_open) = {
+            let header = self.header.read(cx);
+            (header.is_sidebar_open(), header.is_bottom_open())
+        };
+        let colors = ThemeColors::of(cx);
+        let theme = cx.theme();
+        let body =
+            |view: AnyView| view.cached(StyleRefinement::default().flex_1().min_h_0().w_full());
+        let referenced = (self.bottom_tab == BottomTab::References)
+            .then(|| self.references.read(cx).detail(cx))
+            .flatten();
+
+        let sidebar = resizable_panel()
+            .visible(sidebar_open)
+            .size(px(264.))
+            .size_range(px(200.)..px(480.))
+            .fixed()
+            .child(
+                v_resizable("sidebar").child(
+                    PaneChrome::pane(
+                        theme,
+                        "tree-structure-duotone",
+                        colors.symbol,
+                        "Symbol Tree",
+                        Some(self.name.clone()),
+                    )
+                    .child(body(self.symbols.clone().into())),
+                ),
+            );
+
+        let code = h_resizable("code")
+            .child(
+                PaneChrome::pane(theme, "cpu-duotone", colors.mnemonic, "Listing", None)
+                    .child(body(self.listing.clone().into())),
+            )
+            .child(
+                PaneChrome::pane(
+                    theme,
+                    "brackets-curly-duotone",
+                    colors.string,
+                    "Decompile",
+                    Some(self.decompile.read(cx).name()),
+                )
+                .child(body(self.decompile.clone().into())),
+            );
+
+        let tabs = [
+            (BottomTab::Functions, "function-duotone", "Functions"),
+            (
+                BottomTab::References,
+                "arrows-left-right-duotone",
+                "References",
+            ),
+            (BottomTab::Bookmarks, "bookmark-simple-duotone", "Bookmarks"),
+        ]
+        .map(|(tab, glyph, title)| {
+            PaneChrome::tab(glyph, colors.symbol, title, self.bottom_tab == tab).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.bottom_tab = tab;
+                    cx.notify();
+                }),
+            )
+        });
+        let bottom = PaneChrome::tabbed(theme, tabs, referenced)
+            .visible(bottom_open)
+            .size(px(210.))
+            .size_range(px(120.)..px(480.))
+            .fixed()
+            .child(body(match self.bottom_tab {
+                BottomTab::Functions => self.functions.clone().into(),
+                BottomTab::References => self.references.clone().into(),
+                BottomTab::Bookmarks => self.bookmarks.clone().into(),
+            }));
+
+        let main = resizable_panel().bg(theme.background).child(
+            v_resizable("main")
+                .child(resizable_panel().child(code))
+                .child(bottom),
+        );
+        div()
+            .flex_1()
+            .min_h_0()
+            .child(h_resizable("body").child(sidebar).child(main))
+    }
+}
+
+impl Render for BinaryView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .bg(cx.theme().title_bar)
+            .key_context(WORKSPACE_CONTEXT)
+            .on_action(cx.listener(|this, _: &GoTo, window, cx| {
+                GoToDialog::open(this.document.clone(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, _, cx| {
+                this.document.update(cx, Document::back);
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, _, cx| {
+                this.document.update(cx, Document::forward);
+            }))
+            .on_action(cx.listener(Self::toggle_bookmark))
+            .on_action(cx.listener(|this, _: &ShowReferences, _, cx| {
+                let target = this.document.read(cx).subject();
+                this.show_references_to(target, cx);
+            }))
+            .on_action(cx.listener(|this, action: &ShowReferencesTo, _, cx| {
+                this.show_references_to(action.to, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenameFunction, window, cx| {
+                let session = this.document.read(cx).session().clone();
+                RenameDialog::open(this.document.clone(), session, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.header.update(cx, HeaderBar::toggle_sidebar);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBottom, _, cx| {
+                this.header.update(cx, HeaderBar::toggle_bottom);
+            }))
+            // Keep header uncached so Windows registers caption-button hit regions during paint.
+            .child(self.header.clone())
+            .child(self.render_body(cx))
+            .child(StatusBar::render(&self.name, &self.document, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+    use reve_model::{Address, Edit, EditError, Program};
+
+    use super::{BinaryView, BottomTab};
+    use crate::app::actions::{ShowReferencesTo, ToggleBookmark, bind_keys};
+    use crate::app::notice;
+    use crate::panes::listing::ListingPane;
+    use crate::state::Document;
+    use crate::state::testing::{self, FakeSession};
+
+    type Shown = (AnyWindowHandle, Entity<BinaryView>);
+
+    fn show(cx: &mut TestAppContext, program: Program, session: Box<FakeSession>) -> Shown {
+        let (window, view) = cx
+            .update(|cx| {
+                gpui_kit::init(cx);
+                ListingPane::init(cx);
+                bind_keys(cx);
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| BinaryView::new("demo".into(), program, session, window, cx))
+                })
+            })
+            .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            let focus = view.read(cx).document.read(cx).focus_handle();
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+        (window, view)
+    }
+
+    fn document(cx: &TestAppContext, (_, view): &Shown) -> Entity<Document> {
+        cx.read(|cx| view.read(cx).document.clone())
+    }
+
+    fn references(cx: &TestAppContext, (_, view): &Shown) -> Option<String> {
+        cx.read(|cx| {
+            let view = view.read(cx);
+            assert!(view.bottom_tab == BottomTab::References);
+            assert!(view.header.read(cx).is_bottom_open());
+            view.references.read(cx).detail(cx).map(Into::into)
+        })
+    }
+
+    #[gpui::test]
+    fn x_opens_references_to_cursors_function(cx: &mut TestAppContext) {
+        let shown = show(cx, testing::demo_program(), FakeSession::new(Vec::new()));
+        cx.simulate_keystrokes(shown.0, "secondary-j");
+        cx.simulate_keystrokes(shown.0, "x");
+        assert_eq!(references(cx, &shown).as_deref(), Some("to main"));
+    }
+
+    #[gpui::test]
+    fn showing_references_to_an_address_opens_its_list(cx: &mut TestAppContext) {
+        let mut program = testing::demo_program();
+        program.functions.push(reve_model::Function {
+            namespace: vec!["<EXTERNAL>".into()],
+            ..testing::function("strlen", 0x2000, 1)
+        });
+        let shown = show(cx, program, FakeSession::new(Vec::new()));
+        cx.simulate_keystrokes(shown.0, "secondary-j");
+
+        let to = Address(0x2000);
+        cx.dispatch_action(shown.0, ShowReferencesTo { to });
+        assert_eq!(references(cx, &shown).as_deref(), Some("to strlen"));
+    }
+
+    #[gpui::test]
+    fn a_bookmark_requested_during_another_edit_says_so(cx: &mut TestAppContext) {
+        let shown = show(cx, testing::demo_program(), FakeSession::new(Vec::new()));
+        let doc = document(cx, &shown);
+        let rename = Edit::Rename {
+            entry: Address(0x1000),
+            name: "start".into(),
+        };
+        let renamed = cx.update(|cx| {
+            let session = doc.read(cx).session().clone();
+            session.update(cx, |session, cx| session.edit(rename, doc.clone(), cx))
+        });
+
+        cx.dispatch_action(shown.0, ToggleBookmark);
+        assert_eq!(notice::shown(cx, shown.0), 1);
+        cx.read(|cx| {
+            let doc = doc.read(cx);
+            assert_eq!(
+                doc.label(Address(0x1000)),
+                "start",
+                "the rename went through"
+            );
+            assert!(!doc.is_bookmarked(Address(0x1000)));
+        });
+        drop(renamed);
+    }
+
+    #[gpui::test]
+    fn a_session_lost_by_an_edit_nobody_waits_for_is_still_reported(cx: &mut TestAppContext) {
+        let broken = EditError::Lost(io::Error::other("worker exited"));
+        let shown = show(
+            cx,
+            testing::demo_program(),
+            FakeSession::new(vec![Err(broken)]),
+        );
+        assert_eq!(notice::shown(cx, shown.0), 0);
+
+        let doc = document(cx, &shown);
+        cx.update(|cx| {
+            let session = doc.read(cx).session().clone();
+            let bookmark = Edit::Bookmark {
+                address: Address(0x1000),
+                on: true,
+            };
+            drop(session.update(cx, |session, cx| session.edit(bookmark, doc.clone(), cx)));
+        });
+        assert_eq!(notice::shown(cx, shown.0), 1);
+    }
+}

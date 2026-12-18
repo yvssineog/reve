@@ -61,12 +61,6 @@ impl HeaderBar {
         }
     }
 
-    pub fn reset_panels(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_open = true;
-        self.bottom_open = true;
-        cx.notify();
-    }
-
     pub fn set_history(&mut self, back: bool, forward: bool, cx: &mut Context<Self>) {
         if (self.can_go_back, self.can_go_forward) != (back, forward) {
             (self.can_go_back, self.can_go_forward) = (back, forward);

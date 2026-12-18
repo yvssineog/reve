@@ -1,13 +1,16 @@
+use std::path::Path;
 use std::time::Duration;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::actions::{OpenBinary, OpenRecentBinary};
 use crate::app::assets::AppAssets;
-use crate::app::recent::RecentFile;
+use crate::app::recent::{self, RecentFile};
 use crate::app::theme::{ThemeColors, key_badge};
 use crate::home::AnimatedLogo;
 use crate::workspace::file_menu::{FileMenu, TITLE_BAR_HEIGHT};
@@ -21,9 +24,7 @@ impl HomeScreen {
         window: &Window,
         cx: &App,
     ) -> Div {
-        let theme = cx.theme();
-        let available_height = (window.viewport_size().height - TITLE_BAR_HEIGHT).max(px(0.));
-        let recent_height = px(320.).min(available_height * 0.34);
+        let recent_height = px(320.).min(Self::body_height(window) * 0.34);
         let width = px(520.).min(window.viewport_size().width - px(64.));
         let mut content = v_flex()
             .w(width)
@@ -35,7 +36,71 @@ impl HomeScreen {
         if !recent_files.is_empty() {
             content = content.child(Self::recent_list(recent_files, width, recent_height, cx));
         }
+        Self::frame(content, window, cx)
+    }
 
+    pub fn analyzing(binary: &Path, window: &Window, cx: &App) -> Div {
+        let colors = ThemeColors::of(cx);
+        let status = h_flex()
+            .gap_2()
+            .text_size(px(12.5))
+            .text_color(colors.fg_3)
+            .child(Spinner::new().with_size(px(14.)).color(colors.fg_3))
+            .child(format!("Analyzing {}…", recent::file_name(binary)));
+        Self::frame(status, window, cx)
+    }
+
+    pub fn failed(binary: &Path, why: SharedString, window: &Window, cx: &App) -> Div {
+        let colors = ThemeColors::of(cx);
+        let retry = OpenRecentBinary {
+            path: binary.to_owned(),
+            in_new_window: false,
+        };
+        let content = v_flex()
+            .w(px(520.).min(window.viewport_size().width - px(64.)))
+            .items_center()
+            .gap_2()
+            .text_center()
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .text_color(colors.fg)
+                    .child(format!("Could not analyze {}", recent::file_name(binary))),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(cx.theme().danger)
+                    .child(why),
+            )
+            .child(
+                h_flex()
+                    .pt_3()
+                    .gap_2()
+                    .child(
+                        Button::new("retry")
+                            .primary()
+                            .small()
+                            .label("Retry")
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(retry.boxed_clone(), cx)
+                            }),
+                    )
+                    .child(
+                        Button::new("open-another")
+                            .ghost()
+                            .small()
+                            .label("Open another binary")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(OpenBinary.boxed_clone(), cx)
+                            }),
+                    ),
+            );
+        Self::frame(content, window, cx)
+    }
+
+    fn frame(content: impl IntoElement, window: &Window, cx: &App) -> Div {
+        let theme = cx.theme();
         v_flex()
             .size_full()
             .relative()
@@ -57,13 +122,17 @@ impl HomeScreen {
                 div().flex_1().min_h_0().overflow_y_scrollbar().child(
                     v_flex()
                         .w_full()
-                        .min_h(available_height)
+                        .min_h(Self::body_height(window))
                         .items_center()
                         .justify_center()
                         .py(px(20.))
                         .child(content),
                 ),
             )
+    }
+
+    fn body_height(window: &Window) -> Pixels {
+        (window.viewport_size().height - TITLE_BAR_HEIGHT).max(px(0.))
     }
 
     fn recent_list(
