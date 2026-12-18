@@ -20,6 +20,7 @@ use crate::{
 };
 
 const DEFAULT_ARCH_ID: &str = "x86:LE:64:default:gcc";
+const DECOMPILE_BUDGET_SECS: u32 = 30;
 
 #[derive(Debug)]
 pub enum EngineError {
@@ -225,6 +226,7 @@ impl Engine {
             worker_bin: self.config.worker_bin.clone(),
             sleigh_home: self.config.sleigh_home.clone(),
             arch_id: DEFAULT_ARCH_ID.to_owned(),
+            budget_secs: DECOMPILE_BUDGET_SECS,
             payload,
         };
         let stream =

@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     io::{self, BufReader, BufWriter, Read, Write},
     path::Path,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
 };
 
 use reve_model::{Address, Decompilation};
@@ -19,6 +19,7 @@ pub(crate) struct WorkerProcess {
     child: Child,
     stdin: BufWriter<ChildStdin>,
     stdout: BufReader<ChildStdout>,
+    budget_secs: u32,
 }
 
 impl WorkerProcess {
@@ -26,11 +27,13 @@ impl WorkerProcess {
         worker_bin: &Path,
         sleigh_home: &Path,
         arch_id: &str,
+        budget_secs: u32,
         payload: &WorkerPayload,
     ) -> io::Result<Self> {
         let mut child = Command::new(worker_bin)
             .arg(sleigh_home)
             .arg(arch_id)
+            .arg(budget_secs.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -68,33 +71,13 @@ impl WorkerProcess {
             child,
             stdin,
             stdout,
+            budget_secs,
         })
     }
 
+    /// An error ends the worker; its message is what to show for the function.
     pub(crate) fn decompile(&mut self, entry: Address) -> io::Result<Decompilation> {
-        self.stdin.write_all(&[CMD_DECOMPILE])?;
-        self.stdin.write_all(&entry.0.to_le_bytes())?;
-        self.stdin.flush()?;
-
-        let status = read_u8(&mut self.stdout)?;
-        let payload = read_string(&mut self.stdout)?;
-        let num_ops = read_u32(&mut self.stdout)? as usize;
-        let mut op_addrs = HashMap::with_capacity(num_ops);
-        for _ in 0..num_ops {
-            let op_time = read_u32(&mut self.stdout)?;
-            let addr = read_u64(&mut self.stdout)?;
-            op_addrs.insert(op_time, addr);
-        }
-
-        if status == STATUS_OK {
-            Ok(MarkupParser::parse(&payload, &op_addrs))
-        } else {
-            Ok(Decompilation::Failed(if payload.is_empty() {
-                "Decompiler could not decompile this function.".into()
-            } else {
-                payload
-            }))
-        }
+        self.request_decompile(entry).map_err(|err| self.reap(err))
     }
 
     pub(crate) fn rename(&mut self, entry: Address, new_name: &str) -> io::Result<()> {
@@ -137,6 +120,44 @@ impl WorkerProcess {
         let _ = self.stdin.flush();
         let _ = self.child.wait();
     }
+
+    fn request_decompile(&mut self, entry: Address) -> io::Result<Decompilation> {
+        self.stdin.write_all(&[CMD_DECOMPILE])?;
+        self.stdin.write_all(&entry.0.to_le_bytes())?;
+        self.stdin.flush()?;
+
+        let status = read_u8(&mut self.stdout)?;
+        let payload = read_string(&mut self.stdout)?;
+        let num_ops = read_u32(&mut self.stdout)? as usize;
+        let mut op_addrs = HashMap::with_capacity(num_ops);
+        for _ in 0..num_ops {
+            let op_time = read_u32(&mut self.stdout)?;
+            let addr = read_u64(&mut self.stdout)?;
+            op_addrs.insert(op_time, addr);
+        }
+
+        if status == STATUS_OK {
+            Ok(MarkupParser::parse(&payload, &op_addrs))
+        } else {
+            Ok(Decompilation::Failed(if payload.is_empty() {
+                "Decompiler could not decompile this function.".into()
+            } else {
+                payload
+            }))
+        }
+    }
+
+    fn reap(&mut self, err: io::Error) -> io::Error {
+        let _ = self.child.kill();
+        if self.child.wait().is_ok_and(died_of_alarm) {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("Decompilation timed out after {} s.", self.budget_secs),
+            )
+        } else {
+            io::Error::other(format!("Decompiler worker error: {err}"))
+        }
+    }
 }
 
 impl Drop for WorkerProcess {
@@ -144,4 +165,16 @@ impl Drop for WorkerProcess {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[cfg(unix)]
+fn died_of_alarm(status: ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    const SIGALRM: i32 = 14;
+    status.signal() == Some(SIGALRM)
+}
+
+#[cfg(not(unix))]
+fn died_of_alarm(_: ExitStatus) -> bool {
+    false
 }

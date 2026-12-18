@@ -34,6 +34,7 @@ pub(crate) struct WorkerSpawnSpec {
     pub worker_bin: PathBuf,
     pub sleigh_home: PathBuf,
     pub arch_id: String,
+    pub budget_secs: u32,
     pub payload: WorkerPayload,
 }
 
@@ -43,6 +44,7 @@ impl WorkerSpawnSpec {
             &self.worker_bin,
             &self.sleigh_home,
             &self.arch_id,
+            self.budget_secs,
             &self.payload,
         )
     }
@@ -256,7 +258,7 @@ impl WorkerPool {
             let decomp = match worker.decompile(entry) {
                 Ok(d) => d,
                 Err(err) => {
-                    let failed = Decompilation::Failed(format!("Decompiler worker error: {err}"));
+                    let failed = Decompilation::Failed(err.to_string());
                     if tx.send(WorkerMessage::Done(entry, failed)).is_err() || queue.is_cancelled()
                     {
                         break;

@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include <unistd.h>
+
 #include "architecture.hh"
 #include "capability.hh"
 #include "comment.hh"
@@ -28,8 +30,10 @@ namespace reve {
 
 class DecompileWorker {
 public:
-  DecompileWorker(std::string sleigh_home, std::string arch_id)
-      : sleigh_home_(std::move(sleigh_home)), arch_id_(std::move(arch_id)) {}
+  DecompileWorker(std::string sleigh_home, std::string arch_id, unsigned budget_seconds)
+      : sleigh_home_(std::move(sleigh_home)),
+        arch_id_(std::move(arch_id)),
+        budget_seconds_(budget_seconds) {}
 
   int run() {
     InitPayload payload;
@@ -238,6 +242,8 @@ private:
     std::vector<std::pair<uint32_t, uint64_t>> op_addrs;
     uint8_t status = STATUS_ERR;
 
+    // SIGALRM's default action ends the worker; the host reports the function as timed out.
+    alarm(budget_seconds_);
     try {
       ghidra::Funcdata *fd = nullptr;
       auto it = func_map_.find(entry);
@@ -290,6 +296,7 @@ private:
     } catch (const std::exception &e) {
       payload = e.what();
     }
+    alarm(0);
 
     if (!channel_.writeU8(status) || !channel_.writeString(payload)) return false;
     if (!channel_.writeU32(static_cast<uint32_t>(op_addrs.size()))) return false;
@@ -364,6 +371,7 @@ private:
 
   std::string sleigh_home_;
   std::string arch_id_;
+  unsigned budget_seconds_ = 0;
   BinaryChannel channel_;
   std::ostringstream err_sink_;
   std::unique_ptr<SleighTarget> arch_;

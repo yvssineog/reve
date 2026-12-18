@@ -106,9 +106,7 @@ impl DecompilerSession {
         for &entry in entries {
             let decompilation = self
                 .on_edit_worker(|worker| worker.decompile(entry))
-                .unwrap_or_else(|err| {
-                    Decompilation::Failed(format!("Decompiler worker error: {err}"))
-                });
+                .unwrap_or_else(|err| Decompilation::Failed(err.to_string()));
             functions.push(FunctionChange {
                 entry,
                 name: self.index.current_name(entry).unwrap_or("").to_owned(),
@@ -275,6 +273,14 @@ mod tests {
         }
     }
 
+    fn signal_edit_worker(session: &DecompilerSession, signal: &str) {
+        let pid = session.edit_worker.as_ref().expect("edit worker").id();
+        let sent = Command::new("kill")
+            .args([format!("-{signal}"), pid.to_string()])
+            .status();
+        assert!(sent.unwrap().success());
+    }
+
     fn c_of(changes: &Changes, entry: Address) -> String {
         let change = changes
             .functions
@@ -304,15 +310,37 @@ mod tests {
         session
             .edit(&rename(twice, "double"))
             .expect("first rename");
-        let pid = session.edit_worker.as_ref().expect("edit worker").id();
-        let killed = Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status();
-        assert!(killed.unwrap().success());
+        signal_edit_worker(&session, "KILL");
 
         let changes = session.edit(&rename(mix, "blend")).expect("second rename");
         assert!(c_of(&changes, mix).contains("blend("));
         assert!(c_of(&changes, main).contains("blend("));
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
+    fn a_worker_ended_by_its_alarm_reports_a_timeout_and_is_replaced() {
+        let dir = tempdir().unwrap();
+        let Some(engine) = test_engine(dir.path()) else {
+            return;
+        };
+        let OpenedProgram {
+            program,
+            mut session,
+        } = engine.open(SAMPLE_ELF).unwrap();
+        let (mix, main) = (entry(&program, "mix"), entry(&program, "main"));
+        session.edit(&rename(mix, "blend")).expect("rename");
+        signal_edit_worker(&session, "ALRM");
+
+        let [timed_out, next] = <[FunctionChange; 2]>::try_from(session.redecompile(&[mix, main]))
+            .expect("both functions");
+        assert_eq!(
+            timed_out.decompilation,
+            Some(Decompilation::Failed(
+                "Decompilation timed out after 30 s.".into()
+            ))
+        );
+        assert!(c_text(&next.decompilation.expect("main")).contains("blend("));
     }
 
     #[test]
