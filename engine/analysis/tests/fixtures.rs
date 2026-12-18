@@ -104,3 +104,45 @@ fn packed_relative_relocations_are_applied() {
         );
     }
 }
+
+#[test]
+fn only_symbols_that_name_an_address_are_loaded() {
+    const SYMTAB_OFFSET: usize = 0x3040;
+    const STT_SECTION: u8 = 3;
+    const STT_TLS: u8 = 6;
+    const SHN_ABS: u16 = 0xfff1;
+
+    let mut bytes = fixture("sample-pie");
+    let mut retype = |index: usize, value: u64, st_type: Option<u8>, shndx: Option<u16>| {
+        let entry = SYMTAB_OFFSET + index * 24;
+        assert_eq!(bytes[entry + 8..entry + 16], value.to_le_bytes());
+        if let Some(st_type) = st_type {
+            bytes[entry + 4] = (bytes[entry + 4] & 0xf0) | st_type;
+        }
+        if let Some(shndx) = shndx {
+            bytes[entry + 6..entry + 8].copy_from_slice(&shndx.to_le_bytes());
+        }
+    };
+    retype(11, 0x402c, Some(STT_TLS), None);
+    retype(12, 0x3da0, None, Some(SHN_ABS));
+    retype(17, 0x4028, Some(STT_SECTION), None);
+
+    let elf = ElfImage::parse("fixture".into(), &bytes).unwrap();
+
+    let loaded = |names: [&'static str; 5]| -> Vec<&str> {
+        let is_loaded = |name: &&str| elf.symbols.iter().any(|s| s.raw_name == *name);
+        names.into_iter().filter(is_loaded).collect()
+    };
+    assert_eq!(
+        loaded(["sample.c", "crtstuff.c", "started", "table", "completed.0"]),
+        [""; 0]
+    );
+    let kept = [
+        "main",
+        "on_load",
+        "_IO_stdin_used",
+        "__dso_handle",
+        "stderr",
+    ];
+    assert_eq!(loaded(kept), kept);
+}

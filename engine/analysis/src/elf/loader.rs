@@ -5,8 +5,9 @@ use object::{
     elf::{
         DT_NEEDED, EM_X86_64, ET_DYN, FileHeader64, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_LOAD,
         ProgramHeader64, R_X86_64_GLOB_DAT, R_X86_64_IRELATIVE, R_X86_64_JUMP_SLOT,
-        R_X86_64_RELATIVE, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_UNDEF, SHT_DYNSYM, SHT_RELA,
-        SHT_RELR, SHT_SYMTAB, STT_FUNC, STT_GNU_IFUNC, STT_OBJECT,
+        R_X86_64_RELATIVE, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_ABS, SHN_UNDEF, SHT_DYNSYM,
+        SHT_RELA, SHT_RELR, SHT_SYMTAB, STT_FILE, STT_FUNC, STT_GNU_IFUNC, STT_OBJECT, STT_SECTION,
+        STT_TLS,
     },
     read::elf::{
         Dyn, ElfFile64, FileHeader, ProgramHeader, Rela, SectionHeader, SectionTable, Sym,
@@ -364,11 +365,14 @@ impl<'a> ElfLoader<'a> {
                 }
                 let st_type = sym.st_type();
                 let is_function = st_type == STT_FUNC || st_type == STT_GNU_IFUNC;
-                let is_undef = sym.st_shndx(self.endian) == SHN_UNDEF;
+                let shndx = sym.st_shndx(self.endian);
+                let is_undef = shndx == SHN_UNDEF;
                 if is_dynamic && is_undef {
                     external_symbols.push(raw_name.clone());
                 }
-                if is_undef {
+                let names_an_address =
+                    shndx != SHN_ABS && !matches!(st_type, STT_FILE | STT_SECTION | STT_TLS);
+                if is_undef || !names_an_address {
                     continue;
                 }
                 let value = sym.st_value(self.endian);

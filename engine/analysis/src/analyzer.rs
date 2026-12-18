@@ -167,7 +167,7 @@ impl BinaryAnalyzer {
         let func_entries: BTreeSet<Address> = functions.keys().copied().collect();
         let sorted_entries: Vec<Address> = functions.keys().copied().collect();
         let func_list: Vec<DiscoveredFunction> = functions.into_values().collect();
-        let start = Self::resolve_start(elf, &func_list);
+        let start = Self::resolve_start(elf, &func_list, &func_entries);
 
         let worker = FunctionAnalyzer {
             elf,
@@ -229,7 +229,11 @@ impl BinaryAnalyzer {
         }
     }
 
-    fn resolve_start(elf: &ElfImage, functions: &[DiscoveredFunction]) -> Option<Address> {
+    fn resolve_start(
+        elf: &ElfImage,
+        functions: &[DiscoveredFunction],
+        func_entries: &BTreeSet<Address>,
+    ) -> Option<Address> {
         let mut global_names: Vec<(&str, Address)> = Vec::new();
         for f in functions {
             if f.namespace.is_empty() {
@@ -237,10 +241,11 @@ impl BinaryAnalyzer {
             }
         }
         for sym in &elf.symbols {
-            if sym
-                .demangled
-                .as_ref()
-                .is_none_or(|d| d.namespace.is_empty())
+            if func_entries.contains(&sym.address)
+                && sym
+                    .demangled
+                    .as_ref()
+                    .is_none_or(|d| d.namespace.is_empty())
             {
                 global_names.push((sym.raw_name.as_str(), sym.address));
             }
@@ -264,6 +269,38 @@ mod tests {
             is_function: true,
             is_dynamic: false,
         }
+    }
+
+    #[test]
+    fn data_object_named_start_does_not_win_over_the_start_function() {
+        let segment = |vaddr: u64, data: Vec<u8>, exec: bool| MemorySegment {
+            vaddr,
+            mem_size: data.len() as u64,
+            data,
+            read: true,
+            write: !exec,
+            exec,
+        };
+        let elf = ElfImage {
+            entry_point: Address(0x1000),
+            segments: vec![
+                segment(0x1000, vec![0xc3], true),
+                segment(0x3000, vec![0; 8], false),
+            ],
+            symbols: vec![
+                function_symbol("_start", 0x1000, 1),
+                Symbol {
+                    is_function: false,
+                    ..function_symbol("start", 0x3000, 8)
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            BinaryAnalyzer::analyze_image(&elf).start,
+            Some(Address(0x1000))
+        );
     }
 
     #[test]
