@@ -124,12 +124,7 @@ impl<'a> ReferenceCollector<'a> {
             }
             let aligned_vaddr = sec.vaddr + align_pad as u64;
             for (idx, chunk) in sec.data[align_pad..].as_chunks::<8>().0.iter().enumerate() {
-                let raw = u64::from_le_bytes(*chunk);
-                let target = if self.elf.base != 0 && raw != 0 && raw < self.elf.base {
-                    raw.wrapping_add(self.elf.base)
-                } else {
-                    raw
-                };
+                let target = u64::from_le_bytes(*chunk);
                 if func_entries.contains(&Address(target)) {
                     out.push(Reference {
                         from: Site::Memory(Address(aligned_vaddr + (idx as u64) * 8)),

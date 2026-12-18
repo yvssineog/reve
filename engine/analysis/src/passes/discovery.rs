@@ -216,16 +216,7 @@ impl<'a> FunctionDiscoverer<'a> {
                 ".fini" => extra_entries.push((Address(sec.vaddr), Some("_fini"))),
                 ".init_array" | ".fini_array" => {
                     for &chunk in sec.data.as_chunks::<8>().0 {
-                        let raw = u64::from_le_bytes(chunk);
-                        let ptr = if raw != 0 && raw != u64::MAX {
-                            if self.elf.base != 0 && raw < self.elf.base {
-                                raw.wrapping_add(self.elf.base)
-                            } else {
-                                raw
-                            }
-                        } else {
-                            0
-                        };
+                        let ptr = u64::from_le_bytes(chunk);
                         if ptr != 0 && self.elf.segment_exec(ptr) {
                             extra_entries.push((Address(ptr), None));
                         }

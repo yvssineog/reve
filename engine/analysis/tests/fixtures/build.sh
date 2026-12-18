@@ -7,5 +7,6 @@ docker run --rm --platform linux/amd64 -v "$PWD":/fixtures -w /fixtures ubuntu:2
   apt-get -qq install -y gcc libc6-dev >/dev/null
   gcc -O2 -fno-pie -no-pie -fcf-protection=none -o sample-nopie sample.c
   gcc -O2 -fpie -pie -fcf-protection=full -o sample-pie sample.c
+  gcc -O2 -fpie -pie -fcf-protection=full -Wl,-z,pack-relative-relocs -o sample-pie-relr sample.c
   strip -s -o sample-pie-stripped sample-pie
 '
