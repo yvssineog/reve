@@ -85,18 +85,18 @@ impl EngineConfig {
                 return Some(p);
             }
         }
-        if let Some(compiled) = option_env!("REVE_SLEIGH_WORKER") {
-            let p = PathBuf::from(compiled);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
         if let Ok(exe) = env::current_exe()
             && let Some(dir) = exe.parent()
         {
             let sibling = dir.join("reve-decompile-worker");
             if sibling.is_file() {
                 return Some(sibling);
+            }
+        }
+        if let Some(compiled) = option_env!("REVE_SLEIGH_WORKER") {
+            let p = PathBuf::from(compiled);
+            if p.is_file() {
+                return Some(p);
             }
         }
         None
@@ -109,6 +109,14 @@ impl EngineConfig {
                 if Self::has_x86_sla(&p) {
                     return Some(p);
                 }
+            }
+        }
+        if let Ok(exe) = env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            let bundled = dir.join("../Resources/sleigh");
+            if Self::has_x86_sla(&bundled) {
+                return Some(bundled);
             }
         }
         if let Some(compiled) = option_env!("REVE_SLEIGH_HOME") {
