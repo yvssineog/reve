@@ -166,10 +166,6 @@ impl Document {
         CodeFormatter::hex(address, self.digits)
     }
 
-    pub fn site_text(&self, site: Site) -> String {
-        CodeFormatter::site_text(&self.program, site)
-    }
-
     pub fn is_bookmarked(&self, address: Address) -> bool {
         self.program.bookmarks.binary_search(&address).is_ok()
     }
@@ -270,7 +266,7 @@ impl Document {
             text.push_str(if n == 0 { " " } else { ", " });
             let at = match reference.from {
                 Site::Memory(at) => Some(at),
-                Site::EntryPoint | Site::Named(..) => None,
+                Site::EntryPoint => None,
             };
             let caller = at.and_then(|at| self.at(at)).map(|(function, _)| function);
             let start = text.len();
@@ -278,7 +274,7 @@ impl Document {
                 text.push_str(&caller.name);
                 text.push(':');
             }
-            text.push_str(&self.site_text(reference.from));
+            text.push_str(&CodeFormatter::site_text(reference.from));
             text.push_str(reference.kind.mark());
             entries.push(XrefLink {
                 range: start..text.len(),
@@ -467,7 +463,7 @@ mod tests {
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
     use reve_model::{
         Address, Function, Import, Imports, Instruction, Library, LibraryEntry, Program, Reference,
-        ReferenceKind, References, Site, Space,
+        ReferenceKind, References, Site,
     };
 
     use super::{Document, NavigationHistory};
@@ -526,28 +522,19 @@ mod tests {
                 function("dispatch", 0x1020, &[("blr", "x8")]),
             ],
             bookmarks: Vec::new(),
-            references: References::new(
-                vec![
-                    reference(0x3000, 0x1010, Data),
-                    reference(0x1000, 0x1010, UnconditionalCall),
-                    Reference {
-                        from: Site::EntryPoint,
-                        operand: 0,
-                        to: Address(0x1010),
-                        kind: External,
-                    },
-                    reference(0x1004, 0x2000, UnconditionalCall),
-                    reference(0x1014, 0x1010, UnconditionalCall),
-                    reference(0x1020, 0x1010, ComputedCall),
-                    Reference {
-                        from: Site::Named(Space(0), Address(0x40)),
-                        operand: 0,
-                        to: Address(0x1010),
-                        kind: Data,
-                    },
-                ],
-                vec![".symtab".into()],
-            ),
+            references: References::new(vec![
+                reference(0x3000, 0x1010, Data),
+                reference(0x1000, 0x1010, UnconditionalCall),
+                Reference {
+                    from: Site::EntryPoint,
+                    operand: 0,
+                    to: Address(0x1010),
+                    kind: External,
+                },
+                reference(0x1004, 0x2000, UnconditionalCall),
+                reference(0x1014, 0x1010, UnconditionalCall),
+                reference(0x1020, 0x1010, ComputedCall),
+            ]),
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
@@ -673,14 +660,11 @@ mod tests {
     #[gpui::test]
     fn subject_prefers_target_then_instruction_then_function(cx: &mut TestAppContext) {
         let mut program = demo_program();
-        program.references = References::new(
-            vec![
-                reference(0x1000, 0x1010, ReferenceKind::UnconditionalCall),
-                reference(0x3000, 0x1004, ReferenceKind::Data),
-                reference(0x3000, 0x1016, ReferenceKind::Data),
-            ],
-            Vec::new(),
-        );
+        program.references = References::new(vec![
+            reference(0x1000, 0x1010, ReferenceKind::UnconditionalCall),
+            reference(0x3000, 0x1004, ReferenceKind::Data),
+            reference(0x3000, 0x1016, ReferenceKind::Data),
+        ]);
         let doc = open(cx, program);
         let subject = |cx: &mut TestAppContext, addr| {
             doc.update(cx, |doc, cx| {
@@ -711,8 +695,8 @@ mod tests {
         let (text, entries) = xrefs(cx, demo_program(), 0x1010);
         assert_eq!(
             text,
-            "XREF[6]: Entry Point(*), main:00001000(c), 00001014(c), dispatch:00001020(c), \
-             00003000(*), .symtab::00000040(*)"
+            "XREF[5]: Entry Point(*), main:00001000(c), 00001014(c), dispatch:00001020(c), \
+             00003000(*)"
         );
         assert_eq!(
             entries,
@@ -722,14 +706,13 @@ mod tests {
                 ("00001014(c)".into(), Some(0x1014)),
                 ("dispatch:00001020(c)".into(), Some(0x1020)),
                 ("00003000(*)".into(), None),
-                (".symtab::00000040(*)".into(), None),
             ]
         );
 
         let mut crowded = demo_program();
         let data = (0..21).map(|n| reference(0x4000 + n, 0x1000, ReferenceKind::Data));
         let offcut = reference(0x5000, 0x1001, ReferenceKind::Read);
-        crowded.references = References::new(data.chain([offcut]).collect(), Vec::new());
+        crowded.references = References::new(data.chain([offcut]).collect());
         let (text, entries) = xrefs(cx, crowded, 0x1000);
         assert_eq!(entries.len(), 20);
         assert!(text.starts_with("XREF[21,1]: 00004000(*), 00004001(*),"));

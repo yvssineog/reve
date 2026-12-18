@@ -78,13 +78,10 @@ impl CodeFormatter {
         format!("{:0digits$x}", address.0)
     }
 
-    pub fn site_text(program: &Program, site: Site) -> String {
+    pub fn site_text(site: Site) -> String {
         match site {
             Site::EntryPoint => "Entry Point".to_owned(),
             Site::Memory(at) => format!("{:08x}", at.0),
-            Site::Named(space, at) => {
-                format!("{}::{:08x}", program.references.space(space), at.0)
-            }
         }
     }
 

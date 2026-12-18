@@ -228,7 +228,7 @@ impl BinaryAnalyzer {
             address_size_bits: 64,
             functions: model_functions,
             bookmarks: Vec::new(),
-            references: References::new(all_refs, Vec::new()),
+            references: References::new(all_refs),
             imports: elf.imports.clone(),
             start,
             sha256: elf.sha256,

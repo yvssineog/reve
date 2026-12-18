@@ -9,6 +9,7 @@ use crate::app::theme::ThemeColors;
 use crate::panes::{GUTTER, PaneChrome};
 use crate::state::Document;
 use crate::state::document::CHAR_WIDTH;
+use crate::state::format::CodeFormatter;
 
 const TABLE_ROW_HEIGHT: Pixels = px(22.);
 const FUNCTION_COL: Pixels = px(220.);
@@ -56,7 +57,7 @@ impl ReferencesPane {
         rows.sort();
         let widest = rows
             .iter()
-            .map(|reference| doc.site_text(reference.from).chars().count())
+            .map(|reference| CodeFormatter::site_text(reference.from).chars().count())
             .fold(LOCATION_HEADING.chars().count(), usize::max);
         self.location_width = CHAR_WIDTH * (widest + 2) as f32;
         self.rows = rows;
@@ -95,7 +96,7 @@ impl ReferencesPane {
     ) -> AnyElement {
         let code = match reference.from {
             Site::Memory(from) => doc.at(from).map(|code| (from, code)),
-            Site::EntryPoint | Site::Named(..) => None,
+            Site::EntryPoint => None,
         };
         let (function, mnemonic, operands) = match code {
             Some((_, (function, instruction))) => (
@@ -105,7 +106,7 @@ impl ReferencesPane {
             ),
             None => ("", "", "".into()),
         };
-        let location = doc.site_text(reference.from);
+        let location = CodeFormatter::site_text(reference.from);
         let row = h_flex()
             .id(ix)
             .w_full()
