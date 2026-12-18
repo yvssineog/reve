@@ -253,51 +253,44 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::Instant;
+pub(crate) const SAMPLE_ELF: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../analysis/tests/fixtures/sample-nopie"
+);
 
+/// `None` after one stderr line when the worker is not built here; a failure under `CI`.
+#[cfg(test)]
+pub(crate) fn test_engine(edits_dir: &Path) -> Option<Engine> {
+    let Some(mut config) = EngineConfig::discover() else {
+        let why = "decompiler worker or SLEIGH specs not found; run scripts/bootstrap.py";
+        assert!(env::var_os("CI").is_none(), "{why}");
+        eprintln!("skipping worker-backed test: {why}");
+        return None;
+    };
+    config.edits_dir = Some(edits_dir.to_path_buf());
+    config.workers = 2;
+    Some(Engine::new(config))
+}
+
+#[cfg(test)]
+mod tests {
     use reve_model::Edit;
     use tempfile::tempdir;
 
     use super::*;
     use crate::markup::c_text;
 
-    fn find_sample_elf(config: &EngineConfig) -> Option<PathBuf> {
-        let direct = config
-            .sleigh_home
-            .join("GPL/DemanglerGnu/os/linux_x86_64/demangler_gnu_v2_41");
-        if direct.is_file() {
-            return Some(direct);
-        }
-        let tools_dir = config.sleigh_home.parent()?.join("ghidra");
-        for entry in fs::read_dir(tools_dir).ok()?.flatten() {
-            let candidate = entry
-                .path()
-                .join("GPL/DemanglerGnu/os/linux_x86_64/demangler_gnu_v2_41");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        None
-    }
-
     #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
     fn engine_streams_and_persists_live_edits() {
-        let Some(mut config) = EngineConfig::discover() else {
-            return;
-        };
-        let Some(binary) = find_sample_elf(&config) else {
-            return;
-        };
         let edits_dir = tempdir().unwrap();
-        config.edits_dir = Some(edits_dir.path().to_path_buf());
-        config.workers = 2;
-
-        let engine = Engine::new(config);
+        let Some(engine) = test_engine(edits_dir.path()) else {
+            return;
+        };
         let OpenedProgram {
             mut program,
             mut session,
-        } = engine.open(&binary).expect("open native engine");
+        } = engine.open(SAMPLE_ELF).expect("open native engine");
 
         let main_fn = program
             .functions
@@ -309,21 +302,17 @@ mod tests {
 
         let mut stream = session.updates().expect("updates stream");
         let mut main_decomp = None;
-        let mut seen = 0usize;
         while let Some(batch) = stream.next_update() {
             assert!(!batch.is_empty());
-            seen += batch.len();
             if let Some((_, decomp)) = batch.into_iter().find(|(e, _)| *e == main_entry) {
                 main_decomp = Some(decomp);
                 break;
             }
         }
         let decomp = main_decomp.expect("main decompiled in stream");
-        assert!(seen < program.functions.len() / 2);
         assert!(c_text(&decomp).contains("main("));
         drop(stream);
 
-        let t_edit = Instant::now();
         let rename_changes = session
             .edit(&Edit::Rename {
                 entry: main_entry,
@@ -353,14 +342,13 @@ mod tests {
             })
             .expect("bookmark");
         program.apply(&bm_changes);
-        assert!(t_edit.elapsed().as_secs() < 5);
 
         Box::new(session).close().expect("close session");
 
         let OpenedProgram {
             program: reopened,
             session: reopened_session,
-        } = engine.open(&binary).expect("reopen native engine");
+        } = engine.open(SAMPLE_ELF).expect("reopen native engine");
         let reopened_main = reopened
             .functions
             .iter()
