@@ -4,7 +4,7 @@ use iced_x86::{FlowControl, Instruction as IcedInstruction, Mnemonic, OpKind, Re
 
 use crate::{
     elf::ElfImage,
-    passes::strings::StringScanner,
+    passes::{decoded_function::DecodedFunction, strings::StringScanner},
     x86::registers::{gpr_index, immediate_i64, stack_slot},
 };
 
@@ -190,7 +190,8 @@ impl<'a> ConstantPropagator<'a> {
         }
     }
 
-    pub(crate) fn run(&mut self, decoded: &[IcedInstruction]) -> PropagationResult {
+    pub(crate) fn run(&mut self, function: &DecodedFunction) -> PropagationResult {
+        let decoded = function.instructions();
         if decoded.is_empty() {
             return PropagationResult::default();
         }
@@ -200,18 +201,21 @@ impl<'a> ConstantPropagator<'a> {
             .enumerate()
             .map(|(i, insn)| (insn.ip(), i))
             .collect();
-        let block_starts = Self::build_block_starts(decoded, &addr_to_idx);
+        let block_starts = Self::build_block_starts(function, &addr_to_idx);
         let num_blocks = block_starts.len() - 1;
         let idx_to_block: HashMap<usize, usize> = block_starts[..num_blocks]
             .iter()
             .enumerate()
             .map(|(b, &start)| (start, b))
             .collect();
+        let Some(&entry_block) = idx_to_block.get(&function.entry_index()) else {
+            return PropagationResult::default();
+        };
 
         let mut entry_states: Vec<Option<RegisterState>> = vec![None; num_blocks];
         let mut visits: Vec<u8> = vec![0; num_blocks];
-        let mut work = VecDeque::from([0usize]);
-        entry_states[0] = Some(RegisterState::default());
+        let mut work = VecDeque::from([entry_block]);
+        entry_states[entry_block] = Some(RegisterState::default());
 
         let mut out = PropagationResult::default();
         while let Some(block_id) = work.pop_front() {
@@ -233,6 +237,7 @@ impl<'a> ConstantPropagator<'a> {
             }
 
             let last = &decoded[end - 1];
+            let falls_through = function.runs_into_next(end - 1);
             let mut enqueue = |target_idx: usize, st: &RegisterState| {
                 let Some(&succ) = idx_to_block.get(&target_idx) else {
                     return;
@@ -255,7 +260,7 @@ impl<'a> ConstantPropagator<'a> {
                     if let Some(&t) = addr_to_idx.get(&last.near_branch_target()) {
                         enqueue(t, &state);
                     }
-                    if end < decoded.len() {
+                    if falls_through {
                         enqueue(end, &state);
                     }
                 }
@@ -269,7 +274,7 @@ impl<'a> ConstantPropagator<'a> {
                 | FlowControl::Exception
                 | FlowControl::Interrupt => {}
                 _ => {
-                    if end < decoded.len() {
+                    if falls_through {
                         enqueue(end, &state);
                     }
                 }
@@ -282,12 +287,19 @@ impl<'a> ConstantPropagator<'a> {
     }
 
     fn build_block_starts(
-        decoded: &[IcedInstruction],
+        function: &DecodedFunction,
         addr_to_idx: &HashMap<u64, usize>,
     ) -> Vec<usize> {
+        let decoded = function.instructions();
         let mut is_leader = vec![false; decoded.len()];
         is_leader[0] = true;
+        if let Some(entry) = is_leader.get_mut(function.entry_index()) {
+            *entry = true;
+        }
         for (i, insn) in decoded.iter().enumerate() {
+            if i + 1 < decoded.len() && !function.runs_into_next(i) {
+                is_leader[i + 1] = true;
+            }
             match insn.flow_control() {
                 FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
                     if let Some(&t) = addr_to_idx.get(&insn.near_branch_target()) {

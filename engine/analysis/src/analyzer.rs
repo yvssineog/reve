@@ -70,21 +70,23 @@ impl<'a> FunctionAnalyzer<'a> {
         let switch_refs = self
             .switches
             .recover(&decoded, &prop.indirect_branch_states);
-        let (plate, signature) = self.signatures.build(&discovered, &decoded, is_noreturn);
+        let (plate, signature) = self
+            .signatures
+            .build(&discovered, decoded.body(), is_noreturn);
 
         let mut formatter = InstructionFormatter::new();
-        let mut instructions = Vec::with_capacity(decoded.len());
+        let mut instructions = Vec::with_capacity(decoded.instructions().len());
         let mut refs = Vec::new();
         let mut body_size = 0u64;
 
-        for instr in decoded {
+        for instr in decoded.instructions() {
             let addr = instr.ip();
             let len = instr.len();
             body_size += len as u64;
             let raw_bytes = self.elf.read_bytes(addr, len).unwrap_or(&[]).to_vec();
-            let (mnemonic, operands) = formatter.format(&instr);
+            let (mnemonic, operands) = formatter.format(instr);
 
-            let instr_refs = self.references.collect_instruction(&instr);
+            let instr_refs = self.references.collect_instruction(instr);
             let mut previews = Vec::new();
             for r in &instr_refs {
                 if !r.kind.is_call()
@@ -257,8 +259,39 @@ impl BinaryAnalyzer {
 
 #[cfg(test)]
 mod tests {
+    use reve_model::CallingConvention;
+
     use super::*;
-    use crate::elf::{MemorySegment, Symbol};
+    use crate::{
+        elf::{MemorySegment, Symbol},
+        symbols::Demangler,
+    };
+
+    /// An executable segment of `int3` with `chunks` of code placed at their addresses.
+    fn code_segment(vaddr: u64, len: usize, chunks: &[(u64, &[u8])]) -> MemorySegment {
+        let mut data = vec![0xcc; len];
+        for &(at, bytes) in chunks {
+            let offset = (at - vaddr) as usize;
+            data[offset..offset + bytes.len()].copy_from_slice(bytes);
+        }
+        MemorySegment {
+            vaddr,
+            mem_size: len as u64,
+            data,
+            read: true,
+            write: false,
+            exec: true,
+        }
+    }
+
+    fn targets(program: &Program, from: u64, kind: ReferenceKind) -> Vec<u64> {
+        program
+            .references
+            .from(Address(from))
+            .filter(|reference| reference.kind == kind)
+            .map(|reference| reference.to.0)
+            .collect()
+    }
 
     fn function_symbol(name: &str, address: u64, size: u64) -> Symbol {
         Symbol {
@@ -269,6 +302,161 @@ mod tests {
             is_function: true,
             is_dynamic: false,
         }
+    }
+
+    #[test]
+    fn constants_propagate_from_the_entry_when_a_cold_block_sits_below_it() {
+        // A `ret` far below the entry, then a `nop` that runs straight into it.
+        for (cold, cold_code, js_rel32) in [
+            (0x1000, 0xc3, [0xf1, 0xef, 0xff, 0xff]),
+            (0x1fff, 0x90, [0xf0, 0xff, 0xff, 0xff]),
+        ] {
+            // lea rax, [rip + 0xff9]; test edi, edi; js cold; call rax; ret
+            let mut body = vec![
+                0x48, 0x8d, 0x05, 0xf9, 0x0f, 0x00, 0x00, 0x85, 0xff, 0x0f, 0x88,
+            ];
+            body.extend(js_rel32);
+            body.extend([0xff, 0xd0, 0xc3]);
+            let elf = ElfImage {
+                segments: vec![code_segment(
+                    0x1000,
+                    0x2001,
+                    &[(cold, &[cold_code]), (0x2000, &body), (0x3000, &[0xc3])],
+                )],
+                symbols: vec![
+                    function_symbol("f", 0x2000, 0x12),
+                    function_symbol("g", 0x3000, 1),
+                ],
+                ..Default::default()
+            };
+
+            let program = BinaryAnalyzer::analyze_image(&elf);
+
+            assert_eq!(
+                targets(&program, 0x200f, ReferenceKind::ComputedCall),
+                [0x3000],
+                "cold block at {cold:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn constants_do_not_fall_through_from_the_body_into_a_cold_block() {
+        let elf = ElfImage {
+            segments: vec![code_segment(
+                0x1000,
+                0x3003,
+                &[
+                    // lea rbx, [rip + 0x1009]; test edi, edi; js 0x4000; lea rbx, [rip + 0x100a];
+                    // call 0x3000
+                    (
+                        0x2000,
+                        &[
+                            0x48, 0x8d, 0x1d, 0x09, 0x10, 0x00, 0x00, 0x85, 0xff, 0x0f, 0x88, 0xf1,
+                            0x1f, 0x00, 0x00, 0x48, 0x8d, 0x1d, 0x0a, 0x10, 0x00, 0x00, 0xe8, 0xe5,
+                            0x0f, 0x00, 0x00,
+                        ],
+                    ),
+                    (0x3000, &[0xc3]),
+                    (0x3010, &[0xc3]),
+                    (0x3020, &[0xc3]),
+                    // call rbx; ret
+                    (0x4000, &[0xff, 0xd3, 0xc3]),
+                ],
+            )],
+            symbols: vec![
+                function_symbol("f", 0x2000, 0x1b),
+                function_symbol("h", 0x3000, 1),
+                function_symbol("taken", 0x3010, 1),
+                function_symbol("not_taken", 0x3020, 1),
+            ],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        assert_eq!(
+            targets(&program, 0x4000, ReferenceKind::ComputedCall),
+            [0x3010]
+        );
+    }
+
+    #[test]
+    fn calling_convention_is_read_from_the_entry_not_a_cold_block_below_it() {
+        let mut method = function_symbol("_ZN1A3fooEv", 0x2000, 0xb);
+        method.demangled = Demangler::demangle(&method.raw_name);
+        let elf = ElfImage {
+            segments: vec![code_segment(
+                0x1000,
+                0x100b,
+                &[
+                    // mov edi, 1; ret
+                    (0x1000, &[0xbf, 0x01, 0x00, 0x00, 0x00, 0xc3]),
+                    // mov eax, [rdi]; test eax, eax; js 0x1000; ret
+                    (
+                        0x2000,
+                        &[
+                            0x8b, 0x07, 0x85, 0xc0, 0x0f, 0x88, 0xf6, 0xef, 0xff, 0xff, 0xc3,
+                        ],
+                    ),
+                ],
+            )],
+            symbols: vec![method],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        let signature = program.functions[0].signature.as_ref().unwrap();
+        assert_eq!(signature.convention, Some(CallingConvention::Thiscall));
+    }
+
+    #[test]
+    fn switch_targets_are_bounded_by_the_body_not_by_a_far_cold_block() {
+        let table = [0x2010u64, 0x2018, 0x1800, 0]
+            .map(u64::to_le_bytes)
+            .concat();
+        let elf = ElfImage {
+            segments: vec![
+                code_segment(
+                    0x1000,
+                    0x1019,
+                    &[
+                        (0x1000, &[0xc3]),
+                        (0x1800, &[0xc3]),
+                        // test edi, edi; js 0x1000; jmp [rax*8 + 0x5000]; nop; ret
+                        (
+                            0x2000,
+                            &[
+                                0x85, 0xff, 0x0f, 0x88, 0xf8, 0xef, 0xff, 0xff, 0xff, 0x24, 0xc5,
+                                0x00, 0x50, 0x00, 0x00, 0x90, 0xc3,
+                            ],
+                        ),
+                        (0x2018, &[0xc3]),
+                    ],
+                ),
+                MemorySegment {
+                    vaddr: 0x5000,
+                    mem_size: table.len() as u64,
+                    data: table,
+                    read: true,
+                    write: false,
+                    exec: false,
+                },
+            ],
+            symbols: vec![
+                function_symbol("g", 0x1800, 1),
+                function_symbol("f", 0x2000, 0x19),
+            ],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        assert_eq!(
+            targets(&program, 0x2008, ReferenceKind::ComputedJump),
+            [0x2010, 0x2018]
+        );
     }
 
     #[test]

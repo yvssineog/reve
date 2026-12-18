@@ -7,7 +7,7 @@ use reve_model::Address;
 
 use crate::{
     elf::{ElfImage, MemorySegment},
-    passes::in_ranges,
+    passes::{decoded_function::DecodedFunction, in_ranges},
 };
 
 struct DecodeState {
@@ -64,16 +64,16 @@ impl<'a> FunctionDecoder<'a> {
         entry: u64,
         bound_end: u64,
         has_known_size: bool,
-    ) -> Vec<IcedInstruction> {
+    ) -> DecodedFunction {
         if entry >= bound_end {
-            return Vec::new();
+            return DecodedFunction::default();
         }
         let start_off = usize::try_from(entry.saturating_sub(seg.vaddr)).unwrap_or(seg.data.len());
         let end_off = usize::try_from(bound_end.saturating_sub(seg.vaddr))
             .unwrap_or(seg.data.len())
             .min(seg.data.len());
         if start_off >= end_off {
-            return Vec::new();
+            return DecodedFunction::default();
         }
 
         let mut state = DecodeState::new(entry, bound_end);
@@ -83,7 +83,7 @@ impl<'a> FunctionDecoder<'a> {
             self.decode_unsized_body(seg, end_off, &mut state);
         }
         self.decode_cold_blocks(&mut state);
-        state.by_addr.into_values().collect()
+        DecodedFunction::new(state.by_addr.into_values().collect(), entry, bound_end)
     }
 
     fn is_unowned_cold(&self, state: &DecodeState, target: u64) -> bool {
@@ -266,7 +266,7 @@ mod tests {
 
         let decoded = decoder.decode(&elf.segments[0], 0x1000, 0x1005, true);
 
-        assert_eq!(decoded.len(), 1);
-        assert_eq!(decoded[0].near_branch_target(), 0x2000);
+        assert_eq!(decoded.instructions().len(), 1);
+        assert_eq!(decoded.instructions()[0].near_branch_target(), 0x2000);
     }
 }

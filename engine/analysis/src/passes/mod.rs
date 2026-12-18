@@ -1,5 +1,6 @@
 pub(crate) mod constants;
 pub(crate) mod control_flow;
+pub(crate) mod decoded_function;
 pub(crate) mod discovery;
 mod libc;
 pub(crate) mod references;

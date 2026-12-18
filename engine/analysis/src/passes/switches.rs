@@ -5,7 +5,7 @@ use reve_model::{Address, Reference, ReferenceKind, Site};
 
 use crate::{
     elf::ElfImage,
-    passes::constants::RegisterState,
+    passes::{constants::RegisterState, decoded_function::DecodedFunction},
     x86::registers::{gpr_index, immediate_u64, stack_slot},
 };
 
@@ -43,15 +43,17 @@ impl<'a> SwitchAnalyzer<'a> {
 
     pub(crate) fn recover(
         &self,
-        decoded: &[IcedInstruction],
+        function: &DecodedFunction,
         indirect_states: &HashMap<u64, RegisterState>,
     ) -> Vec<Reference> {
-        if decoded.is_empty() {
+        let Some(entry) = function.body().first() else {
             return Vec::new();
-        }
+        };
+        let decoded = function.instructions();
         let insn_addrs: BTreeSet<u64> = decoded.iter().map(|i| i.ip()).collect();
-        let func_min = *insn_addrs.first().unwrap();
-        let func_max = decoded
+        let func_min = entry.ip();
+        let func_max = function
+            .body()
             .iter()
             .map(|i| i.next_ip())
             .max()
