@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the Apache-2.0 SLEIGH C++ decompiler sources and x86 processor specs into .tools/sleigh."""
+"""Fetch the Apache-2.0 SLEIGH C++ decompiler sources, x86 processor specs, and their licence into .tools/sleigh."""
 
 import hashlib
 import shutil
@@ -23,7 +23,10 @@ KEEP_PREFIXES = (
     "Ghidra/Features/Decompiler/src/decompile/cpp/",
     "Ghidra/Processors/x86/data/languages/",
 )
+# Shipped beside the specs in the app bundle; this archive has no NOTICE file.
+KEEP_FILES = ("LICENSE",)
 MARKERS = (
+    "LICENSE",
     "Ghidra/Features/Decompiler/src/decompile/cpp/sleigh_arch.cc",
     "Ghidra/Processors/x86/data/languages/x86-64.sla",
 )
@@ -72,7 +75,7 @@ def extract_sleigh(archive: Path) -> None:
                 if info.is_dir():
                     continue
                 _, _, rel = info.filename.partition("/")
-                if not rel.startswith(KEEP_PREFIXES):
+                if rel not in KEEP_FILES and not rel.startswith(KEEP_PREFIXES):
                     continue
                 target = staging / rel
                 target.parent.mkdir(parents=True, exist_ok=True)

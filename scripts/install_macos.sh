@@ -4,15 +4,31 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-cargo build --release -p reve-desktop
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+cargo build --release -p reve-desktop --message-format=json-render-diagnostics >"$tmp/build.json"
+# The worker is built into its build script's hashed OUT_DIR, which cargo reports for this build.
+worker=$(python3 -I - "$tmp/build.json" <<'EOF'
+import json, os, sys
+
+for line in open(sys.argv[1]):
+    message = json.loads(line)
+    if message.get("reason") == "build-script-executed":
+        worker = os.path.join(message["out_dir"], "reve-decompile-worker")
+        if os.path.isfile(worker):
+            print(worker)
+EOF
+)
+if [ -z "$worker" ]; then
+  echo "The decompiler worker was not built; see the cargo warnings above." >&2
+  exit 1
+fi
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' apps/desktop/Cargo.toml | head -1)
-worker=$(find target/release/build -path '*/reve-decompiler*/out/reve-decompile-worker' -exec ls -t {} + | head -1)
 languages=.tools/sleigh/Ghidra/Processors/x86/data/languages
 app="/Applications/rêve.app"
 
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 bundle="$tmp/rêve.app"
 contents="$bundle/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources/sleigh/Ghidra/Processors/x86/data"
@@ -20,6 +36,7 @@ mkdir -p "$contents/MacOS" "$contents/Resources/sleigh/Ghidra/Processors/x86/dat
 cp target/release/rêve "$contents/MacOS/reve"
 cp "$worker" "$contents/MacOS/reve-decompile-worker"
 cp -R "$languages" "$contents/Resources/sleigh/Ghidra/Processors/x86/data/"
+cp .tools/sleigh/LICENSE "$contents/Resources/sleigh/LICENSE"
 
 # Same 1/8 padding as the runtime Dock icon in apps/desktop/src/app/macos.rs.
 sed 's/viewBox="0 0 1039 1039"/width="1024" height="1024" viewBox="-117.875 -131.875 1298.75 1298.75"/' \
