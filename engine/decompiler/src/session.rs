@@ -170,13 +170,12 @@ impl DecompilerSession {
             edits.comments.insert(address.0, text.to_owned());
             Some(text.to_owned())
         };
-        self.save(edits)?;
-
-        self.queue.push_edit(WorkerEdit::Comment {
+        let comment = WorkerEdit::Comment {
             func_entry,
             addr: address,
             text: text.to_owned(),
-        });
+        };
+        self.commit(comment, edits)?;
 
         let strings = if comment_opt.is_some() {
             Vec::new()
@@ -185,6 +184,7 @@ impl DecompilerSession {
         };
 
         Ok(Changes {
+            functions: self.redecompile(&[func_entry]),
             comments: vec![(address, comment_opt)],
             strings: vec![(address, strings)],
             ..Changes::default()
@@ -313,6 +313,32 @@ mod tests {
         let changes = session.edit(&rename(mix, "blend")).expect("second rename");
         assert!(c_of(&changes, mix).contains("blend("));
         assert!(c_of(&changes, main).contains("blend("));
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
+    fn a_comment_is_decompiled_into_its_function() {
+        let dir = tempdir().unwrap();
+        let Some(engine) = test_engine(dir.path()) else {
+            return;
+        };
+        let OpenedProgram {
+            program,
+            mut session,
+        } = engine.open(SAMPLE_ELF).unwrap();
+        let main = program.functions.iter().find(|f| f.name == "main").unwrap();
+        let call = main
+            .instructions
+            .iter()
+            .find(|insn| insn.mnemonic.starts_with("CALL"))
+            .expect("main calls")
+            .address;
+        let comment = Edit::Comment {
+            address: call,
+            text: "checks the constructor ran".into(),
+        };
+        let changes = session.edit(&comment).expect("comment");
+        assert!(c_of(&changes, main.entry).contains("checks the constructor ran"));
     }
 
     #[test]
