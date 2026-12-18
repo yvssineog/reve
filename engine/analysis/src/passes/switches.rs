@@ -10,6 +10,7 @@ use crate::{
 };
 
 const MAX_SWITCH_CASES: usize = 2048;
+const MAX_REGISTER_COPIES: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
 enum TableKind {
@@ -184,44 +185,44 @@ impl<'a> SwitchAnalyzer<'a> {
 
     fn resolve_register_const(
         decoded: &[IcedInstruction],
-        before_idx: usize,
-        reg: Register,
+        mut before_idx: usize,
+        mut reg: Register,
         state: Option<&RegisterState>,
     ) -> Option<u64> {
-        let target = gpr_index(reg)?;
-        let start = before_idx.saturating_sub(24);
-        for i in (start..before_idx).rev() {
-            let insn = &decoded[i];
-            if insn.op_count() >= 2
-                && insn.op0_kind() == OpKind::Register
-                && gpr_index(insn.op0_register()) == Some(target)
-            {
-                match insn.mnemonic() {
-                    Mnemonic::Lea if insn.memory_base() == Register::RIP => {
-                        return Some(insn.ip_rel_memory_address());
-                    }
-                    Mnemonic::Lea
-                        if insn.memory_base() == Register::None
-                            && insn.memory_index() == Register::None =>
-                    {
-                        return Some(insn.memory_displacement64());
-                    }
-                    Mnemonic::Mov => {
-                        if let Some(imm) = immediate_u64(insn, 1) {
-                            return Some(imm);
+        'copies: for _ in 0..MAX_REGISTER_COPIES {
+            let target = gpr_index(reg)?;
+            let start = before_idx.saturating_sub(24);
+            for i in (start..before_idx).rev() {
+                let insn = &decoded[i];
+                if insn.op_count() >= 2
+                    && insn.op0_kind() == OpKind::Register
+                    && gpr_index(insn.op0_register()) == Some(target)
+                {
+                    match insn.mnemonic() {
+                        Mnemonic::Lea if insn.memory_base() == Register::RIP => {
+                            return Some(insn.ip_rel_memory_address());
                         }
-                        if insn.op1_kind() == OpKind::Register {
-                            return Self::resolve_register_const(
-                                decoded,
-                                i,
-                                insn.op1_register(),
-                                state,
-                            );
+                        Mnemonic::Lea
+                            if insn.memory_base() == Register::None
+                                && insn.memory_index() == Register::None =>
+                        {
+                            return Some(insn.memory_displacement64());
                         }
+                        Mnemonic::Mov => {
+                            if let Some(imm) = immediate_u64(insn, 1) {
+                                return Some(imm);
+                            }
+                            if insn.op1_kind() == OpKind::Register {
+                                reg = insn.op1_register();
+                                before_idx = i;
+                                continue 'copies;
+                            }
+                        }
+                        _ => break 'copies,
                     }
-                    _ => break,
                 }
             }
+            break;
         }
         state.and_then(|st| st.get_reg(reg)?.singleton())
     }
@@ -392,6 +393,30 @@ mod tests {
         assert_eq!(
             SwitchAnalyzer::find_case_count(&insns, 3, gpr_index(Register::RAX).unwrap()),
             Some(0x5c)
+        );
+    }
+
+    #[test]
+    fn follows_register_copies_without_recursing() {
+        // lea rbx, [rip + 0x10]; mov rax, rbx
+        let short: &[u8] = &[0x48, 0x8d, 0x1d, 0x10, 0x00, 0x00, 0x00, 0x48, 0x89, 0xd8];
+        let insns: Vec<IcedInstruction> = Decoder::with_ip(64, short, 0x1000, DecoderOptions::NONE)
+            .iter()
+            .collect();
+        assert_eq!(
+            SwitchAnalyzer::resolve_register_const(&insns, insns.len(), Register::RAX, None),
+            Some(0x1017)
+        );
+
+        // mov rax, rbx; mov rbx, rax, repeated
+        let chain = [0x48, 0x89, 0xd8, 0x48, 0x89, 0xc3].repeat(200_000);
+        let insns: Vec<IcedInstruction> =
+            Decoder::with_ip(64, &chain, 0x1000, DecoderOptions::NONE)
+                .iter()
+                .collect();
+        assert_eq!(
+            SwitchAnalyzer::resolve_register_const(&insns, insns.len(), Register::RAX, None),
+            None
         );
     }
 }

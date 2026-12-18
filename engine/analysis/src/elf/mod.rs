@@ -106,7 +106,7 @@ pub(crate) struct DiscoveredFunction {
 }
 
 /// Parsed Linux ELF64 x86-64 binary image ready for static analysis and decompilation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ElfImage {
     pub name: String,
     pub sha256: [u8; 32],

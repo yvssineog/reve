@@ -136,4 +136,13 @@ mod tests {
             ["<EXTERNAL>", "liba", "Liba", "libc.so.6", "libm.so.6"]
         );
     }
+
+    #[test]
+    fn deeply_namespaced_import_does_not_overflow_the_stack() {
+        let path = "1a".repeat(200_000);
+        let rust = format!("_ZN{path}17h0123456789abcdefE");
+        let cpp = format!("_ZN{path}E");
+        let imports = ImportBuilder::build(&[rust, cpp], &[], &[]);
+        assert_eq!(imports.iter().count(), 2);
+    }
 }

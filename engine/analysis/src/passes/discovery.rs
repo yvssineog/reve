@@ -482,7 +482,7 @@ impl<'a> FunctionDiscoverer<'a> {
                 continue;
             };
             let b_end = if block_ip >= entry.0 && block_ip < bound_end {
-                end_off
+                end_off.min(bseg.data.len())
             } else {
                 bseg.data.len()
             };
@@ -574,5 +574,40 @@ impl<'a> FunctionDiscoverer<'a> {
             demangled: None,
             is_thunk: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elf::MemorySegment;
+
+    fn exec_segment(vaddr: u64, data: Vec<u8>) -> MemorySegment {
+        MemorySegment {
+            vaddr,
+            mem_size: data.len() as u64,
+            data,
+            read: true,
+            write: false,
+            exec: true,
+        }
+    }
+
+    #[test]
+    fn block_in_an_overlapping_shorter_segment_is_scanned_within_its_bytes() {
+        let mut outer = vec![0x90; 0x3000];
+        outer[..5].copy_from_slice(&[0xe9, 0xfb, 0x0f, 0x00, 0x00]);
+        let elf = ElfImage {
+            entry_point: Address(0x1000),
+            segments: vec![
+                exec_segment(0x1000, outer),
+                exec_segment(0x2000, vec![0xc3; 16]),
+            ],
+            ..Default::default()
+        };
+
+        let (functions, _) = FunctionDiscoverer::new(&elf).discover();
+
+        assert!(functions.contains_key(&Address(0x1000)));
     }
 }

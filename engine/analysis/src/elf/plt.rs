@@ -25,7 +25,9 @@ impl PltResolver {
             let mut offset = 0usize;
             while offset < section.data.len() {
                 let chunk_end = (offset + stride).min(section.data.len());
-                let stub_vaddr = section.vaddr + offset as u64;
+                let Some(stub_vaddr) = section.vaddr.checked_add(offset as u64) else {
+                    break;
+                };
                 let chunk = &section.data[offset..chunk_end];
                 if let Some(got_target) = Self::find_rip_jmp_target(stub_vaddr, chunk)
                     && let Some(symbol) = got_imports.get(&Address(got_target))
@@ -62,7 +64,7 @@ impl PltResolver {
         }
         let disp_bytes: [u8; 4] = bytes.get(i + 2..i + 6)?.try_into().ok()?;
         let disp = i32::from_le_bytes(disp_bytes) as i64;
-        let next_rip = stub_vaddr + (i + 6) as u64;
+        let next_rip = stub_vaddr.checked_add((i + 6) as u64)?;
         Some(next_rip.wrapping_add_signed(disp))
     }
 }
@@ -86,5 +88,22 @@ mod tests {
             PltResolver::find_rip_jmp_target(0x401000, &cet),
             Some(0x40300b)
         );
+    }
+
+    #[test]
+    fn stubs_at_the_top_of_the_address_space_are_skipped() {
+        let mut data = vec![0x90; 32];
+        data[..6].copy_from_slice(&[0xff, 0x25, 0x00, 0x00, 0x00, 0x00]);
+        for vaddr in [u64::MAX - 3, u64::MAX - 15] {
+            let section = Section {
+                name: ".plt".into(),
+                vaddr,
+                size: 32,
+                exec: true,
+                write: false,
+                data: data.clone(),
+            };
+            assert!(PltResolver::resolve(&[section], &BTreeMap::new()).is_empty());
+        }
     }
 }

@@ -201,8 +201,10 @@ impl<'a> FunctionDecoder<'a> {
             else {
                 continue;
             };
-            let mut decoder =
-                Decoder::with_ip(64, &cold_seg.data[off..], cold_ip, DecoderOptions::NONE);
+            let Some(bytes) = cold_seg.data.get(off..) else {
+                continue;
+            };
+            let mut decoder = Decoder::with_ip(64, bytes, cold_ip, DecoderOptions::NONE);
             while decoder.can_decode() {
                 let instr = decoder.decode();
                 let ip = instr.ip();
@@ -239,5 +241,32 @@ impl<'a> FunctionDecoder<'a> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_branch_past_the_file_bytes_decodes_nothing() {
+        let elf = ElfImage {
+            segments: vec![MemorySegment {
+                vaddr: 0x1000,
+                mem_size: 0x2000,
+                data: vec![0xe9, 0xfb, 0x0f, 0x00, 0x00],
+                read: true,
+                write: false,
+                exec: true,
+            }],
+            ..Default::default()
+        };
+        let (entries, noreturn) = (BTreeSet::new(), BTreeSet::new());
+        let decoder = FunctionDecoder::new(&elf, &entries, &[], &noreturn);
+
+        let decoded = decoder.decode(&elf.segments[0], 0x1000, 0x1005, true);
+
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].near_branch_target(), 0x2000);
     }
 }
