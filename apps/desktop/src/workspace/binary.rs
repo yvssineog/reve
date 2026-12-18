@@ -19,7 +19,7 @@ use crate::panes::references::ReferencesPane;
 use crate::panes::symbols::SymbolsPane;
 use crate::state::{Document, DocumentEvent, SessionController, SessionLost};
 use crate::workspace::footer::StatusBar;
-use crate::workspace::header::HeaderBar;
+use crate::workspace::header;
 
 #[derive(Clone, Copy, PartialEq)]
 enum BottomTab {
@@ -28,18 +28,45 @@ enum BottomTab {
     Bookmarks,
 }
 
+/// Which panels show, and which tab the bottom one is on; every binary starts from the default.
+#[derive(Clone, Copy)]
+pub struct Layout {
+    sidebar_open: bool,
+    bottom_open: bool,
+    bottom_tab: BottomTab,
+}
+
+impl Layout {
+    pub fn sidebar_open(self) -> bool {
+        self.sidebar_open
+    }
+
+    pub fn bottom_open(self) -> bool {
+        self.bottom_open
+    }
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            sidebar_open: true,
+            bottom_open: true,
+            bottom_tab: BottomTab::Functions,
+        }
+    }
+}
+
 /// An analysed binary: its document, the panes laid out around it, and the actions that work on it.
 pub struct BinaryView {
     name: SharedString,
     document: Entity<Document>,
-    header: Entity<HeaderBar>,
+    layout: Layout,
     symbols: Entity<SymbolsPane>,
     listing: Entity<ListingPane>,
     decompile: Entity<DecompilePane>,
     functions: Entity<FunctionsPane>,
     references: Entity<ReferencesPane>,
     bookmarks: Entity<BookmarksPane>,
-    bottom_tab: BottomTab,
     _subscriptions: [Subscription; 3],
 }
 
@@ -55,12 +82,9 @@ impl BinaryView {
         let session = cx.new(|_| SessionController::new(Some(session)));
         let document = cx.new(|cx| Document::new(program, session.clone(), updates, cx));
         let subscriptions = [
-            cx.subscribe(&document, |this, document, event, cx| {
+            cx.subscribe(&document, |_, _, event, cx| {
                 if let DocumentEvent::CursorMoved(_) = event {
-                    let doc = document.read(cx);
-                    let (back, forward) = (doc.can_go_back(), doc.can_go_forward());
-                    this.header
-                        .update(cx, |header, cx| header.set_history(back, forward, cx));
+                    cx.notify();
                 }
             }),
             cx.observe(&session, |_, _, cx| cx.notify()),
@@ -70,7 +94,7 @@ impl BinaryView {
         ];
         Self {
             name,
-            header: cx.new(|_| HeaderBar::new()),
+            layout: Layout::default(),
             listing: cx.new(|cx| ListingPane::new(document.clone(), cx)),
             symbols: cx.new(|cx| SymbolsPane::new(document.clone(), cx)),
             decompile: cx.new(|cx| DecompilePane::new(document.clone(), cx)),
@@ -78,7 +102,6 @@ impl BinaryView {
             references: cx.new(|cx| ReferencesPane::new(document.clone(), cx)),
             bookmarks: cx.new(|cx| BookmarksPane::new(document.clone(), cx)),
             document,
-            bottom_tab: BottomTab::Functions,
             _subscriptions: subscriptions,
         }
     }
@@ -87,8 +110,8 @@ impl BinaryView {
         &self.document
     }
 
-    pub fn header(&self) -> &Entity<HeaderBar> {
-        &self.header
+    pub fn layout(&self) -> Layout {
+        self.layout
     }
 
     /// Releases the engine session now instead of when GPUI drops the old view tree.
@@ -100,9 +123,8 @@ impl BinaryView {
     fn show_references_to(&mut self, target: Address, cx: &mut Context<Self>) {
         self.references
             .update(cx, |references, cx| references.show(target, cx));
-        self.bottom_tab = BottomTab::References;
-        self.header
-            .update(cx, |header, cx| header.set_bottom_open(true, cx));
+        self.layout.bottom_tab = BottomTab::References;
+        self.layout.bottom_open = true;
         cx.notify();
     }
 
@@ -118,15 +140,16 @@ impl BinaryView {
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> Div {
-        let (sidebar_open, bottom_open) = {
-            let header = self.header.read(cx);
-            (header.is_sidebar_open(), header.is_bottom_open())
-        };
+        let Layout {
+            sidebar_open,
+            bottom_open,
+            bottom_tab,
+        } = self.layout;
         let colors = ThemeColors::of(cx);
         let theme = cx.theme();
         let body =
             |view: AnyView| view.cached(StyleRefinement::default().flex_1().min_h_0().w_full());
-        let referenced = (self.bottom_tab == BottomTab::References)
+        let referenced = (bottom_tab == BottomTab::References)
             .then(|| self.references.read(cx).detail(cx))
             .flatten();
 
@@ -174,19 +197,19 @@ impl BinaryView {
             (BottomTab::Bookmarks, "bookmark-simple-duotone", "Bookmarks"),
         ]
         .map(|(tab, glyph, title)| {
-            PaneChrome::tab(glyph, colors.symbol, title, self.bottom_tab == tab).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.bottom_tab = tab;
+            PaneChrome::tab(glyph, colors.symbol, title, bottom_tab == tab).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.layout.bottom_tab = tab;
                     cx.notify();
-                }),
-            )
+                },
+            ))
         });
         let bottom = PaneChrome::tabbed(theme, tabs, referenced)
             .visible(bottom_open)
             .size(px(210.))
             .size_range(px(120.)..px(480.))
             .fixed()
-            .child(body(match self.bottom_tab {
+            .child(body(match bottom_tab {
                 BottomTab::Functions => self.functions.clone().into(),
                 BottomTab::References => self.references.clone().into(),
                 BottomTab::Bookmarks => self.bookmarks.clone().into(),
@@ -205,7 +228,7 @@ impl BinaryView {
 }
 
 impl Render for BinaryView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
             .bg(cx.theme().title_bar)
@@ -232,13 +255,19 @@ impl Render for BinaryView {
                 RenameDialog::open(this.document.clone(), session, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.header.update(cx, HeaderBar::toggle_sidebar);
+                this.layout.sidebar_open = !this.layout.sidebar_open;
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleBottom, _, cx| {
-                this.header.update(cx, HeaderBar::toggle_bottom);
+                this.layout.bottom_open = !this.layout.bottom_open;
+                cx.notify();
             }))
-            // Keep header uncached so Windows registers caption-button hit regions during paint.
-            .child(self.header.clone())
+            .child(header::render(
+                self.layout,
+                self.document.read(cx),
+                window,
+                cx,
+            ))
             .child(self.render_body(cx))
             .child(StatusBar::render(&self.name, &self.document, cx))
     }
@@ -286,8 +315,8 @@ mod tests {
     fn references(cx: &TestAppContext, (_, view): &Shown) -> Option<String> {
         cx.read(|cx| {
             let view = view.read(cx);
-            assert!(view.bottom_tab == BottomTab::References);
-            assert!(view.header.read(cx).is_bottom_open());
+            assert!(view.layout.bottom_tab == BottomTab::References);
+            assert!(view.layout.bottom_open);
             view.references.read(cx).detail(cx).map(Into::into)
         })
     }

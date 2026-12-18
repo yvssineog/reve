@@ -11,7 +11,7 @@ use crate::app::recent::{RecentFile, RecentStore};
 use crate::dialogs::{PICKER_GLYPH, PickerNote, PickerRow, PickerSection, QuickPicker};
 use crate::panes::listing::Comment;
 use crate::workspace::binary::BinaryView;
-use crate::workspace::header::HeaderBar;
+use crate::workspace::header;
 
 pub struct CommandContext<'a> {
     pub binary: Option<&'a BinaryView>,
@@ -101,17 +101,16 @@ impl CommandRegistry {
                     Box::new(ToggleBookmark),
                 ),
             ]);
-            let header = binary.header().read(cx);
+            let layout = binary.layout();
             view.extend([
                 command(
-                    HeaderBar::sidebar_glyph(header.is_sidebar_open(), PICKER_GLYPH)
-                        .text_color(ink),
-                    HeaderBar::sidebar_label(header.is_sidebar_open()),
+                    header::sidebar_glyph(layout.sidebar_open(), PICKER_GLYPH).text_color(ink),
+                    header::sidebar_label(layout.sidebar_open()),
                     Box::new(ToggleSidebar),
                 ),
                 command(
-                    HeaderBar::bottom_glyph(header.is_bottom_open(), PICKER_GLYPH).text_color(ink),
-                    HeaderBar::bottom_label(header.is_bottom_open()),
+                    header::bottom_glyph(layout.bottom_open(), PICKER_GLYPH).text_color(ink),
+                    header::bottom_label(layout.bottom_open()),
                     Box::new(ToggleBottom),
                 ),
             ]);
@@ -125,8 +124,8 @@ impl CommandRegistry {
         };
         view.extend([
             command(
-                HeaderBar::appearance_glyph(dark, PICKER_GLYPH),
-                HeaderBar::appearance_label(dark),
+                header::appearance_glyph(dark, PICKER_GLYPH),
+                header::appearance_label(dark),
                 Box::new(ToggleAppearance),
             ),
             command(glyph("gauge-duotone"), stats, Box::new(ToggleFrameStats)),

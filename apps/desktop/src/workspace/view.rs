@@ -408,9 +408,16 @@ mod tests {
         finish_analysis(cx, app, binary, testing::demo_program()).expect("the demo has code")
     }
 
-    fn history(cx: &TestAppContext, (_, view): &AppWindow) -> (bool, bool) {
+    fn history(cx: &TestAppContext, doc: &Entity<Document>) -> (bool, bool) {
+        cx.read(|cx| {
+            let doc = doc.read(cx);
+            (doc.can_go_back(), doc.can_go_forward())
+        })
+    }
+
+    fn sidebar_open(cx: &TestAppContext, (_, view): &AppWindow) -> bool {
         cx.read(|cx| match &view.read(cx).screen {
-            Screen::Ready(binary) => binary.read(cx).header().read(cx).history_state(),
+            Screen::Ready(binary) => binary.read(cx).layout().sidebar_open(),
             _ => panic!("no binary is open"),
         })
     }
@@ -449,7 +456,7 @@ mod tests {
             assert!(doc.read(cx).focus_handle().is_focused(window));
             doc.update(cx, |doc, cx| doc.go_to(Address(0x1004), cx));
         });
-        assert_eq!(history(cx, &app), (true, false));
+        assert_eq!(history(cx, &doc), (true, false));
 
         open(cx, &app, "second");
         update(cx, &app, |view, window, _| {
@@ -465,7 +472,23 @@ mod tests {
         update(cx, &app, |_, window, cx| {
             assert!(doc.read(cx).focus_handle().is_focused(window));
         });
-        assert_eq!(history(cx, &app), (false, false));
+        assert_eq!(history(cx, &doc), (false, false));
+    }
+
+    #[gpui::test]
+    fn every_binary_starts_with_the_default_layout(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        analyze(cx, &app, "first");
+        cx.simulate_keystrokes(app.0, "secondary-b");
+        assert!(!sidebar_open(cx, &app));
+
+        analyze(cx, &app, "second");
+        assert!(sidebar_open(cx, &app), "opening over an open binary");
+
+        cx.simulate_keystrokes(app.0, "secondary-b");
+        cx.dispatch_action(app.0, CloseBinary);
+        analyze(cx, &app, "third");
+        assert!(sidebar_open(cx, &app), "opening after closing one");
     }
 
     #[gpui::test]
