@@ -861,37 +861,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn replacing_program_preserves_cursor_and_history(cx: &mut TestAppContext) {
-        let app = launch(cx);
-        open(cx, &app, "first");
-        let doc = finish_analysis(cx, &app);
-        update(cx, &app, |_, _, cx| {
-            doc.update(cx, |doc, cx| doc.go_to(Address(0x1004), cx));
-        });
-        assert_eq!(history(cx, &app), (true, false));
-
-        let mut upgraded = demo_program();
-        upgraded.functions[0].name = "real_main".into();
-        upgraded.functions[0].plate = Some("upgraded plate".into());
-        update(cx, &app, |_, _, cx| {
-            doc.update(cx, |doc, cx| doc.replace(upgraded, cx));
-        });
-        cx.read(|cx| {
-            let doc = doc.read(cx);
-            assert_eq!(doc.address(), Address(0x1004));
-            assert_eq!(doc.function().name, "real_main");
-            assert_eq!(doc.edits(), 1);
-            assert!(doc.can_go_back());
-        });
-        update(cx, &app, |_, _, cx| {
-            doc.update(cx, |doc, cx| doc.back(cx));
-        });
-        cx.read(|cx| {
-            assert_eq!(doc.read(cx).address(), Address(0x1000));
-        });
-    }
-
-    #[gpui::test]
     fn closing_a_binary_focuses_the_window(cx: &mut TestAppContext) {
         let app = launch(cx);
         open(cx, &app, "first");

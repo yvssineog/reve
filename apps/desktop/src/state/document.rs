@@ -51,11 +51,6 @@ impl NavigationHistory {
         self.back.push(from);
         Some(to)
     }
-
-    fn retain_valid(&mut self, mut map_valid: impl FnMut(Address) -> Option<Address>) {
-        self.back = self.back.iter().filter_map(|&a| map_valid(a)).collect();
-        self.forward = self.forward.iter().filter_map(|&a| map_valid(a)).collect();
-    }
 }
 
 /// Shared program state, cursor, navigation history, and decompiler steering observed by all panes.
@@ -341,37 +336,6 @@ impl Document {
     pub fn apply(&mut self, changes: &Changes, cx: &mut Context<Self>) {
         self.program.apply(changes);
         self.edits += 1;
-        cx.notify();
-    }
-
-    pub fn replace(&mut self, program: Program, cx: &mut Context<Self>) {
-        if program.functions.iter().all(|f| f.instructions.is_empty()) {
-            return;
-        }
-        let prev_cursor = self.cursor;
-        let digits = CodeFormatter::address_digits(&program);
-        let addresses = Self::build_address_index(&program);
-        let cursor = Self::snap_address(&addresses, prev_cursor)
-            .or_else(|| {
-                program
-                    .start
-                    .and_then(|start| Self::snap_address(&addresses, start))
-            })
-            .or_else(|| Self::first_instruction_address(&program))
-            .unwrap_or(Address(0));
-        self.history
-            .retain_valid(|addr| Self::snap_address(&addresses, addr));
-        self.program = program;
-        self.digits = digits;
-        self.addresses = addresses;
-        self.cursor = cursor;
-        self.focused.clear();
-        self.edits += 1;
-        self.scroll_request = ScrollRequest {
-            seq: self.scroll_request.seq + 1,
-            strategy: ScrollStrategy::Center,
-        };
-        self.send_focus();
         cx.notify();
     }
 

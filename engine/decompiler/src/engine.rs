@@ -8,7 +8,7 @@ use std::{
 };
 
 use reve_analysis::{BinaryAnalyzer, ElfError};
-use reve_model::{Address, EngineSession as _, Program, ProgramUpdate, StreamOutcome};
+use reve_model::{Address, EngineSession as _, Program, StreamOutcome};
 
 use crate::{
     edits::EditStore,
@@ -231,11 +231,8 @@ impl Engine {
             mut session,
         } = self.open(binary)?;
         if let Some(mut stream) = session.updates() {
-            while let Some(update) = stream.next_update() {
-                match update {
-                    ProgramUpdate::Program(next) => program = *next,
-                    ProgramUpdate::Decompiled(batch) => program.fill(batch),
-                }
+            while let Some(batch) = stream.next_update() {
+                program.fill(batch);
             }
             if let Some(StreamOutcome::Lost(err)) = stream.outcome() {
                 return Err(EngineError::Io(std::io::Error::other(err.to_string())));
@@ -313,17 +310,12 @@ mod tests {
         let mut stream = session.updates().expect("updates stream");
         let mut main_decomp = None;
         let mut seen = 0usize;
-        while let Some(update) = stream.next_update() {
-            match update {
-                ProgramUpdate::Decompiled(batch) => {
-                    assert!(!batch.is_empty());
-                    seen += batch.len();
-                    if let Some((_, decomp)) = batch.into_iter().find(|(e, _)| *e == main_entry) {
-                        main_decomp = Some(decomp);
-                        break;
-                    }
-                }
-                other => panic!("expected Decompiled batch, got {other:?}"),
+        while let Some(batch) = stream.next_update() {
+            assert!(!batch.is_empty());
+            seen += batch.len();
+            if let Some((_, decomp)) = batch.into_iter().find(|(e, _)| *e == main_entry) {
+                main_decomp = Some(decomp);
+                break;
             }
         }
         let decomp = main_decomp.expect("main decompiled in stream");

@@ -10,9 +10,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use reve_model::{
-    Address, Decompilation, ProgramStream, ProgramUpdate, Steer, Stopper, StreamOutcome,
-};
+use reve_model::{Address, Decompilation, ProgramStream, Steer, Stopper, StreamOutcome};
 
 use crate::{protocol::WorkerPayload, worker::WorkerProcess};
 
@@ -307,7 +305,7 @@ impl ProgramStream for WorkerPool {
         })
     }
 
-    fn next_update(&mut self) -> Option<ProgramUpdate> {
+    fn next_update(&mut self) -> Option<Vec<(Address, Decompilation)>> {
         let mut batch = Vec::new();
         match self.rx.recv() {
             Ok(WorkerMessage::Done(entry, decomp)) => {
@@ -355,7 +353,7 @@ impl ProgramStream for WorkerPool {
             self.delivered_first = true;
         }
 
-        Some(ProgramUpdate::Decompiled(batch))
+        Some(batch)
     }
 
     fn outcome(&self) -> Option<&StreamOutcome> {

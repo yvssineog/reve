@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use reve_model::{
-    Address, Changes, Edit, EditError, EngineSession, Program, ProgramStream, ProgramUpdate, Steer,
-    Stopper, StreamOutcome,
+    Address, Changes, Edit, EditError, EngineSession, Program, ProgramStream, Steer, Stopper,
+    StreamOutcome,
 };
 
 use crate::state::Document;
@@ -69,24 +69,15 @@ impl SessionController {
             let mut updates = updates;
             loop {
                 let next = cx.background_spawn(async move {
-                    let item = updates.next_update();
-                    (updates, item)
+                    let batch = updates.next_update();
+                    (updates, batch)
                 });
-                let item;
-                (updates, item) = next.await;
-                let Some(item) = item else {
+                let batch;
+                (updates, batch) = next.await;
+                let Some(batch) = batch else {
                     break;
                 };
-                match item {
-                    ProgramUpdate::Program(program) => {
-                        document
-                            .update(cx, |doc, cx| doc.replace(*program, cx))
-                            .ok();
-                    }
-                    ProgramUpdate::Decompiled(batch) => {
-                        document.update(cx, |doc, cx| doc.fill(batch, cx)).ok();
-                    }
-                }
+                document.update(cx, |doc, cx| doc.fill(batch, cx)).ok();
             }
             document.update(cx, |doc, cx| doc.finish_stream(cx)).ok();
             if let Some(StreamOutcome::Lost(why)) = updates.outcome() {

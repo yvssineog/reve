@@ -12,6 +12,4 @@ pub use edit::{Changes, Edit, EditError, FunctionChange};
 pub use imports::{Import, Imports, Library, LibraryEntry};
 pub use program::{Function, Instruction, Program, Signature};
 pub use references::{Reference, ReferenceKind, References, Site, XrefField};
-pub use session::{
-    CancellationToken, EngineSession, ProgramStream, ProgramUpdate, Steer, Stopper, StreamOutcome,
-};
+pub use session::{CancellationToken, EngineSession, ProgramStream, Steer, Stopper, StreamOutcome};
