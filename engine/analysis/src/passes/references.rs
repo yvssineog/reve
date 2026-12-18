@@ -181,6 +181,7 @@ mod tests {
             name: ".data".into(),
             vaddr,
             size: (words * 8) as u64,
+            entsize: 0,
             exec: false,
             write: true,
             data: ENTRY.0.to_le_bytes().repeat(words),

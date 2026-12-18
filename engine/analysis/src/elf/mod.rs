@@ -70,6 +70,7 @@ pub struct Section {
     pub name: String,
     pub vaddr: u64,
     pub size: u64,
+    pub entsize: u64,
     pub exec: bool,
     pub write: bool,
     pub data: Vec<u8>,

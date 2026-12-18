@@ -217,6 +217,7 @@ impl<'a> ElfLoader<'a> {
                     name,
                     vaddr,
                     size,
+                    entsize: sh.sh_entsize(self.endian),
                     exec: flags & u64::from(SHF_EXECINSTR) != 0,
                     write: flags & u64::from(SHF_WRITE) != 0,
                     data: data.to_vec(),
