@@ -3,9 +3,7 @@ use crate::{Address, Changes, Decompilation, Import, Imports, References};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Program {
     pub name: String,
-    pub format: String,
     pub architecture: String,
-    pub address_size_bits: u32,
     pub functions: Vec<Function>,
     pub bookmarks: Vec<Address>,
     pub references: References,
@@ -97,12 +95,6 @@ impl Program {
                 _ => {}
             }
         }
-        if let Some(imports) = &changes.imports {
-            self.imports.clone_from(imports);
-        }
-        if changes.start.is_some() {
-            self.start = changes.start;
-        }
     }
 
     /// Populates streamed decompilations without overwriting newer edit results.
@@ -130,7 +122,7 @@ impl Program {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DecompilationStatus, FunctionChange, Library, LibraryEntry};
+    use crate::{DecompilationStatus, FunctionChange};
 
     fn function(name: &str, entry: u64) -> Function {
         Function {
@@ -156,9 +148,7 @@ mod tests {
     fn program() -> Program {
         Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions: vec![function("FUN_1000", 0x1000), function("FUN_2000", 0x2000)],
             bookmarks: vec![Address(0x1000)],
             references: References::default(),
@@ -207,9 +197,7 @@ mod tests {
     fn apply_updates_inline_strings_on_comment_edit() {
         let mut program = Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions: vec![function("FUN_1000", 0x1000)],
             bookmarks: Vec::new(),
             references: References::default(),
@@ -240,43 +228,13 @@ mod tests {
     }
 
     #[test]
-    fn apply_moves_start_only_when_specified() {
-        let mut program = Program {
-            name: "demo".into(),
-            format: "ELF".into(),
-            architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
-            functions: Vec::new(),
-            bookmarks: Vec::new(),
-            references: References::default(),
-            imports: Imports::default(),
-            sha256: [0; 32],
-            start: Some(Address(0x1000)),
-        };
-        program.apply(&Changes::default());
-        assert_eq!(program.start, Some(Address(0x1000)));
-        program.apply(&Changes {
-            start: Some(Address(0x2000)),
-            ..Changes::default()
-        });
-        assert_eq!(program.start, Some(Address(0x2000)));
-    }
-
-    #[test]
-    fn apply_updates_functions_comments_bookmarks_and_imports() {
+    fn apply_updates_functions_comments_and_bookmarks() {
         let mut program = program();
         let decompilation = Decompilation {
             status: DecompilationStatus::Succeeded,
             signature: "void parse(void)".into(),
             ..Decompilation::default()
         };
-        let imports = Imports::new(vec![Library {
-            name: "<EXTERNAL>".into(),
-            entries: vec![LibraryEntry::Symbol {
-                name: "parse".into(),
-                address: Address(0x2000),
-            }],
-        }]);
 
         program.apply(&Changes {
             functions: vec![
@@ -293,9 +251,7 @@ mod tests {
             ],
             comments: vec![(Address(0x1000), Some("checks the magic".into()))],
             bookmarks: vec![(Address(0x1000), false), (Address(0x2000), true)],
-            imports: Some(imports.clone()),
             strings: Vec::new(),
-            start: None,
         });
 
         assert_eq!(program.functions[0].name, "FUN_1000");
@@ -307,7 +263,6 @@ mod tests {
             Some("checks the magic")
         );
         assert_eq!(program.bookmarks, [Address(0x2000)]);
-        assert_eq!(program.imports, imports);
 
         program.apply(&Changes {
             comments: vec![(Address(0x1000), None)],
@@ -316,7 +271,6 @@ mod tests {
         });
         assert_eq!(program.functions[0].instructions[0].comment, None);
         assert_eq!(program.bookmarks, [Address(0x2000)]);
-        assert_eq!(program.imports, imports);
     }
 
     #[test]
@@ -345,9 +299,7 @@ mod tests {
         };
         let program = Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions: vec![
                 make_fn(0x401000, false),
                 make_fn(0x4047a0, true),

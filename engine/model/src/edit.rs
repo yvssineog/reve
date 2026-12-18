@@ -1,6 +1,6 @@
 use std::{fmt, io};
 
-use crate::{Address, Decompilation, Imports};
+use crate::{Address, Decompilation};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Edit {
@@ -14,9 +14,7 @@ pub struct Changes {
     pub functions: Vec<FunctionChange>,
     pub comments: Vec<(Address, Option<String>)>,
     pub bookmarks: Vec<(Address, bool)>,
-    pub imports: Option<Imports>,
     pub strings: Vec<(Address, Vec<String>)>,
-    pub start: Option<Address>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

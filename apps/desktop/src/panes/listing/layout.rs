@@ -143,9 +143,7 @@ mod tests {
     fn demo_program() -> Program {
         Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "AARCH64:LE:64:v8A".into(),
-            address_size_bits: 64,
             functions: vec![
                 function("main", 0x1000, 3),
                 function("helper", 0x1010, 2),

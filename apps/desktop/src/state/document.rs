@@ -509,9 +509,7 @@ mod tests {
         use ReferenceKind::*;
         Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "AARCH64:LE:64:v8A".into(),
-            address_size_bits: 64,
             functions: vec![
                 function(
                     "main",

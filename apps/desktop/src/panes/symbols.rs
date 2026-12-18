@@ -286,9 +286,6 @@ impl SymbolTreeBuilder {
                             target: program.import_target(import),
                         },
                     ),
-                    LibraryEntry::Symbol { name, address } => {
-                        (name, SymbolLeaf::Function(*address))
-                    }
                 };
                 let id = SharedString::from(format!("{id}#{ix}"));
                 leaves.insert(id.clone(), leaf);
@@ -363,9 +360,7 @@ mod tests {
     fn program(functions: Vec<Function>, imports: Imports) -> Program {
         Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions,
             bookmarks: Vec::new(),
             references: References::default(),
@@ -487,10 +482,6 @@ mod tests {
                             entries: vec![import("compare", Some("_ZNKSs7compareEPKc"), &[])],
                         }),
                         import("strlen", None, &[0x1000]),
-                        LibraryEntry::Symbol {
-                            name: "probe_name".into(),
-                            address: Address(0x1000),
-                        },
                     ],
                 },
                 Library {
@@ -533,12 +524,11 @@ mod tests {
                 "    std Imports/<EXTERNAL>::std",
                 "      compare Imports/<EXTERNAL>::std#0",
                 "    strlen Imports/<EXTERNAL>#2",
-                "    probe_name Imports/<EXTERNAL>#3",
                 "  libc.so.6 Imports/libc.so.6",
                 "Functions Functions/",
             ],
         );
-        assert!(cx.read(|cx| !tree.read(cx).entry(7).unwrap().is_folder()));
+        assert!(cx.read(|cx| !tree.read(cx).entry(6).unwrap().is_folder()));
         let import = |original: Option<&str>, target: Option<u64>| SymbolLeaf::Import {
             original: original.map(SharedString::from),
             target: target.map(Address),
@@ -550,10 +540,6 @@ mod tests {
                 import(Some("_ZNKSs7compareEPKc"), None),
             ),
             ("Imports/<EXTERNAL>#2".into(), import(None, Some(0x1000))),
-            (
-                "Imports/<EXTERNAL>#3".into(),
-                SymbolLeaf::Function(Address(0x1000)),
-            ),
             ("00001000".into(), SymbolLeaf::Function(Address(0x1000))),
             ("00002000".into(), SymbolLeaf::Function(Address(0x2000))),
         ]);
@@ -572,16 +558,6 @@ mod tests {
         assert_eq!(
             cx.read(|cx| tree.read(cx).selected_item().map(|item| item.id.clone())),
             Some("00001000".into()),
-        );
-
-        tree.update(cx, |tree, cx| {
-            let ix = tree.index_of(&SharedString::from("Imports/<EXTERNAL>#3"));
-            tree.set_selected_index(ix, cx);
-            SymbolTreeBuilder::select_entry(tree, &leaves, Address(0x1000), cx);
-        });
-        assert_eq!(
-            cx.read(|cx| tree.read(cx).selected_item().map(|item| item.id.clone())),
-            Some("Imports/<EXTERNAL>#3".into()),
         );
     }
 }

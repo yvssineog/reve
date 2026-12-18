@@ -667,9 +667,7 @@ mod tests {
         };
         Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "AARCH64:LE:64:v8A".into(),
-            address_size_bits: 64,
             functions: vec![Function {
                 name: "main".into(),
                 entry: Address(0x1000),

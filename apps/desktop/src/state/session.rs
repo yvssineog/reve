@@ -272,9 +272,7 @@ mod tests {
         };
         let program = Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions: vec![function("main", 0x1000), function("FUN_00001010", 0x1010)],
             bookmarks: Vec::new(),
             references: reve_model::References::default(),

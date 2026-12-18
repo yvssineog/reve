@@ -6,7 +6,7 @@ use reve_model::{
 };
 
 use crate::{
-    elf::{DiscoveredFunction, ELF_FORMAT_NAME, ElfError, ElfImage, X86_64_ARCH_ID},
+    elf::{DiscoveredFunction, ElfError, ElfImage, X86_64_ARCH_ID},
     passes::{
         constants::ConstantPropagator, control_flow::FunctionDecoder,
         discovery::FunctionDiscoverer, in_ranges, merge_ranges, references::ReferenceCollector,
@@ -223,9 +223,7 @@ impl BinaryAnalyzer {
 
         Program {
             name: elf.name.clone(),
-            format: ELF_FORMAT_NAME.into(),
             architecture: X86_64_ARCH_ID.into(),
-            address_size_bits: 64,
             functions: model_functions,
             bookmarks: Vec::new(),
             references: References::new(all_refs),

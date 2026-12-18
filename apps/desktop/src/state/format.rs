@@ -292,9 +292,7 @@ mod tests {
     fn addresses_pad_to_widest_hex_width() {
         let mut program = Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions: vec![function("main", 0x1000, vec![instruction(0x1000)])],
             bookmarks: Vec::new(),
             references: References::default(),

@@ -77,9 +77,7 @@ mod tests {
 
         let mut program = Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions: vec![Function {
                 name: "FUN_00001000".into(),
                 namespace: Vec::new(),

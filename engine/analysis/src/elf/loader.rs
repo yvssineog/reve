@@ -26,7 +26,7 @@ use crate::{
 struct ParsedSymbols {
     symbols: Vec<Symbol>,
     dynsym_names: Vec<String>,
-    external_symbols: Vec<(String, bool)>,
+    external_symbols: Vec<String>,
 }
 
 struct ParsedRelocations {
@@ -314,7 +314,7 @@ impl<'a> ElfLoader<'a> {
                 let is_function = st_type == STT_FUNC || st_type == STT_GNU_IFUNC;
                 let is_undef = sym.st_shndx(self.endian) == SHN_UNDEF;
                 if is_dynamic && is_undef {
-                    external_symbols.push((raw_name.clone(), is_function || st_type == 0));
+                    external_symbols.push(raw_name.clone());
                 }
                 if is_undef {
                     continue;
@@ -335,7 +335,6 @@ impl<'a> ElfLoader<'a> {
                     demangled,
                     is_function,
                     is_dynamic,
-                    is_external: false,
                 });
             }
         }

@@ -228,9 +228,7 @@ mod tests {
         };
         let program = Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions: vec![
                 function("wcsstr", 0x1000, true),
                 function("strlen", 0x1010, true),

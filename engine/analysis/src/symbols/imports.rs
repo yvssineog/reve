@@ -47,7 +47,7 @@ pub(crate) struct ImportBuilder;
 
 impl ImportBuilder {
     pub(crate) fn build(
-        external_symbols: &[(String, bool)],
+        external_symbols: &[String],
         plt_thunks: &[PltThunk],
         needed_libraries: &[String],
     ) -> Imports {
@@ -61,7 +61,7 @@ impl ImportBuilder {
 
         let mut external = NamespaceFolder::default();
         let mut seen_raw: BTreeSet<&str> = BTreeSet::new();
-        for (raw, _) in external_symbols {
+        for raw in external_symbols {
             if !seen_raw.insert(raw.as_str()) {
                 continue;
             }
@@ -110,7 +110,6 @@ impl ImportBuilder {
                 Some(orig) => format!("{} / {orig}", import.name),
                 None => import.name.clone(),
             },
-            LibraryEntry::Symbol { name, .. } => name.clone(),
         }
     }
 

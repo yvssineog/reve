@@ -90,7 +90,7 @@ impl WorkerPayload {
         let globals: Vec<(u64, u32, &str)> = elf
             .symbols
             .iter()
-            .filter(|sym| !sym.is_function && !sym.is_external && sym.address.0 != 0)
+            .filter(|sym| !sym.is_function && sym.address.0 != 0)
             .map(|sym| {
                 let name = sym
                     .demangled
