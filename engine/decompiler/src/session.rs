@@ -1,7 +1,8 @@
-use std::{io, sync::Arc};
+use std::{io, slice, sync::Arc};
 
 use reve_model::{
-    Address, Changes, Edit, EditError, EngineSession, FunctionChange, ProgramStream, Stopper,
+    Address, Changes, Decompilation, Edit, EditError, EngineSession, FunctionChange, ProgramStream,
+    Stopper,
 };
 
 use crate::{
@@ -49,29 +50,72 @@ impl DecompilerSession {
         }
     }
 
-    fn ensure_edit_worker(&mut self) -> Result<&mut WorkerProcess, EditError> {
+    fn synced_edit_worker(&mut self) -> io::Result<&mut WorkerProcess> {
         let worker = match &mut self.edit_worker {
-            Some(worker) => {
-                let pending = self.queue.snapshot_edits(self.edit_cursor);
-                if !pending.is_empty() {
-                    WorkerSpawnSpec::apply_edits(worker, &pending).map_err(EditError::Lost)?;
-                    self.edit_cursor += pending.len();
-                }
-                worker
-            }
+            Some(worker) => worker,
             slot @ None => {
-                let mut worker = self.spec.spawn().map_err(EditError::Lost)?;
-                let all = self.queue.snapshot_edits(0);
-                WorkerSpawnSpec::apply_edits(&mut worker, &all).map_err(EditError::Lost)?;
-                self.edit_cursor = all.len();
-                slot.insert(worker)
+                self.edit_cursor = 0;
+                slot.insert(self.spec.spawn()?)
             }
         };
+        let pending = self.queue.snapshot_edits(self.edit_cursor);
+        WorkerSpawnSpec::apply_edits(worker, &pending)?;
+        self.edit_cursor += pending.len();
         Ok(worker)
     }
 
-    fn persist_edits(&self) -> Result<(), EditError> {
-        self.file.save(&self.edits).map_err(EditError::Lost)
+    /// Runs `step` on a worker holding every committed edit; on error the worker is dropped.
+    fn on_edit_worker<T>(
+        &mut self,
+        step: impl FnOnce(&mut WorkerProcess) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let result = self.synced_edit_worker().and_then(step);
+        if result.is_err() {
+            self.edit_worker = None;
+        }
+        result
+    }
+
+    fn save(&mut self, edits: EditStore) -> Result<(), EditError> {
+        self.file.save(&edits).map_err(EditError::Lost)?;
+        self.edits = edits;
+        Ok(())
+    }
+
+    /// The edit worker takes `edit` before it is saved, so an edit it cannot take changes nothing.
+    fn commit(&mut self, edit: WorkerEdit, edits: EditStore) -> Result<(), EditError> {
+        let take = |worker: &mut WorkerProcess| {
+            WorkerSpawnSpec::apply_edits(worker, slice::from_ref(&edit))
+        };
+        // A worker that died since the last edit fails once; its replacement replays the queue.
+        self.on_edit_worker(take)
+            .or_else(|_| self.on_edit_worker(take))
+            .map_err(EditError::Lost)?;
+        if let Err(err) = self.save(edits) {
+            // The worker holds an edit that was never saved.
+            self.edit_worker = None;
+            return Err(err);
+        }
+        self.queue.push_edit(edit);
+        self.edit_cursor += 1;
+        Ok(())
+    }
+
+    fn redecompile(&mut self, entries: &[Address]) -> Vec<FunctionChange> {
+        let mut functions = Vec::with_capacity(entries.len());
+        for &entry in entries {
+            let decompilation = self
+                .on_edit_worker(|worker| worker.decompile(entry))
+                .unwrap_or_else(|err| {
+                    Decompilation::Failed(format!("Decompiler worker error: {err}"))
+                });
+            functions.push(FunctionChange {
+                entry,
+                name: self.index.current_name(entry).unwrap_or("").to_owned(),
+                decompilation: Some(decompilation),
+            });
+        }
+        functions
     }
 
     fn apply_rename(&mut self, entry: Address, name: &str) -> Result<Changes, EditError> {
@@ -82,44 +126,30 @@ impl DecompilerSession {
             )));
         };
         let trimmed = name.trim();
+        if trimmed.chars().any(char::is_whitespace) {
+            return Err(EditError::Refused(
+                "Function names cannot contain whitespace.".into(),
+            ));
+        }
+        let mut edits = self.edits.clone();
         let effective = if trimmed.is_empty() {
-            self.edits.renames.remove(&entry.0);
+            edits.renames.remove(&entry.0);
             original
         } else {
-            if trimmed.chars().any(char::is_whitespace) {
-                return Err(EditError::Refused(
-                    "Function names cannot contain whitespace.".into(),
-                ));
-            }
-            self.edits.renames.insert(entry.0, trimmed.to_owned());
+            edits.renames.insert(entry.0, trimmed.to_owned());
             trimmed.to_owned()
         };
-
-        self.index.set_current_name(entry, effective.clone());
-        self.persist_edits()?;
-        self.queue.push_edit(WorkerEdit::Rename {
+        let rename = WorkerEdit::Rename {
             entry,
             name: effective.clone(),
-        });
+        };
+        self.commit(rename, edits)?;
+        self.index.set_current_name(entry, effective);
 
-        let mut to_reanalyze: Vec<(Address, String)> = vec![(entry, effective)];
-        for &caller in self.index.callers_of(entry) {
-            let caller_name = self.index.current_name(caller).unwrap_or("").to_owned();
-            to_reanalyze.push((caller, caller_name));
-        }
-
-        let mut functions = Vec::with_capacity(to_reanalyze.len());
-        let worker = self.ensure_edit_worker()?;
-        for (fn_entry, fn_name) in to_reanalyze {
-            functions.push(FunctionChange {
-                entry: fn_entry,
-                name: fn_name,
-                decompilation: worker.decompile(fn_entry).ok(),
-            });
-        }
-
+        let mut targets = vec![entry];
+        targets.extend_from_slice(self.index.callers_of(entry));
         Ok(Changes {
-            functions,
+            functions: self.redecompile(&targets),
             ..Changes::default()
         })
     }
@@ -132,14 +162,15 @@ impl DecompilerSession {
             )));
         };
 
+        let mut edits = self.edits.clone();
         let comment_opt = if text.is_empty() {
-            self.edits.comments.remove(&address.0);
+            edits.comments.remove(&address.0);
             None
         } else {
-            self.edits.comments.insert(address.0, text.to_owned());
+            edits.comments.insert(address.0, text.to_owned());
             Some(text.to_owned())
         };
-        self.persist_edits()?;
+        self.save(edits)?;
 
         self.queue.push_edit(WorkerEdit::Comment {
             func_entry,
@@ -161,12 +192,13 @@ impl DecompilerSession {
     }
 
     fn apply_bookmark(&mut self, address: Address, on: bool) -> Result<Changes, EditError> {
+        let mut edits = self.edits.clone();
         if on {
-            self.edits.bookmarks.insert(address.0);
+            edits.bookmarks.insert(address.0);
         } else {
-            self.edits.bookmarks.remove(&address.0);
+            edits.bookmarks.remove(&address.0);
         }
-        self.persist_edits()?;
+        self.save(edits)?;
         Ok(Changes {
             bookmarks: vec![(address, on)],
             ..Changes::default()
@@ -211,5 +243,104 @@ impl EngineSession for DecompilerSession {
             worker.shutdown();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, process::Command};
+
+    use reve_model::Program;
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::{
+        engine::{OpenedProgram, SAMPLE_ELF, test_engine},
+        markup::c_text,
+    };
+
+    fn entry(program: &Program, name: &str) -> Address {
+        program
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect(name)
+            .entry
+    }
+
+    fn rename(entry: Address, name: &str) -> Edit {
+        Edit::Rename {
+            entry,
+            name: name.into(),
+        }
+    }
+
+    fn c_of(changes: &Changes, entry: Address) -> String {
+        let change = changes
+            .functions
+            .iter()
+            .find(|change| change.entry == entry)
+            .expect("function decompiled again");
+        c_text(change.decompilation.as_ref().expect("decompilation"))
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
+    fn a_dead_edit_worker_is_replaced_by_the_next_rename() {
+        let dir = tempdir().unwrap();
+        let Some(engine) = test_engine(dir.path()) else {
+            return;
+        };
+        let OpenedProgram {
+            program,
+            mut session,
+        } = engine.open(SAMPLE_ELF).unwrap();
+        let (twice, mix, main) = (
+            entry(&program, "twice"),
+            entry(&program, "mix"),
+            entry(&program, "main"),
+        );
+
+        session
+            .edit(&rename(twice, "double"))
+            .expect("first rename");
+        let pid = session.edit_worker.as_ref().expect("edit worker").id();
+        let killed = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+        assert!(killed.unwrap().success());
+
+        let changes = session.edit(&rename(mix, "blend")).expect("second rename");
+        assert!(c_of(&changes, mix).contains("blend("));
+        assert!(c_of(&changes, main).contains("blend("));
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
+    fn a_rename_that_cannot_be_saved_changes_nothing() {
+        let dir = tempdir().unwrap();
+        let Some(engine) = test_engine(dir.path()) else {
+            return;
+        };
+        let OpenedProgram {
+            program,
+            mut session,
+        } = engine.open(SAMPLE_ELF).unwrap();
+        let (mix, main) = (entry(&program, "mix"), entry(&program, "main"));
+        let EditFile::Owned { path, .. } = &session.file else {
+            panic!("the session owns its edits");
+        };
+        let path = path.clone();
+        let blocker = path.with_extension("json.tmp");
+        fs::create_dir(&blocker).unwrap();
+
+        let unsaved = session.edit(&rename(mix, "unsaved"));
+        assert!(matches!(unsaved, Err(EditError::Lost(_))), "{unsaved:?}");
+        fs::remove_dir(&blocker).unwrap();
+
+        let changes = session.edit(&rename(main, "entry_main")).expect("rename");
+        assert_eq!(session.index.current_name(mix), Some("mix"));
+        assert!(c_of(&changes, main).contains("mix("));
+        assert!(!fs::read_to_string(&path).unwrap().contains("unsaved"));
     }
 }

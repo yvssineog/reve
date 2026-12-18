@@ -127,6 +127,11 @@ impl WorkerProcess {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     pub(crate) fn shutdown(mut self) {
         let _ = self.stdin.write_all(&[CMD_QUIT]);
         let _ = self.stdin.flush();
