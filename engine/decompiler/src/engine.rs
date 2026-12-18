@@ -1,7 +1,7 @@
 use std::{
     env,
     error::Error,
-    fmt, fs,
+    fmt,
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -92,72 +92,33 @@ impl EngineConfig {
     }
 
     fn find_worker_bin() -> Option<PathBuf> {
-        if let Ok(path) = env::var("REVE_SLEIGH_WORKER") {
-            let p = PathBuf::from(path);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        if let Ok(exe) = env::current_exe()
-            && let Some(dir) = exe.parent()
-        {
-            let sibling = dir.join("reve-decompile-worker");
-            if sibling.is_file() {
-                return Some(sibling);
-            }
-        }
-        if let Some(compiled) = option_env!("REVE_SLEIGH_WORKER") {
-            let p = PathBuf::from(compiled);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        None
+        let candidates = [
+            env::var_os("REVE_SLEIGH_WORKER").map(PathBuf::from),
+            Self::exe_dir().map(|dir| dir.join("reve-decompile-worker")),
+            Self::built_here(option_env!("REVE_SLEIGH_WORKER")),
+        ];
+        candidates.into_iter().flatten().find(|bin| bin.is_file())
     }
 
     fn find_sleigh_home() -> Option<PathBuf> {
-        for var in ["REVE_SLEIGH_HOME", "REVE_GHIDRA_DIR", "GHIDRA_INSTALL_DIR"] {
-            if let Ok(val) = env::var(var) {
-                let p = PathBuf::from(val);
-                if Self::has_x86_sla(&p) {
-                    return Some(p);
-                }
-            }
-        }
-        if let Ok(exe) = env::current_exe()
-            && let Some(dir) = exe.parent()
-        {
-            let bundled = dir.join("../Resources/sleigh");
-            if Self::has_x86_sla(&bundled) {
-                return Some(bundled);
-            }
-        }
-        if let Some(compiled) = option_env!("REVE_SLEIGH_HOME") {
-            let p = PathBuf::from(compiled);
-            if Self::has_x86_sla(&p) {
-                return Some(p);
-            }
-        }
-        if let Ok(cwd) = env::current_dir()
-            && let Some(found) = Self::scan_tools(&cwd)
-        {
-            return Some(found);
-        }
-        None
+        let candidates = [
+            env::var_os("REVE_SLEIGH_HOME").map(PathBuf::from),
+            Self::exe_dir().map(|dir| dir.join("../Resources/sleigh")),
+            Self::built_here(option_env!("REVE_SLEIGH_HOME")),
+        ];
+        candidates
+            .into_iter()
+            .flatten()
+            .find(|home| Self::has_x86_sla(home))
     }
 
-    fn scan_tools(root: &Path) -> Option<PathBuf> {
-        let sleigh = root.join(".tools/sleigh");
-        if Self::has_x86_sla(&sleigh) {
-            return Some(sleigh);
-        }
-        let entries = fs::read_dir(root.join(".tools/ghidra")).ok()?;
-        let mut dirs: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| Self::has_x86_sla(p))
-            .collect();
-        dirs.sort();
-        dirs.pop()
+    fn exe_dir() -> Option<PathBuf> {
+        Some(env::current_exe().ok()?.parent()?.to_path_buf())
+    }
+
+    /// `build.rs` paths point into the build machine's tree, so a release must never fall back to them.
+    fn built_here(path: Option<&'static str>) -> Option<PathBuf> {
+        path.filter(|_| cfg!(debug_assertions)).map(PathBuf::from)
     }
 
     fn has_x86_sla(root: &Path) -> bool {
@@ -285,6 +246,8 @@ pub(crate) fn test_engine(edits_dir: &Path) -> Option<Engine> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use reve_model::{Edit, EditError};
     use tempfile::tempdir;
 

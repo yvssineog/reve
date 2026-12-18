@@ -106,7 +106,6 @@ fn main() {
         println!("cargo:rerun-if-changed={header}");
     }
     println!("cargo:rerun-if-env-changed=REVE_SLEIGH_HOME");
-    println!("cargo:rerun-if-env-changed=REVE_GHIDRA_DIR");
     println!("cargo:rerun-if-env-changed=CXX");
 
     if cfg!(target_os = "windows") {
@@ -261,27 +260,17 @@ fn needs_rebuild(src: &Path, obj: &Path, extra_dep: Option<SystemTime>) -> bool 
 }
 
 fn find_sleigh_dir(manifest_dir: &Path) -> Option<PathBuf> {
-    for var in ["REVE_SLEIGH_HOME", "REVE_GHIDRA_DIR"] {
-        if let Ok(dir) = env::var(var) {
-            let path = PathBuf::from(dir);
-            if has_cpp_sources(&path) {
-                return Some(path);
-            }
-        }
-    }
-    let repo_root = manifest_dir.parent()?.parent()?;
-    let sleigh = repo_root.join(".tools/sleigh");
-    if has_cpp_sources(&sleigh) {
-        return Some(sleigh);
-    }
-    let tools_ghidra = repo_root.join(".tools/ghidra");
-    let entries = fs::read_dir(&tools_ghidra).ok()?;
-    let mut candidates: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| has_cpp_sources(p))
-        .collect();
-    candidates.sort();
-    candidates.pop()
+    let candidates = [
+        env::var_os("REVE_SLEIGH_HOME").map(PathBuf::from),
+        manifest_dir
+            .parent()
+            .and_then(Path::parent)
+            .map(|repo| repo.join(".tools/sleigh")),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|dir| has_cpp_sources(dir))
 }
 
 fn has_cpp_sources(dir: &Path) -> bool {
