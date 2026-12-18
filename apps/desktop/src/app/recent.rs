@@ -27,6 +27,7 @@ struct LoadedSettings {
 pub struct RecentFile {
     pub path: PathBuf,
     pub name: String,
+    pub folder: String,
     pub available: bool,
 }
 
@@ -68,6 +69,10 @@ impl RecentStore {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string()),
+                folder: path
+                    .parent()
+                    .map(|folder| folder.display().to_string())
+                    .unwrap_or_default(),
                 available: !self.missing.contains(path),
             })
             .collect()
@@ -206,6 +211,20 @@ mod tests {
 
         store.record(dir.path().join(".").join("a")).unwrap();
         assert_eq!(paths(&store), [a, b]);
+    }
+
+    #[test]
+    fn entries_name_the_file_and_its_folder_separately() {
+        let mut store = RecentStore::load(None);
+        store.record("/opt/samples/a.out").unwrap();
+
+        let [file] = &store.entries()[..] else {
+            panic!("one entry");
+        };
+        assert_eq!(
+            (file.name.as_str(), file.folder.as_str()),
+            ("a.out", "/opt/samples")
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::app::actions::{
     ClearRecent, CloseBinary, CloseWindow, OpenBinary, OpenBinaryInNewWindow, OpenRecent,
     OpenRecentBinary, RemoveRecentBinary,
 };
-use crate::app::recent::RecentStore;
+use crate::app::recent::{RecentFile, RecentStore};
 
 pub const TITLE_BAR_HEIGHT: Pixels = px(42.);
 
@@ -55,19 +55,18 @@ impl FileMenu {
                         cx,
                         |mut recent, window, cx| {
                             for file in cx.global::<RecentStore>().entries() {
-                                let path = file.path;
-                                let name = format!(
-                                    "{} — {}",
-                                    file.name,
-                                    path.parent()
-                                        .map(|parent| parent.display().to_string())
-                                        .unwrap_or_default()
-                                );
-                                let available = file.available;
+                                let RecentFile {
+                                    path,
+                                    name,
+                                    folder,
+                                    available,
+                                } = file;
                                 recent =
                                     recent.submenu(name, window, cx, move |mut file_menu, _, _| {
+                                        file_menu = file_menu.label(folder.clone());
                                         if available {
                                             file_menu = file_menu
+                                                .separator()
                                                 .menu(
                                                     "Open in This Window",
                                                     Box::new(OpenRecentBinary {

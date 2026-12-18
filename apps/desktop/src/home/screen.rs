@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -91,12 +90,6 @@ impl HomeScreen {
 
     fn recent_row(file: RecentFile, colors: &ThemeColors) -> AnyElement {
         let identity = file.path.to_string_lossy().into_owned();
-        let location = file
-            .path
-            .parent()
-            .unwrap_or_else(|| Path::new(""))
-            .display()
-            .to_string();
         let name = div()
             .min_w_0()
             .truncate()
@@ -109,7 +102,7 @@ impl HomeScreen {
             .text_size(px(11.))
             .text_color(colors.fg_3)
             .child(if file.available {
-                location
+                file.folder.clone()
             } else {
                 "File missing".to_owned()
             });

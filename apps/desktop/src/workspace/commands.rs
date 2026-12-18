@@ -8,7 +8,7 @@ use crate::app::actions::{
 };
 use crate::app::assets::AppAssets;
 use crate::app::recent::{RecentFile, RecentStore};
-use crate::dialogs::{PICKER_GLYPH, PickerSection, QuickPicker};
+use crate::dialogs::{PICKER_GLYPH, PickerNote, PickerRow, PickerSection, QuickPicker};
 use crate::panes::listing::Comment;
 use crate::state::Document;
 use crate::workspace::header::HeaderBar;
@@ -177,40 +177,38 @@ impl CommandRegistry {
         let mut unavailable = Vec::new();
 
         for file in files {
-            let parent = file
-                .path
-                .parent()
-                .map(|path| path.display().to_string())
-                .unwrap_or_default();
-            let label = format!("{} — {}", file.name, parent);
-            if file.available {
-                current_window.push(QuickPicker::command_row(
+            let name = &file.name;
+            let row = |label: String, action: Box<dyn Action>| PickerRow {
+                note: PickerNote::Text(file.folder.clone().into()),
+                ..QuickPicker::command_row(
                     glyph("folder-simple-duotone"),
-                    format!("Open {label}"),
+                    label,
+                    action,
+                    window,
+                    cx,
+                )
+            };
+            if file.available {
+                current_window.push(row(
+                    format!("Open {name}"),
                     Box::new(OpenRecentBinary {
                         path: file.path.clone(),
                         in_new_window: false,
                     }),
-                    window,
-                    cx,
                 ));
-                new_window.push(QuickPicker::command_row(
-                    glyph("folder-simple-duotone"),
-                    format!("Open {label} in New Window"),
+                new_window.push(row(
+                    format!("Open {name} in New Window"),
                     Box::new(OpenRecentBinary {
-                        path: file.path,
+                        path: file.path.clone(),
                         in_new_window: true,
                     }),
-                    window,
-                    cx,
                 ));
             } else {
-                unavailable.push(QuickPicker::command_row(
-                    glyph("folder-simple-duotone"),
-                    format!("Remove missing {label}"),
-                    Box::new(RemoveRecentBinary { path: file.path }),
-                    window,
-                    cx,
+                unavailable.push(row(
+                    format!("Remove missing {name}"),
+                    Box::new(RemoveRecentBinary {
+                        path: file.path.clone(),
+                    }),
                 ));
             }
         }
@@ -229,5 +227,54 @@ impl CommandRegistry {
                 rows: unavailable,
             },
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, Empty, TestAppContext, WindowOptions};
+
+    use super::CommandRegistry;
+    use crate::app::recent::RecentFile;
+    use crate::dialogs::PickerNote;
+
+    #[gpui::test]
+    fn recent_rows_keep_the_folder_out_of_the_label(cx: &mut TestAppContext) {
+        let (window, _) = cx
+            .update(|cx| {
+                gpui_kit::init(cx);
+                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Empty))
+            })
+            .unwrap();
+        let file = |name: &str, available| RecentFile {
+            path: format!("/opt/samples/{name}").into(),
+            name: name.into(),
+            folder: "/opt/samples".into(),
+            available,
+        };
+
+        let rows: Vec<_> = cx
+            .update_window(window, |_, window, cx| {
+                let files = vec![file("a.out", true), file("gone", false)];
+                CommandRegistry::recent_sections(files, window, cx)
+            })
+            .unwrap()
+            .into_iter()
+            .flat_map(|section| section.rows)
+            .map(|row| match row.note {
+                PickerNote::Text(note) => (row.label.to_string(), note.to_string()),
+                _ => panic!("a recent row notes its folder"),
+            })
+            .collect();
+
+        let folder = || "/opt/samples".to_owned();
+        assert_eq!(
+            rows,
+            [
+                ("Open a.out".to_owned(), folder()),
+                ("Open a.out in New Window".to_owned(), folder()),
+                ("Remove missing gone".to_owned(), folder()),
+            ]
+        );
     }
 }
