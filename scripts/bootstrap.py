@@ -12,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / ".tools"
 DEST = TOOLS / "sleigh"
+# engine/decompiler/build.rs watches this file to rebuild the worker after an install.
+STAMP = DEST / "archive.sha256"
 
 ARCHIVE_NAME = "ghidra_12.2_PUBLIC_20261016.zip"
 ARCHIVE_URL = f"https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/{ARCHIVE_NAME}"
@@ -28,6 +30,8 @@ MARKERS = (
 
 
 def is_installed() -> bool:
+    if not STAMP.is_file() or STAMP.read_text().strip() != ARCHIVE_SHA256:
+        return False
     return all((DEST / marker).is_file() for marker in MARKERS)
 
 
@@ -74,6 +78,7 @@ def extract_sleigh(archive: Path) -> None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zipped.open(info) as src, target.open("wb") as dst:
                     shutil.copyfileobj(src, dst)
+        (staging / STAMP.name).write_text(ARCHIVE_SHA256 + "\n")
         if DEST.exists():
             shutil.rmtree(DEST)
         staging.rename(DEST)

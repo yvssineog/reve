@@ -100,6 +100,9 @@ const SLEIGH_CPP_SOURCES: &[&str] = &[
 
 const WORKER_HEADERS: &[&str] = &["cpp/protocol.hh", "cpp/target.hh", "cpp/worker.hh"];
 
+/// Written by `scripts/bootstrap.py` with the SHA-256 of the archive it installed.
+const STAMP: &str = "archive.sha256";
+
 fn main() {
     println!("cargo:rerun-if-changed=cpp/main.cc");
     for header in WORKER_HEADERS {
@@ -113,17 +116,39 @@ fn main() {
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let Some(sleigh_dir) = find_sleigh_dir(&manifest_dir) else {
-        return;
+    let bootstrapped = manifest_dir
+        .ancestors()
+        .nth(2)
+        .expect("the crate sits two levels below the repository root")
+        .join(".tools/sleigh");
+    let Some(sleigh_dir) = find_sleigh_dir(&bootstrapped) else {
+        return skip(
+            "SLEIGH sources not found: run `python3 scripts/bootstrap.py` or set REVE_SLEIGH_HOME",
+            &bootstrapped,
+        );
     };
     let cpp_dir = sleigh_dir.join("Ghidra/Features/Decompiler/src/decompile/cpp");
     if !cpp_dir.join("sleigh_arch.cc").is_file() {
-        return;
+        return skip(
+            &format!(
+                "{} has no sleigh_arch.cc: rerun `python3 scripts/bootstrap.py`",
+                cpp_dir.display()
+            ),
+            &sleigh_dir,
+        );
     }
 
     let cxx = env::var("CXX").unwrap_or_else(|_| "c++".to_owned());
     if Command::new(&cxx).arg("--version").output().is_err() {
-        return;
+        return skip(
+            &format!("C++ compiler `{cxx}` not found: install one or set CXX"),
+            &sleigh_dir,
+        );
+    }
+    let stamp = sleigh_dir.join(STAMP);
+    // Watching a missing file would rerun this script, and rebuild its dependents, on every build.
+    if stamp.is_file() {
+        println!("cargo:rerun-if-changed={}", stamp.display());
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -259,13 +284,19 @@ fn needs_rebuild(src: &Path, obj: &Path, extra_dep: Option<SystemTime>) -> bool 
     src_time > obj_time || extra_dep.is_some_and(|t| t > obj_time)
 }
 
-fn find_sleigh_dir(manifest_dir: &Path) -> Option<PathBuf> {
+/// Watches the stamp even while it is missing, so the first build after bootstrap tries again.
+fn skip(why: &str, sleigh_dir: &Path) {
+    println!(
+        "cargo:rerun-if-changed={}",
+        sleigh_dir.join(STAMP).display()
+    );
+    println!("cargo:warning={why}; the decompiler worker is not built");
+}
+
+fn find_sleigh_dir(bootstrapped: &Path) -> Option<PathBuf> {
     let candidates = [
         env::var_os("REVE_SLEIGH_HOME").map(PathBuf::from),
-        manifest_dir
-            .parent()
-            .and_then(Path::parent)
-            .map(|repo| repo.join(".tools/sleigh")),
+        Some(bootstrapped.to_path_buf()),
     ];
     candidates
         .into_iter()
