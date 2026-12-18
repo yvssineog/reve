@@ -6,7 +6,7 @@ use reve_model::Address;
 
 use crate::{
     elf::{DiscoveredFunction, ElfImage, Symbol, default_function_name},
-    passes::in_ranges,
+    passes::{in_ranges, sized_ranges},
     symbols::Demangler,
     x86::noreturn::NoreturnTable,
 };
@@ -305,11 +305,7 @@ impl<'a> FunctionDiscoverer<'a> {
         let mut uncond_jumps = Vec::new();
         let mut all_calls = BTreeSet::new();
 
-        let sized_ranges: Vec<(u64, u64)> = functions
-            .values()
-            .filter(|f| f.size > 0)
-            .map(|f| (f.entry.0, f.entry.0.saturating_add(f.size)))
-            .collect();
+        let sized_ranges = sized_ranges(functions.values());
 
         let mut to_scan: Vec<(Address, u64)> =
             functions.values().map(|f| (f.entry, f.size)).collect();

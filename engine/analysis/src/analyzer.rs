@@ -10,7 +10,7 @@ use crate::{
     passes::{
         constants::ConstantPropagator, control_flow::FunctionDecoder,
         discovery::FunctionDiscoverer, in_ranges, merge_ranges, references::ReferenceCollector,
-        signatures::SignatureAnalyzer, start::StartResolver, strings::StringScanner,
+        signatures::SignatureAnalyzer, sized_ranges, start::StartResolver, strings::StringScanner,
         switches::SwitchAnalyzer,
     },
     x86::formatter::InstructionFormatter,
@@ -163,11 +163,7 @@ impl BinaryAnalyzer {
 
     pub fn analyze_image(elf: &ElfImage) -> Program {
         let (functions, noreturn) = FunctionDiscoverer::new(elf).discover();
-        let sized_ranges: Vec<(u64, u64)> = functions
-            .values()
-            .filter(|f| f.size > 0)
-            .map(|f| (f.entry.0, f.entry.0.saturating_add(f.size)))
-            .collect();
+        let sized_ranges = sized_ranges(functions.values());
         let func_entries: BTreeSet<Address> = functions.keys().copied().collect();
         let sorted_entries: Vec<Address> = functions.keys().copied().collect();
         let func_list: Vec<DiscoveredFunction> = functions.into_values().collect();
@@ -251,5 +247,65 @@ impl BinaryAnalyzer {
         }
         global_names.push(("entry", elf.entry_point));
         StartResolver::resolve(global_names, elf.lowest_executable(), elf.lowest_loaded())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elf::{MemorySegment, Symbol};
+
+    fn function_symbol(name: &str, address: u64, size: u64) -> Symbol {
+        Symbol {
+            address: Address(address),
+            size,
+            raw_name: name.into(),
+            demangled: None,
+            is_function: true,
+            is_dynamic: false,
+        }
+    }
+
+    #[test]
+    fn branch_into_a_sized_function_after_a_nested_symbol_is_not_claimed() {
+        let mut code = vec![0x90; 0x10c];
+        code[0x17] = 0xc3;
+        code[0x3f] = 0xc3;
+        // call 0x1020; jz 0x1030; ret
+        code[0x100..].copy_from_slice(&[
+            0xe8, 0x1b, 0xff, 0xff, 0xff, 0x0f, 0x84, 0x25, 0xff, 0xff, 0xff, 0xc3,
+        ]);
+        let elf = ElfImage {
+            segments: vec![MemorySegment {
+                vaddr: 0x1000,
+                mem_size: code.len() as u64,
+                data: code,
+                read: true,
+                write: false,
+                exec: true,
+            }],
+            symbols: vec![
+                function_symbol("outer", 0x1000, 0x40),
+                function_symbol("inner", 0x1010, 8),
+                function_symbol("other", 0x1100, 12),
+            ],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        let other = program
+            .functions
+            .iter()
+            .find(|f| f.name == "other")
+            .unwrap();
+        let addresses: Vec<u64> = other.instructions.iter().map(|i| i.address.0).collect();
+        assert_eq!(addresses, [0x1100, 0x1105, 0x110b]);
+        let callee = program
+            .functions
+            .iter()
+            .find(|f| f.entry == Address(0x1020))
+            .unwrap();
+        assert_eq!(callee.instructions.len(), 0x20);
     }
 }
