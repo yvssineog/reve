@@ -259,10 +259,11 @@ impl Engine {
 mod tests {
     use std::time::Instant;
 
-    use reve_model::{DecompilationStatus, Edit};
+    use reve_model::Edit;
     use tempfile::tempdir;
 
     use super::*;
+    use crate::markup::c_text;
 
     fn find_sample_elf(config: &EngineConfig) -> Option<PathBuf> {
         let direct = config
@@ -327,9 +328,7 @@ mod tests {
         }
         let decomp = main_decomp.expect("main decompiled in stream");
         assert!(seen < program.functions.len() / 2);
-        assert_eq!(decomp.status, DecompilationStatus::Succeeded);
-        assert!(decomp.c_code.contains("main("));
-        assert!(!decomp.lines.is_empty());
+        assert!(c_text(&decomp).contains("main("));
         drop(stream);
 
         let t_edit = Instant::now();
@@ -344,7 +343,7 @@ mod tests {
             .decompilation
             .as_ref()
             .expect("re-decompiled main");
-        assert!(recompiled.c_code.contains("entry_main("));
+        assert!(c_text(recompiled).contains("entry_main("));
         program.apply(&rename_changes);
 
         let comment_changes = session

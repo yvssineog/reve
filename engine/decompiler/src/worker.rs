@@ -5,7 +5,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
-use reve_model::{Address, Decompilation, DecompilationStatus};
+use reve_model::{Address, Decompilation};
 
 use crate::{
     markup::MarkupParser,
@@ -89,17 +89,11 @@ impl WorkerProcess {
         if status == STATUS_OK {
             Ok(MarkupParser::parse(&payload, &op_addrs))
         } else {
-            Ok(Decompilation {
-                status: DecompilationStatus::Failed,
-                signature: String::new(),
-                c_code: String::new(),
-                error_message: Some(if payload.is_empty() {
-                    "Decompiler could not decompile this function.".into()
-                } else {
-                    payload
-                }),
-                lines: Vec::new(),
-            })
+            Ok(Decompilation::Failed(if payload.is_empty() {
+                "Decompiler could not decompile this function.".into()
+            } else {
+                payload
+            }))
         }
     }
 

@@ -3,7 +3,7 @@ use std::ops::Range;
 use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_model::{Address, Decompilation, DecompilationStatus, TokenKind};
+use reve_model::{Address, Decompilation, TokenKind};
 
 use crate::app::theme::ThemeColors;
 use crate::panes::{GUTTER, PaneChrome, ROW_HEIGHT};
@@ -143,9 +143,12 @@ impl DecompilePane {
                 "No decompilation.".into()
             });
         };
+        let lines = match decompilation {
+            Decompilation::Succeeded { lines, .. } => lines,
+            Decompilation::Failed(why) => return Err(why.clone().into()),
+        };
         let is_blank =
             |line: &reve_model::Line| line.tokens.iter().all(|t| t.text.trim().is_empty());
-        let lines = &decompilation.lines;
         let start = lines
             .iter()
             .position(|line| !is_blank(line))
@@ -155,23 +158,10 @@ impl DecompilePane {
             .rposition(|line| !is_blank(line))
             .map_or(start, |end| end + 1);
         let lines = &lines[start..end];
-        let diagnostic = |fallback: &str| {
-            decompilation
-                .error_message
-                .as_deref()
-                .unwrap_or(fallback)
-                .to_owned()
-                .into()
-        };
-        match decompilation.status {
-            DecompilationStatus::Succeeded if !lines.is_empty() => {
-                Ok(lines.iter().map(DecompileLine::from_model).collect())
-            }
-            DecompilationStatus::Failed => Err(diagnostic("Could not decompile this function.")),
-            DecompilationStatus::TimedOut => Err(diagnostic("Decompilation timed out.")),
-            DecompilationStatus::NotAttempted => Err("Not decompiled.".into()),
-            _ => Err("No decompilation.".into()),
+        if lines.is_empty() {
+            return Err("No decompilation.".into());
         }
+        Ok(lines.iter().map(DecompileLine::from_model).collect())
     }
 }
 
@@ -245,7 +235,7 @@ impl Render for DecompilePane {
 #[cfg(test)]
 mod tests {
     use gpui_kit::SharedString;
-    use reve_model::{Address, Decompilation, DecompilationStatus, Token, TokenKind};
+    use reve_model::{Address, Decompilation, Token, TokenKind};
 
     use super::{DecompileLine, DecompilePane};
 
@@ -262,35 +252,25 @@ mod tests {
         }
     }
 
-    fn decompilation(
-        status: DecompilationStatus,
-        lines: &[&str],
-        error_message: Option<&str>,
-    ) -> Decompilation {
-        Decompilation {
-            status,
+    fn succeeded(lines: &[&str]) -> Decompilation {
+        Decompilation::Succeeded {
+            signature: String::new(),
             lines: lines
                 .iter()
                 .map(|text| line(&[(text, TokenKind::Plain)]))
                 .collect(),
-            error_message: error_message.map(Into::into),
-            ..Decompilation::default()
         }
     }
 
     #[test]
-    fn statuses_map_to_code_or_reason() {
-        let mapped = |status, lines: &[&str], error_message| {
-            DecompilePane::build_lines(Some(&decompilation(status, lines, error_message)), false)
+    fn decompilations_map_to_code_or_reason() {
+        let mapped = |decompilation: Decompilation| {
+            DecompilePane::build_lines(Some(&decompilation), false)
                 .map(|lines| lines.into_iter().map(|line| line.text).collect::<Vec<_>>())
         };
         let reason = |text: &str| Err(SharedString::from(text.to_owned()));
         assert_eq!(
-            mapped(
-                DecompilationStatus::Succeeded,
-                &["", "", "int f(void)", "{", "", "}", " ", ""],
-                None
-            ),
+            mapped(succeeded(&["", "", "int f(void)", "{", "", "}", " ", ""])),
             Ok(vec![
                 "int f(void)".into(),
                 "{".into(),
@@ -299,12 +279,8 @@ mod tests {
             ]),
         );
         assert_eq!(
-            mapped(DecompilationStatus::Failed, &[], Some("Low-level Error")),
+            mapped(Decompilation::Failed("Low-level Error".into())),
             reason("Low-level Error"),
-        );
-        assert_eq!(
-            mapped(DecompilationStatus::TimedOut, &[], None),
-            reason("Decompilation timed out."),
         );
         assert_eq!(
             DecompilePane::build_lines(None, false).map(|_| vec![]),
@@ -315,7 +291,7 @@ mod tests {
             reason("Decompiling…"),
         );
         assert_eq!(
-            mapped(DecompilationStatus::Succeeded, &[" ", "", " "], None),
+            mapped(succeeded(&[" ", "", " "])),
             reason("No decompilation."),
         );
     }

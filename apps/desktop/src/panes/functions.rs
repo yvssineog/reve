@@ -3,7 +3,7 @@ use std::ops::Range;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
-use reve_model::{Address, Function};
+use reve_model::{Address, Decompilation, Function};
 
 use crate::app::theme::ThemeColors;
 use crate::panes::{GUTTER, PaneChrome};
@@ -78,11 +78,10 @@ impl FunctionsPane {
         cx: &Context<Self>,
     ) -> AnyElement {
         let entry = function.entry;
-        let signature = function
-            .decompilation
-            .as_ref()
-            .map(|decompilation| decompilation.signature.clone())
-            .unwrap_or_default();
+        let signature = match &function.decompilation {
+            Some(Decompilation::Succeeded { signature, .. }) => signature.clone(),
+            Some(Decompilation::Failed(_)) | None => String::new(),
+        };
         let row = h_flex()
             .id(ix)
             .w_full()

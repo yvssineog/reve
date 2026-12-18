@@ -1,12 +1,9 @@
 use crate::Address;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Decompilation {
-    pub status: DecompilationStatus,
-    pub signature: String,
-    pub c_code: String,
-    pub error_message: Option<String>,
-    pub lines: Vec<Line>,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Decompilation {
+    Succeeded { signature: String, lines: Vec<Line> },
+    Failed(String),
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -35,14 +32,4 @@ pub enum TokenKind {
     Global,
     Error,
     Special,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum DecompilationStatus {
-    #[default]
-    Unspecified,
-    Succeeded,
-    Failed,
-    TimedOut,
-    NotAttempted,
 }

@@ -283,7 +283,10 @@ mod tests {
         let change = |name: &str, entry| FunctionChange {
             entry: Address(entry),
             name: name.into(),
-            decompilation: Some(Decompilation::default()),
+            decompilation: Some(Decompilation::Succeeded {
+                signature: String::new(),
+                lines: Vec::new(),
+            }),
         };
         let changes = Changes {
             functions: vec![change("parse", 0x1010), change("main", 0x1000)],

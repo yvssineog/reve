@@ -11,8 +11,7 @@ use std::{
 };
 
 use reve_model::{
-    Address, Decompilation, DecompilationStatus, ProgramStream, ProgramUpdate, Steer, Stopper,
-    StreamOutcome,
+    Address, Decompilation, ProgramStream, ProgramUpdate, Steer, Stopper, StreamOutcome,
 };
 
 use crate::{protocol::WorkerPayload, worker::WorkerProcess};
@@ -259,13 +258,7 @@ impl WorkerPool {
             let decomp = match worker.decompile(entry) {
                 Ok(d) => d,
                 Err(err) => {
-                    let failed = Decompilation {
-                        status: DecompilationStatus::Failed,
-                        signature: String::new(),
-                        c_code: String::new(),
-                        error_message: Some(format!("Decompiler worker error: {err}")),
-                        lines: Vec::new(),
-                    };
+                    let failed = Decompilation::Failed(format!("Decompiler worker error: {err}"));
                     if tx.send(WorkerMessage::Done(entry, failed)).is_err() || queue.is_cancelled()
                     {
                         break;

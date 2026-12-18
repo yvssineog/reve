@@ -784,9 +784,9 @@ mod tests {
         let app = launch(cx);
         open(cx, &app, "first");
         let doc = finish_analysis(cx, &app);
-        let streamed = Decompilation {
+        let streamed = Decompilation::Succeeded {
             signature: "int main(void)".into(),
-            ..Decompilation::default()
+            lines: Vec::new(),
         };
         update(cx, &app, |_, _, cx| {
             doc.update(cx, |doc, cx| {

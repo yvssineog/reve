@@ -190,9 +190,9 @@ mod tests {
             ]
         );
         for function in &mut program.functions {
-            function.decompilation = Some(Decompilation {
+            function.decompilation = Some(Decompilation::Succeeded {
                 signature: "void f(void)".into(),
-                ..Decompilation::default()
+                lines: Vec::new(),
             });
         }
         assert_eq!(ListingLayout::build(&program).rows(), layout.rows());

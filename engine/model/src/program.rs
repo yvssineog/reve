@@ -122,7 +122,7 @@ impl Program {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DecompilationStatus, FunctionChange};
+    use crate::FunctionChange;
 
     fn function(name: &str, entry: u64) -> Function {
         Function {
@@ -160,10 +160,9 @@ mod tests {
 
     #[test]
     fn fill_never_replaces_a_decompilation() {
-        let decompilation = |signature: &str| Decompilation {
-            status: DecompilationStatus::Succeeded,
+        let decompilation = |signature: &str| Decompilation::Succeeded {
             signature: signature.into(),
-            ..Decompilation::default()
+            lines: Vec::new(),
         };
         let mut program = program();
 
@@ -184,12 +183,16 @@ mod tests {
             (Address(0x2000), decompilation("void stale(void)")),
         ]);
 
-        let signatures: Vec<_> = program
+        let decompilations: Vec<_> = program
             .functions
             .iter()
-            .map(|function| function.decompilation.as_ref().unwrap().signature.as_str())
+            .map(|function| function.decompilation.clone())
             .collect();
-        assert_eq!(signatures, ["void parse(void)", "void FUN_2000(void)"]);
+        assert_eq!(
+            decompilations,
+            ["void parse(void)", "void FUN_2000(void)"]
+                .map(|signature| Some(decompilation(signature)))
+        );
         assert_eq!(program.functions.len(), 2);
     }
 
@@ -230,10 +233,9 @@ mod tests {
     #[test]
     fn apply_updates_functions_comments_and_bookmarks() {
         let mut program = program();
-        let decompilation = Decompilation {
-            status: DecompilationStatus::Succeeded,
+        let decompilation = Decompilation::Succeeded {
             signature: "void parse(void)".into(),
-            ..Decompilation::default()
+            lines: Vec::new(),
         };
 
         program.apply(&Changes {
