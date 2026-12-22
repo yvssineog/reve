@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use iced_x86::{FlowControl, Instruction as IcedInstruction, Mnemonic, OpKind, Register};
 
 use crate::{
     elf::ElfImage,
-    passes::{decoded_function::DecodedFunction, strings::StringScanner},
-    x86::registers::{gpr_index, immediate_i64, stack_slot},
+    passes::{decoded_function::DecodedFunction, stack_frame::StackFrame, strings::StringScanner},
+    x86::registers::{gpr_index, immediate_i64},
 };
 
 const MAX_CONST_VALUES: usize = 8;
@@ -90,7 +90,7 @@ impl ConstSet {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct RegisterState {
     regs: [Option<ConstSet>; 16],
-    stack: BTreeMap<(bool, i64), ConstSet>,
+    stack: StackFrame,
 }
 
 impl RegisterState {
@@ -148,25 +148,7 @@ impl RegisterState {
                 _ => {}
             }
         }
-        let keys: Vec<(bool, i64)> = self.stack.keys().copied().collect();
-        for key in keys {
-            match incoming.stack.get(&key) {
-                Some(inc) => {
-                    let cur = self.stack.get_mut(&key).unwrap();
-                    if cur.join(inc) {
-                        changed = true;
-                    }
-                    if !cur.is_known() {
-                        self.stack.remove(&key);
-                    }
-                }
-                None => {
-                    self.stack.remove(&key);
-                    changed = true;
-                }
-            }
-        }
-        changed
+        self.stack.join(&incoming.stack) || changed
     }
 }
 
@@ -215,7 +197,10 @@ impl<'a> ConstantPropagator<'a> {
         let mut entry_states: Vec<Option<RegisterState>> = vec![None; num_blocks];
         let mut visits: Vec<u8> = vec![0; num_blocks];
         let mut work = VecDeque::from([entry_block]);
-        entry_states[entry_block] = Some(RegisterState::default());
+        entry_states[entry_block] = Some(RegisterState {
+            stack: StackFrame::at_entry(),
+            ..Default::default()
+        });
 
         let mut out = PropagationResult::default();
         while let Some(block_id) = work.pop_front() {
@@ -234,6 +219,7 @@ impl<'a> ConstantPropagator<'a> {
                     out.indirect_branch_states.insert(insn.ip(), state.clone());
                 }
                 self.step_instruction(insn, &mut state, &mut out);
+                state.stack.step(insn);
             }
 
             let last = &decoded[end - 1];
@@ -396,12 +382,10 @@ impl<'a> ConstantPropagator<'a> {
                         }
                     }
                     OpKind::Memory => {
-                        if let Some(slot) = stack_slot(insn) {
-                            if let Some(vals) = src_val {
-                                state.stack.insert(slot, vals);
-                            } else {
-                                state.stack.remove(&slot);
-                            }
+                        if let Some(offset) = state.stack.offset(insn) {
+                            state
+                                .stack
+                                .store(offset, insn.memory_size().size(), src_val);
                         } else if insn.op1_kind() == OpKind::Register
                             && let Some(vals) = &src_val
                         {
@@ -500,8 +484,8 @@ impl<'a> ConstantPropagator<'a> {
                 match insn.op0_kind() {
                     OpKind::Register => state.clear_reg(insn.op0_register()),
                     OpKind::Memory => {
-                        if let Some(slot) = stack_slot(insn) {
-                            state.stack.remove(&slot);
+                        if let Some(offset) = state.stack.offset(insn) {
+                            state.stack.store(offset, insn.memory_size().size(), None);
                         }
                     }
                     _ => {}
@@ -537,8 +521,8 @@ impl<'a> ConstantPropagator<'a> {
             | OpKind::Immediate32to64 => Some(ConstSet::single(insn.immediate(op_idx))),
             OpKind::Register => state.get_reg(insn.op_register(op_idx)).cloned(),
             OpKind::Memory => {
-                if let Some(slot) = stack_slot(insn) {
-                    return state.stack.get(&slot).cloned();
+                if let Some(offset) = state.stack.offset(insn) {
+                    return state.stack.load(offset).cloned();
                 }
                 if insn.memory_base() == Register::RIP {
                     let target = insn.ip_rel_memory_address();

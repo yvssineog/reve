@@ -5,6 +5,7 @@ pub(crate) mod discovery;
 mod libc;
 pub(crate) mod references;
 pub(crate) mod signatures;
+mod stack_frame;
 pub(crate) mod start;
 pub(crate) mod strings;
 pub(crate) mod switches;
