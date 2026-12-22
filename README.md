@@ -62,6 +62,16 @@ Edits are persisted per binary SHA-256 under the user's local data directory and
 - `;` opens an inline field on the cursor's instruction for its end-of-line comment. `enter` saves, `esc` cancels, and an empty field removes it.
 - `⌘D` toggles a bookmark on the cursor's instruction.
 
+## Take screenshots
+
+On macOS, this renders the real app to PNG files without opening a window, in light and dark:
+
+```sh
+REVE_SHOTS=/tmp REVE_BINARY=path/to/elf cargo test -p reve-desktop screenshots -- --ignored
+```
+
+Use it to check a change to the interface, and add a shot to `apps/desktop/src/screenshots.rs` for a new screen.
+
 ## Compare with Ghidra
 
 rêve's analysis should find what Ghidra finds. With Ghidra 12.2 unzipped in `.tools/ghidra/`, this compares the two on one ELF, function by function:
@@ -82,3 +92,7 @@ cd apps/website && bun run dev
 ```
 
 Nx sits on top of Cargo and Bun. `bunx nx affected -t lint test build` checks only the projects a change touches. Cargo commands work without it.
+
+## What comes next
+
+[ROADMAP.md](ROADMAP.md) lists what to build next, in order, and what makes each item done.
