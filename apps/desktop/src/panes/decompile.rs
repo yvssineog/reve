@@ -6,7 +6,7 @@ use gpui_kit::*;
 use reve_model::{Address, Decompilation, TokenKind};
 
 use crate::app::theme::ThemeColors;
-use crate::panes::{GUTTER, PaneChrome, ROW_HEIGHT};
+use crate::panes::{self, GUTTER, ROW_HEIGHT};
 use crate::state::{Document, DocumentEvent};
 
 #[derive(Debug, PartialEq)]
@@ -114,13 +114,11 @@ impl DecompilePane {
         cx.notify();
     }
 
-    fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
         let lines = self.code.as_deref().unwrap_or_default();
         if let Some(address) = lines.get(ix).and_then(|line| line.target(self.address)) {
             self.document.update(cx, |doc, cx| doc.move_to(address, cx));
         }
-        let focus = self.document.read(cx).focus_handle();
-        window.focus(&focus, cx);
     }
 
     fn token_hue(kind: TokenKind, colors: &ThemeColors) -> Option<Hsla> {
@@ -175,14 +173,12 @@ impl Render for DecompilePane {
         let lines = match &self.code {
             Ok(lines) => lines,
             Err(why) => {
-                return PaneChrome::note(why.clone(), cx)
-                    .size_full()
-                    .into_any_element();
+                return panes::note(why.clone(), cx).into_any_element();
             }
         };
         let longest = (0..lines.len()).max_by_key(|&ix| lines[ix].text.len());
 
-        PaneChrome::monospace(cx)
+        panes::monospace(cx)
             .size_full()
             .whitespace_nowrap()
             .text_color(ThemeColors::of(cx).fg)
@@ -207,17 +203,13 @@ impl Render for DecompilePane {
                                     .w_full()
                                     .px(GUTTER)
                                     .when(!line.addresses.is_empty(), |row| {
-                                        PaneChrome::pressable(
-                                            row,
-                                            line.contains(this.address),
-                                            &colors,
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.pick(ix, window, cx)
-                                            }),
-                                        )
+                                        panes::pressable(row, line.contains(this.address), &colors)
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.pick(ix, cx)
+                                                }),
+                                            )
                                     })
                                     .child(text)
                                     .into_any_element()

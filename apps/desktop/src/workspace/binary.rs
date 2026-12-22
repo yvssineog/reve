@@ -10,7 +10,7 @@ use crate::app::actions::{
 use crate::app::notice;
 use crate::app::theme::ThemeColors;
 use crate::dialogs::{GoToDialog, RenameDialog};
-use crate::panes::PaneChrome;
+use crate::panes;
 use crate::panes::bookmarks::BookmarksPane;
 use crate::panes::decompile::DecompilePane;
 use crate::panes::functions::FunctionsPane;
@@ -139,6 +139,11 @@ impl BinaryView {
         .detach();
     }
 
+    fn focus_listing(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.document.read(cx).focus_handle();
+        window.focus(&focus, cx);
+    }
+
     fn render_body(&self, cx: &mut Context<Self>) -> Div {
         let Layout {
             sidebar_open,
@@ -147,8 +152,10 @@ impl BinaryView {
         } = self.layout;
         let colors = ThemeColors::of(cx);
         let theme = cx.theme();
-        let body =
-            |view: AnyView| view.cached(StyleRefinement::default().flex_1().min_h_0().w_full());
+        let body = |view: AnyView| {
+            let view = view.cached(StyleRefinement::default().size_full());
+            div().flex_1().min_h_0().w_full().child(view)
+        };
         let referenced = (bottom_tab == BottomTab::References)
             .then(|| self.references.read(cx).detail(cx))
             .flatten();
@@ -160,7 +167,7 @@ impl BinaryView {
             .fixed()
             .child(
                 v_resizable("sidebar").child(
-                    PaneChrome::pane(
+                    panes::pane(
                         theme,
                         "tree-structure-duotone",
                         colors.symbol,
@@ -173,18 +180,21 @@ impl BinaryView {
 
         let code = h_resizable("code")
             .child(
-                PaneChrome::pane(theme, "cpu-duotone", colors.mnemonic, "Listing", None)
+                panes::pane(theme, "cpu-duotone", colors.mnemonic, "Listing", None)
                     .child(body(self.listing.clone().into())),
             )
             .child(
-                PaneChrome::pane(
+                panes::pane(
                     theme,
                     "brackets-curly-duotone",
                     colors.string,
                     "Decompile",
                     Some(self.decompile.read(cx).name()),
                 )
-                .child(body(self.decompile.clone().into())),
+                .child(
+                    body(self.decompile.clone().into())
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_listing)),
+                ),
             );
 
         let tabs = [
@@ -197,23 +207,26 @@ impl BinaryView {
             (BottomTab::Bookmarks, "bookmark-simple-duotone", "Bookmarks"),
         ]
         .map(|(tab, glyph, title)| {
-            PaneChrome::tab(glyph, colors.symbol, title, bottom_tab == tab).on_click(cx.listener(
+            panes::tab(glyph, colors.symbol, title, bottom_tab == tab).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.layout.bottom_tab = tab;
                     cx.notify();
                 },
             ))
         });
-        let bottom = PaneChrome::tabbed(theme, tabs, referenced)
+        let bottom = panes::tabbed(theme, tabs, referenced)
             .visible(bottom_open)
             .size(px(210.))
             .size_range(px(120.)..px(480.))
             .fixed()
-            .child(body(match bottom_tab {
-                BottomTab::Functions => self.functions.clone().into(),
-                BottomTab::References => self.references.clone().into(),
-                BottomTab::Bookmarks => self.bookmarks.clone().into(),
-            }));
+            .child(
+                body(match bottom_tab {
+                    BottomTab::Functions => self.functions.clone().into(),
+                    BottomTab::References => self.references.clone().into(),
+                    BottomTab::Bookmarks => self.bookmarks.clone().into(),
+                })
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_listing)),
+            );
 
         let main = resizable_panel().bg(theme.background).child(
             v_resizable("main")

@@ -18,7 +18,7 @@ use crate::app::notice;
 use crate::app::theme::ThemeColors;
 use crate::panes::listing::comment_editor::CommentEditor;
 use crate::panes::listing::layout::{ListingLayout, ListingRow};
-use crate::panes::{GUTTER, PaneChrome, ROW_HEIGHT};
+use crate::panes::{self, GUTTER, ROW_HEIGHT};
 use crate::state::document::CHAR_WIDTH;
 use crate::state::format::{CodeColumns, CodeFormatter, EOL_GAP, XrefSummary};
 use crate::state::{Document, DocumentEvent, EditOutcome};
@@ -105,7 +105,7 @@ impl ListingPane {
     }
 
     fn share_view(&self, cx: &mut Context<Self>) {
-        let range = PaneChrome::visible_range(&self.scroll, ROW_HEIGHT, self.layout.rows().len());
+        let range = panes::visible_range(&self.scroll, ROW_HEIGHT, self.layout.rows().len());
         self.document.update(cx, |doc, _| {
             let entries = self.layout.visible_entries(doc.program(), range);
             doc.set_listing_view(entries);
@@ -224,7 +224,7 @@ impl ListingPane {
             .w_full()
             .h(ROW_HEIGHT)
             .pl(GUTTER + doc.address_width() + CHAR_WIDTH * BYTES_COL as f32)
-            .pr(GUTTER)
+            .pr(panes::end_gutter())
             .truncate()
     }
 
@@ -327,7 +327,7 @@ impl ListingPane {
         let beside = CodeFormatter::eol(&mut columns, instruction, field.is_some(), colors);
 
         let row = h_flex().id(ix).relative().w_full().h(ROW_HEIGHT).px(GUTTER);
-        PaneChrome::pressable(row, ix == self.cursor_row, colors)
+        panes::pressable(row, ix == self.cursor_row, colors)
             .whitespace_nowrap()
             .children(doc.is_bookmarked(instruction.address).then(|| {
                 div()
@@ -393,7 +393,7 @@ impl Render for ListingPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.share_view(cx);
         let focus = self.document.read(cx).focus_handle();
-        PaneChrome::monospace(cx)
+        panes::monospace(cx)
             .size_full()
             .key_context(CONTEXT)
             .track_focus(&focus)

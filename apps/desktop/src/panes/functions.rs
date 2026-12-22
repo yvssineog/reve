@@ -1,22 +1,14 @@
-use std::ops::Range;
-
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
-use reve_model::{Address, Decompilation, Function};
+use reve_model::{Address, Decompilation};
 
 use crate::app::theme::ThemeColors;
-use crate::panes::{GUTTER, PaneChrome};
+use crate::panes::table::{Column, Row, Table, cell};
 use crate::state::{Document, DocumentEvent};
-
-const TABLE_ROW_HEIGHT: Pixels = px(22.);
-const NAME_COL: Pixels = px(220.);
-const SIZE_COL: Pixels = px(48.);
 
 pub struct FunctionsPane {
     document: Entity<Document>,
     current: Address,
-    scroll: UniformListScrollHandle,
+    table: Table,
     _events: Subscription,
 }
 
@@ -24,9 +16,9 @@ impl FunctionsPane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
         Self {
             current: document.read(cx).function().entry,
+            table: Table::new(document.clone()),
             _events: cx.subscribe(&document, Self::on_document_event),
             document,
-            scroll: UniformListScrollHandle::new(),
         }
     }
 
@@ -45,7 +37,8 @@ impl FunctionsPane {
                 }
                 let functions = &doc.program().functions;
                 if let Ok(ix) = functions.binary_search_by_key(&entry, |function| function.entry) {
-                    self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+                    let scroll = self.table.scroll();
+                    scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
                 }
                 self.current = entry;
             }
@@ -58,113 +51,51 @@ impl FunctionsPane {
     fn share_view(&self, cx: &mut Context<Self>) {
         self.document.update(cx, |doc, _| {
             let functions = &doc.program().functions;
-            let range = PaneChrome::visible_range(&self.scroll, TABLE_ROW_HEIGHT, functions.len());
-            let entries = functions[range].iter().map(|function| function.entry);
+            let shown = &functions[self.table.visible_rows(functions.len())];
+            let entries = shown.iter().map(|function| function.entry);
             doc.set_functions_view(entries.collect());
         });
     }
 
-    fn pick(&mut self, entry: Address, window: &mut Window, cx: &mut Context<Self>) {
-        self.document.update(cx, |doc, cx| doc.go_to(entry, cx));
-        let focus = self.document.read(cx).focus_handle();
-        window.focus(&focus, cx);
-    }
-
-    fn render_row(
-        &self,
-        ix: usize,
-        function: &Function,
-        doc: &Document,
-        colors: &ThemeColors,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let entry = function.entry;
+    fn row(&self, ix: usize, doc: &Document, colors: &ThemeColors) -> Row {
+        let function = &doc.program().functions[ix];
         let signature = match &function.decompilation {
             Some(Decompilation::Succeeded { signature, .. }) => signature.clone(),
             Some(Decompilation::Failed(_)) | None => String::new(),
         };
-        let row = h_flex()
-            .id(ix)
-            .w_full()
-            .h(TABLE_ROW_HEIGHT)
-            .px(GUTTER)
-            .gap_4();
-        PaneChrome::pressable(row, entry == self.current, colors)
-            .child(PaneChrome::cell(
-                NAME_COL,
-                function.name.clone(),
-                colors.function_name(&function.name),
-            ))
-            .child(PaneChrome::cell(
-                doc.address_width(),
-                doc.hex(entry),
-                colors.fg_3,
-            ))
-            .child(div().flex_1().min_w_0().truncate().child(signature))
-            .child(PaneChrome::cell(SIZE_COL, function.size.to_string(), colors.fg_3).text_right())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| this.pick(entry, window, cx)),
-            )
-            .into_any_element()
+        Row {
+            cells: [
+                cell(function.name.clone(), colors.function_name(&function.name)),
+                cell(doc.hex(function.entry), colors.fg_3),
+                cell(signature, colors.fg),
+                cell(function.size.to_string(), colors.fg_3),
+            ],
+            to: Some(function.entry),
+            marked: function.entry == self.current,
+        }
     }
 }
 
 impl Render for FunctionsPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.share_view(cx);
-        let colors = ThemeColors::of(cx);
         let doc = self.document.read(cx);
-        let (count, location) = (doc.program().functions.len(), doc.address_width());
-        let column = |width, label| div().flex_none().w(width).child(label);
-
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(px(24.))
-                    .px(GUTTER)
-                    .gap_4()
-                    .border_b_1()
-                    .border_color(colors.hairline)
-                    .text_size(px(11.5))
-                    .text_color(colors.fg_3)
-                    .child(column(NAME_COL, "Name"))
-                    .child(column(location, "Location"))
-                    .child(div().flex_1().child("Signature"))
-                    .child(column(SIZE_COL, "Size").text_right()),
-            )
-            .child(
-                PaneChrome::monospace(cx)
-                    .flex_1()
-                    .min_h_0()
-                    .text_color(colors.fg)
-                    .child(
-                        uniform_list(
-                            "functions",
-                            count,
-                            cx.processor(|this, range: Range<usize>, _, cx| {
-                                let colors = ThemeColors::of(cx);
-                                let doc = this.document.read(cx);
-                                let functions = &doc.program().functions;
-                                range
-                                    .map(|ix| this.render_row(ix, &functions[ix], doc, &colors, cx))
-                                    .collect()
-                            }),
-                        )
-                        .track_scroll(&self.scroll)
-                        .size_full()
-                        .pb_10(),
-                    )
-                    .vertical_scrollbar(&self.scroll),
-            )
+        let columns = [
+            Column::new("Name", px(220.)),
+            Column::new("Location", doc.address_width()),
+            Column::new("Signature", None),
+            Column::new("Size", px(48.)).right(),
+        ];
+        let count = doc.program().functions.len();
+        self.table
+            .render("functions", columns, count, Self::row, cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::component::scroll::Scrollbar;
+    use gpui_kit::{AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions};
     use reve_model::Address;
 
     use super::FunctionsPane;
@@ -177,7 +108,7 @@ mod tests {
         let pending = |cx: &TestAppContext| {
             cx.read(|cx| {
                 let pane = pane.read(cx);
-                let to = pane.scroll.0.borrow().deferred_scroll_to_item;
+                let to = pane.table.scroll().0.borrow().deferred_scroll_to_item;
                 (pane.current, to.map(|to| to.item_index))
             })
         };
@@ -187,5 +118,38 @@ mod tests {
 
         document.update(cx, |doc, cx| doc.go_to(Address(0x1014), cx));
         assert_eq!(pending(cx), (Address(0x1010), Some(1)));
+    }
+
+    #[gpui::test]
+    fn cells_stand_under_their_headings_and_clear_of_the_scrollbar(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let (window, _) = cx
+            .update(|cx| {
+                gpui_kit::init(cx);
+                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                    cx.new(|cx| FunctionsPane::new(document.clone(), cx))
+                })
+            })
+            .unwrap();
+        let mut window = VisualTestContext::from_window(window, cx);
+        window.run_until_parked();
+
+        for (heading, cell) in [
+            ("Name", "Name 1"),
+            ("Location", "Location 1"),
+            ("Signature", "Signature 1"),
+            ("Size", "Size 1"),
+        ] {
+            let heading = window.debug_bounds(heading).unwrap();
+            let cell = window.debug_bounds(cell).unwrap();
+            assert_eq!(heading.left(), cell.left());
+            assert_eq!(heading.right(), cell.right());
+        }
+        let last = window.debug_bounds("Size 1").unwrap();
+        let edge = window.update(|window, _| window.viewport_size().width);
+        assert!(last.right() <= edge - Scrollbar::width());
+
+        window.simulate_click(last.center(), Modifiers::none());
+        assert_eq!(cx.read(|cx| document.read(cx).address()), Address(0x1010));
     }
 }

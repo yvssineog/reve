@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::{ScrollBounce, Tree, TreeEntry, TreeItem, TreeState};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -206,7 +206,8 @@ impl Render for SymbolsPane {
         div()
             .id("symbols")
             .size_full()
-            .px(px(6.))
+            .pl(px(6.))
+            .pr(Scrollbar::width())
             .child(ScrollBounce::new("symbols-bounce", &scroll, tree))
             .vertical_scrollbar(&scroll)
     }
