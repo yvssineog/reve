@@ -157,9 +157,6 @@ impl BinaryView {
             let view = view.cached(StyleRefinement::default().size_full());
             div().flex_1().min_h_0().w_full().child(view)
         };
-        let referenced = (bottom_tab == BottomTab::References)
-            .then(|| self.references.read(cx).detail(cx))
-            .flatten();
 
         let sidebar = resizable_panel()
             .visible(sidebar_open)
@@ -208,14 +205,19 @@ impl BinaryView {
             (BottomTab::Bookmarks, "bookmark-simple-duotone", "Bookmarks"),
         ]
         .map(|(tab, glyph, title)| {
-            panes::tab(glyph, colors.symbol, title, bottom_tab == tab).on_click(cx.listener(
+            let detail = match tab {
+                BottomTab::References => self.references.read(cx).detail(cx),
+                BottomTab::Functions | BottomTab::Bookmarks => None,
+            };
+            let picked = bottom_tab == tab;
+            panes::tab(theme, glyph, colors.symbol, title, detail, picked).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.layout.bottom_tab = tab;
                     cx.notify();
                 },
             ))
         });
-        let bottom = panes::tabbed(theme, tabs, referenced)
+        let bottom = panes::tabbed(theme, tabs)
             .visible(bottom_open)
             .size(px(210.))
             .size_range(px(120.)..px(480.))
@@ -295,7 +297,9 @@ impl Render for BinaryView {
 mod tests {
     use std::io;
 
-    use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions,
+    };
     use reve_model::{Address, Edit, EditError, Program};
 
     use super::{BinaryView, BottomTab};
@@ -341,6 +345,12 @@ mod tests {
         cx.simulate_keystrokes(shown.0, "secondary-j");
         cx.simulate_keystrokes(shown.0, "x");
         assert_eq!(references(cx, &shown).as_deref(), Some("to main"));
+
+        let mut window = VisualTestContext::from_window(shown.0, cx);
+        window.run_until_parked();
+        let tab = window.debug_bounds("References").unwrap();
+        let target = window.debug_bounds("to main").unwrap();
+        assert!(tab.left() < target.left() && target.right() <= tab.right());
     }
 
     #[gpui::test]

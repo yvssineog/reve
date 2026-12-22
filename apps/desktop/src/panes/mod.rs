@@ -41,26 +41,32 @@ pub fn pane(
     )
 }
 
-pub fn tabbed(
-    theme: &Theme,
-    tabs: impl IntoIterator<Item = Stateful<Div>>,
-    detail: Option<SharedString>,
-) -> ResizablePanel {
-    resizable_panel().flex_col().child(
-        header(theme)
-            .gap_4()
-            .children(tabs)
-            .children(detail.map(|detail| quiet(theme, detail))),
-    )
+pub fn tabbed(theme: &Theme, tabs: impl IntoIterator<Item = Stateful<Div>>) -> ResizablePanel {
+    resizable_panel()
+        .flex_col()
+        .child(header(theme).gap_4().children(tabs))
 }
 
-pub fn tab(glyph: &str, hue: Hsla, title: &'static str, picked: bool) -> Stateful<Div> {
+pub fn tab(
+    theme: &Theme,
+    glyph: &str,
+    hue: Hsla,
+    title: &'static str,
+    detail: Option<SharedString>,
+    picked: bool,
+) -> Stateful<Div> {
     let tab = h_flex()
         .id(title)
+        .debug_selector(|| title.to_owned())
         .h_full()
         .gap_2()
         .child(AppAssets::icon(glyph, px(14.)).text_color(hue))
-        .child(title);
+        .child(div().flex_none().child(title));
+    // Only a tab with a detail gives way when the names in it are long.
+    let tab = match detail {
+        Some(detail) => tab.min_w_0().child(quiet(theme, detail)),
+        None => tab.flex_none(),
+    };
     if picked {
         tab
     } else {
@@ -123,6 +129,7 @@ fn header(theme: &Theme) -> Div {
 
 fn quiet(theme: &Theme, detail: SharedString) -> Div {
     div()
+        .debug_selector(|| detail.to_string())
         .min_w_0()
         .truncate()
         .font_normal()
