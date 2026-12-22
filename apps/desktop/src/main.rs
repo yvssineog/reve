@@ -7,6 +7,9 @@ mod screenshots;
 mod state;
 mod workspace;
 
+use std::env;
+
+use futures_channel::mpsc;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 
@@ -20,7 +23,13 @@ use crate::dialogs::QuickPicker;
 use crate::panes::listing::ListingPane;
 
 fn main() {
-    gpui_kit::application().with_assets(AppAssets).run(|cx| {
+    let application = gpui_kit::application().with_assets(AppAssets);
+    // macOS hands over the files the app was started with before `run` calls back.
+    let (opened, mut urls) = mpsc::unbounded();
+    application.on_open_urls(move |urls| {
+        opened.unbounded_send(urls).ok();
+    });
+    application.run(|cx| {
         gpui_kit::init(cx);
         ListingPane::init(cx);
         QuickPicker::init(cx);
@@ -50,6 +59,13 @@ fn main() {
         .detach();
 
         window::open(cx, None).expect("failed to open window");
+        window::open_files(cx, env::args_os().skip(1).map(Into::into).collect());
+        cx.spawn(async move |cx| {
+            while let Ok(urls) = urls.recv().await {
+                cx.update(|cx| window::open_files(cx, window::file_paths(&urls)));
+            }
+        })
+        .detach();
 
         #[cfg(target_os = "macos")]
         app::macos::set_dock_icon();

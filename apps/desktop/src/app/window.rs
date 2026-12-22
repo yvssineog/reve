@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use gpui_kit::component::{Theme, TitleBar};
+use gpui_kit::component::{Root, Theme, TitleBar};
+use gpui_kit::http_client::Url;
 use gpui_kit::*;
 
 use crate::workspace::WorkspaceView;
@@ -18,6 +19,38 @@ pub fn open(
     })
 }
 
+/// Opens files handed to the app from outside. They never replace a binary that is already open.
+pub fn open_files(cx: &mut App, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let idle = cx
+        .active_window()
+        .into_iter()
+        .chain(cx.windows())
+        .find_map(|window| {
+            let root = window.downcast::<Root>()?.read(cx).ok()?;
+            let view = root.view().clone().downcast::<WorkspaceView>().ok()?;
+            view.read(cx).is_idle().then_some((window, view))
+        });
+    let opened = idle
+        .map_or_else(|| open(cx, None), Ok)
+        .and_then(|(window, view)| {
+            window.update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.open_files(&paths, window, cx));
+            })
+        });
+    if let Err(error) = opened {
+        eprintln!("Could not open a window: {error}");
+    }
+}
+
+pub fn file_paths(urls: &[String]) -> Vec<PathBuf> {
+    urls.iter()
+        .filter_map(|url| Url::parse(url).ok()?.to_file_path().ok())
+        .collect()
+}
+
 fn options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
@@ -27,5 +60,21 @@ fn options(cx: &App) -> WindowOptions {
             ..TitleBar::title_bar_options()
         }),
         ..TitleBar::window_options()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::file_paths;
+
+    #[test]
+    fn open_events_name_files_by_url() {
+        let urls = ["file:///opt/my%20tools/r%C3%AAve", "https://example.com/a"];
+        assert_eq!(
+            file_paths(&urls.map(str::to_owned)),
+            [PathBuf::from("/opt/my tools/rêve")]
+        );
     }
 }

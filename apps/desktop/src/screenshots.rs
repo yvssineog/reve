@@ -111,6 +111,14 @@ impl Studio {
         self.settle(3);
     }
 
+    fn drag_file(&mut self, event: FileDropEvent) {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_event(PlatformInput::FileDrop(event), cx);
+            })
+            .unwrap();
+    }
+
     fn shoot(&mut self, name: &str) {
         for _ in 0..2 {
             self.cx
@@ -138,6 +146,12 @@ fn shoot_all(dark: bool) {
     let mut app = Studio::open(Some(binary), wide, dark, &out);
     app.wait_ready();
     app.shoot(&format!("main-{look}"));
+    app.drag_file(FileDropEvent::Entered {
+        position: point(px(700.), px(400.)),
+        paths: ExternalPaths([PathBuf::from("a.out")].into_iter().collect()),
+    });
+    app.shoot(&format!("drop-{look}"));
+    app.drag_file(FileDropEvent::Exited);
     app.press("x");
     app.shoot(&format!("references-{look}"));
     app.press("cmd-k");

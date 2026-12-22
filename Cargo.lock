@@ -6121,6 +6121,7 @@ version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
  "embed-resource",
+ "futures-channel",
  "gpui-kit",
  "gpui-pre",
  "gpui-pre-apple",

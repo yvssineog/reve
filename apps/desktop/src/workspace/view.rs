@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use reve_decompiler::{Engine, EngineError, OpenedProgram};
@@ -10,6 +11,7 @@ use crate::app::actions::{
     RemoveRecentBinary, ShowCommands, ToggleFrameStats,
 };
 use crate::app::recent::{self, RecentStore};
+use crate::app::theme::ThemeColors;
 use crate::app::{notice, window};
 use crate::dialogs::QuickPicker;
 use crate::home::{AnimatedLogo, screen};
@@ -72,6 +74,21 @@ impl WorkspaceView {
             this.open(binary, window, cx);
         }
         this
+    }
+
+    pub fn is_idle(&self) -> bool {
+        matches!(self.screen, Screen::Home(_))
+    }
+
+    /// Opens the first path here and every other one in a window of its own.
+    pub fn open_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        for (ix, path) in paths.iter().enumerate() {
+            let open = OpenRecentBinary {
+                path: path.clone(),
+                in_new_window: ix > 0,
+            };
+            self.on_open_recent_binary(&open, window, cx);
+        }
     }
 
     #[cfg(test)]
@@ -209,7 +226,7 @@ impl WorkspaceView {
     ) {
         if !action.path.is_file() {
             let path = action.path.display();
-            notice::failure(format!("{path} is no longer available."), window, cx);
+            notice::failure(format!("No file at {path}."), window, cx);
             RecentStore::refresh(cx);
             return;
         }
@@ -302,18 +319,48 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_open_recent_binary))
             .on_action(cx.listener(Self::on_remove_recent_binary))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.open_files(files.paths(), window, cx);
+            }))
             // Without a handler the palette hides a command and the menu bar disables it.
             .when(has_recent, |shell| {
                 shell
                     .on_action(cx.listener(Self::on_open_recent))
                     .on_action(cx.listener(Self::on_clear_recent))
             })
-            .when(!matches!(self.screen, Screen::Home(_)), |shell| {
+            .when(!self.is_idle(), |shell| {
                 shell.on_action(cx.listener(Self::on_close_binary))
             })
             .child(screen)
             .children(stats)
+            .child(drop_target(cx))
     }
+}
+
+/// Covers the window while files are dragged over it.
+fn drop_target(cx: &App) -> impl IntoElement {
+    let colors = ThemeColors::of(cx);
+    div()
+        .absolute()
+        .inset_0()
+        .p_2()
+        .bg(cx.theme().background.opacity(0.9))
+        .invisible()
+        .drag_over::<ExternalPaths>(|target, _, _, _| target.visible())
+        .child(
+            div()
+                .debug_selector(|| "drop-target".to_owned())
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .border_2()
+                .border_color(colors.mnemonic)
+                .bg(colors.cursor)
+                .text_color(colors.fg)
+                .child("Drop to open"),
+        )
 }
 
 #[cfg(test)]
@@ -321,9 +368,10 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use gpui_kit::component::Root;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Context, Entity, Modifiers, Task, TestAppContext,
-        VisualTestContext, Window, point, px,
+        AnyWindowHandle, AppContext as _, Context, Entity, ExternalPaths, FileDropEvent, Modifiers,
+        Task, TestAppContext, VisualTestContext, Window, point, px,
     };
     use reve_decompiler::EngineError;
     use reve_model::{Address, EngineSession, Program};
@@ -521,6 +569,64 @@ mod tests {
             3,
             "a recent list that cannot be saved"
         );
+    }
+
+    #[gpui::test]
+    fn files_from_outside_open_in_an_idle_window_and_in_new_ones(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        let files = [(); 3].map(|_| tempfile::NamedTempFile::new().unwrap());
+        let [a, b, c] = files.each_ref().map(|file| file.path().to_path_buf());
+        let shown = |cx: &mut TestAppContext| {
+            let windows = cx.windows();
+            let mut shown = Vec::new();
+            for window in windows {
+                let view = cx
+                    .update_window(window, |root, _, cx| {
+                        let root = root.downcast::<Root>().unwrap().read(cx);
+                        root.view().clone().downcast::<WorkspaceView>().unwrap()
+                    })
+                    .unwrap();
+                shown.extend(analyzing(cx, &(window, view)));
+            }
+            shown.sort();
+            shown
+        };
+        let sorted = |mut paths: Vec<PathBuf>| {
+            paths.sort();
+            paths
+        };
+
+        cx.update(|cx| window::open_files(cx, Vec::new()));
+        assert_eq!((cx.windows().len(), shown(cx)), (1, Vec::new()));
+
+        cx.update(|cx| window::open_files(cx, vec![a.clone(), b.clone()]));
+        assert_eq!(analyzing(cx, &app), Some(a.clone()));
+        assert_eq!(shown(cx), sorted(vec![a.clone(), b.clone()]));
+
+        cx.update(|cx| window::open_files(cx, vec![c.clone()]));
+        assert_eq!(analyzing(cx, &app), Some(a.clone()), "not replaced");
+        assert_eq!(shown(cx), sorted(vec![a, b, c]));
+    }
+
+    #[gpui::test]
+    fn files_can_be_dropped_on_a_window(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        analyze(cx, &app, "first");
+        let mut window = VisualTestContext::from_window(app.0, cx);
+        window.run_until_parked();
+        assert!(window.debug_bounds("drop-target").is_none());
+
+        let position = point(px(500.), px(300.));
+        let paths = ["/no/such/a", "/no/such/b"].map(PathBuf::from);
+        window.simulate_event(FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths(paths.into_iter().collect()),
+        });
+        assert!(window.debug_bounds("drop-target").is_some());
+
+        window.simulate_event(FileDropEvent::Submit { position });
+        assert!(window.debug_bounds("drop-target").is_none());
+        assert_eq!(notice::shown(cx, app.0), 2, "each path was tried");
     }
 
     #[gpui::test]
