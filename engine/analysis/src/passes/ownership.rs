@@ -1,14 +1,16 @@
 use std::collections::HashMap;
 
-use reve_model::{Address, Function, Reference, Site};
+use reve_model::{Address, Site};
+
+use crate::passes::analyzed_function::AnalyzedFunction;
 
 /// Gives each instruction that several functions decoded, such as a cold block they share, to one
 /// of them: the function with the nearest entry at or below it, else the lowest. `analyzed` must
 /// be in entry order.
-pub(crate) fn settle(analyzed: &mut [(Function, Vec<Reference>)]) {
+pub(crate) fn settle(analyzed: &mut [AnalyzedFunction]) {
     let mut owners: HashMap<Address, Address> = HashMap::new();
     let mut shared = false;
-    for (function, _) in &*analyzed {
+    for AnalyzedFunction { function, .. } in &*analyzed {
         for instruction in &function.instructions {
             owners
                 .entry(instruction.address)
@@ -24,7 +26,12 @@ pub(crate) fn settle(analyzed: &mut [(Function, Vec<Reference>)]) {
     if !shared {
         return;
     }
-    for (function, references) in analyzed {
+    for AnalyzedFunction {
+        function,
+        references,
+        unbounded_switches,
+    } in analyzed
+    {
         let entry = function.entry;
         let count = function.instructions.len();
         function
@@ -42,5 +49,6 @@ pub(crate) fn settle(analyzed: &mut [(Function, Vec<Reference>)]) {
             Site::Memory(from) => owners.get(&from) == Some(&entry),
             Site::EntryPoint => true,
         });
+        unbounded_switches.retain(|jump| owners.get(jump) == Some(&entry));
     }
 }

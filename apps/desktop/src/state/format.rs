@@ -236,6 +236,8 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            call_returns: Vec::new(),
+            unbounded_switches: Vec::new(),
         };
         assert_eq!(super::address_digits(&program), 8);
         program.functions[0].instructions[0].address = Address(0xffff_8000_0000_1020);

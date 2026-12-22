@@ -165,6 +165,15 @@ private:
     ghidra::Funcdata *fd = fsym->getFunction();
     if (fd == nullptr) return;
 
+    for (uint64_t call : fn.call_returns) {
+      fd->getOverride().insertFlowOverride(ghidra::Address(code_space_, call), "callreturn");
+    }
+    for (const auto &sw : fn.unbounded_switches) {
+      std::vector<ghidra::Address> cases;
+      for (uint64_t target : sw.cases) cases.emplace_back(code_space_, target);
+      fd->installJumpTable(ghidra::Address(code_space_, sw.jump))
+          ->setOverride(cases, ghidra::Address(), 0, 0);
+    }
     if ((fn.flags & FUNC_NORETURN) != 0) {
       fd->getFuncProto().setNoReturn(true);
     }
@@ -274,6 +283,7 @@ private:
             }
           }
 
+          dropOverrideWarnings(fd->getAddress());
           std::ostringstream ss;
           arch_->print->setOutputStream(&ss);
           arch_->print->setMarkup(true);
@@ -305,6 +315,18 @@ private:
     }
     channel_.flush();
     return true;
+  }
+
+  /// The decompiler notes each switch whose cases it was given, which no user has overridden here.
+  void dropOverrideWarnings(const ghidra::Address &entry) {
+    std::vector<ghidra::Comment *> notes;
+    for (auto it = arch_->commentdb->beginComment(entry); it != arch_->commentdb->endComment(entry);
+         ++it) {
+      if ((*it)->getText().find("Switch is manually overridden") != std::string::npos) {
+        notes.push_back(*it);
+      }
+    }
+    for (ghidra::Comment *note : notes) arch_->commentdb->deleteComment(note);
   }
 
   bool handleRename() {

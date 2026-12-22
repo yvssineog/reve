@@ -274,6 +274,24 @@ mod tests {
     }
 
     #[test]
+    fn a_tail_call_is_shown_as_a_call_and_not_as_the_code_of_its_target() {
+        let dir = tempdir().unwrap();
+        let Some(engine) = test_engine(dir.path()) else {
+            return;
+        };
+        let sample = SAMPLE_ELF.replace("sample-nopie", "sample-pie");
+        let program = engine.analyze(sample).unwrap();
+
+        let caller = program
+            .functions
+            .iter()
+            .find(|function| function.name == "frame_dummy")
+            .unwrap();
+        let code = c_text(caller.decompilation.as_ref().unwrap());
+        assert!(code.contains("register_tm_clones();"), "{code}");
+    }
+
+    #[test]
     fn second_session_on_a_binary_refuses_edits_until_the_first_closes() {
         let dir = tempdir().unwrap();
         let engine = workerless_engine(dir.path());

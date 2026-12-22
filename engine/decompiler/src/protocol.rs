@@ -4,7 +4,7 @@ use std::{
 };
 
 use reve_analysis::ElfImage;
-use reve_model::{Address, CallingConvention, Function, Program};
+use reve_model::{Address, CallingConvention, Function, Program, ReferenceKind};
 
 use crate::{edits::EditStore, index::ProgramIndex};
 
@@ -52,8 +52,37 @@ impl WorkerPayload {
         }
 
         Self::write_u32_vec(&mut buf, program.functions.len() as u32);
+        let call_returns = index.by_function(&program.call_returns);
+        let unbounded_switches = index.by_function(&program.unbounded_switches);
+        let inlined = index.inlined(program);
         for func in &program.functions {
+            let shown = || {
+                let inlined = inlined.get(&func.entry).into_iter().flatten();
+                std::iter::once(&func.entry).chain(inlined)
+            };
+            let calls: Vec<Address> = shown()
+                .filter_map(|entry| call_returns.get(entry))
+                .flatten()
+                .copied()
+                .collect();
+            let jumps: Vec<Address> = shown()
+                .filter_map(|entry| unbounded_switches.get(entry))
+                .flatten()
+                .copied()
+                .collect();
             Self::write_function(&mut buf, func);
+            Self::write_addresses(&mut buf, &calls);
+            Self::write_u32_vec(&mut buf, jumps.len() as u32);
+            for jump in jumps {
+                let cases: Vec<Address> = program
+                    .references
+                    .from(jump)
+                    .filter(|r| r.kind == ReferenceKind::ComputedJump)
+                    .map(|r| r.to)
+                    .collect();
+                Self::write_u64_vec(&mut buf, jump.0);
+                Self::write_addresses(&mut buf, &cases);
+            }
         }
 
         let globals: Vec<(u64, u32, &str)> = elf
@@ -160,6 +189,13 @@ impl WorkerPayload {
 
     fn write_u64_vec(buf: &mut Vec<u8>, v: u64) {
         buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn write_addresses(buf: &mut Vec<u8>, addresses: &[Address]) {
+        Self::write_u32_vec(buf, addresses.len() as u32);
+        for address in addresses {
+            Self::write_u64_vec(buf, address.0);
+        }
     }
 
     fn write_str_vec(buf: &mut Vec<u8>, s: &str) {

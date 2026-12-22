@@ -9,6 +9,10 @@ pub struct Program {
     pub references: References,
     pub imports: Imports,
     pub start: Option<Address>,
+    /// Calls and jumps to other functions after which their function is over, in order.
+    pub call_returns: Vec<Address>,
+    /// Jumps through tables whose size the code does not check, in order.
+    pub unbounded_switches: Vec<Address>,
     pub sha256: [u8; 32],
 }
 
@@ -149,6 +153,8 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            call_returns: Vec::new(),
+            unbounded_switches: Vec::new(),
         }
     }
 
@@ -201,6 +207,8 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            call_returns: Vec::new(),
+            unbounded_switches: Vec::new(),
         };
         program.functions[0].instructions[0].strings = vec!["= \"Error: \"".into()];
 
@@ -306,6 +314,8 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            call_returns: Vec::new(),
+            unbounded_switches: Vec::new(),
         };
         let target = |thunks: &[u64]| {
             program.import_target(&Import {

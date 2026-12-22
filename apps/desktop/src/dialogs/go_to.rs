@@ -262,6 +262,8 @@ mod tests {
             }]),
             sha256: [0; 32],
             start: None,
+            call_returns: Vec::new(),
+            unbounded_switches: Vec::new(),
         };
 
         let found: Vec<_> = matching_imports(&program, "STR")
@@ -293,6 +295,8 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            call_returns: Vec::new(),
+            unbounded_switches: Vec::new(),
         };
         cx.update(|cx| {
             gpui_kit::init(cx);

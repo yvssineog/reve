@@ -38,6 +38,11 @@ struct ParamInit {
   std::string name;
 };
 
+struct SwitchInit {
+  uint64_t jump = 0;
+  std::vector<uint64_t> cases;
+};
+
 struct FuncInit {
   uint64_t entry = 0;
   uint8_t flags = 0;
@@ -45,6 +50,10 @@ struct FuncInit {
   std::string name;
   std::string ret_type;
   std::vector<ParamInit> params;
+  /// Calls and jumps to other functions after which this function is over.
+  std::vector<uint64_t> call_returns;
+  /// Switches whose jump table has no size the decompiler could find.
+  std::vector<SwitchInit> unbounded_switches;
 };
 
 struct GlobalInit {
@@ -131,6 +140,12 @@ public:
           if (!readString(param.ty) || !readString(param.name)) return false;
         }
       }
+      uint32_t num_switches = 0;
+      if (!readAddresses(fn.call_returns) || !readU32(num_switches)) return false;
+      fn.unbounded_switches.resize(num_switches);
+      for (auto &sw : fn.unbounded_switches) {
+        if (!readU64(sw.jump) || !readAddresses(sw.cases)) return false;
+      }
     }
 
     uint32_t num_globals = 0;
@@ -151,6 +166,16 @@ public:
   }
 
 private:
+  bool readAddresses(std::vector<uint64_t> &out) {
+    uint32_t count = 0;
+    if (!readU32(count)) return false;
+    out.resize(count);
+    for (auto &address : out) {
+      if (!readU64(address)) return false;
+    }
+    return true;
+  }
+
   bool readExact(void *buf, size_t n) {
     if (n == 0) return true;
     std::cin.read(reinterpret_cast<char *>(buf), static_cast<std::streamsize>(n));

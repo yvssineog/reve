@@ -490,6 +490,8 @@ mod tests {
             imports: reve_model::Imports::default(),
             sha256: [0; 32],
             start: None,
+            call_returns: Vec::new(),
+            unbounded_switches: Vec::new(),
         };
         let change = |name: &str, entry| FunctionChange {
             entry: Address(entry),

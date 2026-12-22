@@ -1,8 +1,10 @@
+pub(crate) mod analyzed_function;
 pub(crate) mod constants;
 pub(crate) mod control_flow;
 pub(crate) mod decoded_function;
 pub(crate) mod discovery;
 mod libc;
+pub(crate) mod noreturn;
 pub(crate) mod ownership;
 pub(crate) mod references;
 pub(crate) mod signatures;
@@ -10,6 +12,7 @@ mod stack_frame;
 pub(crate) mod start;
 pub(crate) mod strings;
 pub(crate) mod switches;
+pub(crate) mod uncovered;
 
 use crate::elf::DiscoveredFunction;
 

@@ -6,10 +6,12 @@ use reve_model::Address;
 
 use crate::{
     elf::{DiscoveredFunction, ElfImage, Symbol, default_function_name},
-    passes::{in_ranges, sized_ranges},
+    passes::{in_ranges, noreturn::Noreturn, sized_ranges},
     symbols::Demangler,
-    x86::noreturn::NoreturnTable,
 };
+
+/// Each round can shorten functions whose size is unknown, which can show more dead calls.
+const MAX_NORETURN_ROUNDS: usize = 4;
 
 #[derive(Default)]
 struct RegionFlows {
@@ -89,12 +91,32 @@ impl<'a> FunctionDiscoverer<'a> {
         Self { elf }
     }
 
-    pub(crate) fn discover(&self) -> (BTreeMap<Address, DiscoveredFunction>, BTreeSet<Address>) {
+    /// Finds the functions that metadata names and calls reach, along with those at `entries`.
+    pub(crate) fn discover(
+        &self,
+        entries: &BTreeSet<Address>,
+    ) -> (BTreeMap<Address, DiscoveredFunction>, Noreturn) {
         let cold_addresses = self.cold_addresses();
-        let mut functions = self.seed_functions(&cold_addresses);
-        let noreturn = NoreturnTable::collect_entries(&functions);
+        let mut seeds = self.seed_functions(&cold_addresses);
+        for &entry in entries {
+            seeds
+                .entry(entry)
+                .or_insert_with(|| Self::unnamed_function(entry));
+        }
+        let mut noreturn = Noreturn::named(&seeds);
+        for _ in 0..MAX_NORETURN_ROUNDS {
+            let mut functions = seeds.clone();
+            self.expand_calls_and_shared_returns(&mut functions, &cold_addresses, &noreturn);
+            let found = Noreturn::from_code(self.elf, &functions);
+            // Only a function without a size grows into what follows a call that never returns.
+            let settled = found == noreturn || functions.values().all(|f| f.size > 0);
+            noreturn = found;
+            if settled {
+                return (functions, noreturn);
+            }
+        }
+        let mut functions = seeds;
         self.expand_calls_and_shared_returns(&mut functions, &cold_addresses, &noreturn);
-        let noreturn = NoreturnTable::collect_entries(&functions);
         (functions, noreturn)
     }
 
@@ -316,7 +338,7 @@ impl<'a> FunctionDiscoverer<'a> {
         &self,
         functions: &mut BTreeMap<Address, DiscoveredFunction>,
         cold_addresses: &BTreeSet<Address>,
-        noreturn: &BTreeSet<Address>,
+        noreturn: &Noreturn,
     ) {
         let mut scanned_entries = BTreeSet::new();
         let mut cond_jump_targets = BTreeSet::new();
@@ -419,7 +441,7 @@ impl<'a> FunctionDiscoverer<'a> {
         entry: Address,
         size: u64,
         sorted_entries: &[Address],
-        noreturn: &BTreeSet<Address>,
+        noreturn: &Noreturn,
     ) -> RegionFlows {
         let Some(seg) = self.elf.segment_at(entry.0) else {
             return RegionFlows::default();
@@ -473,8 +495,7 @@ impl<'a> FunctionDiscoverer<'a> {
                     break;
                 }
                 let stop = scanner.record(&instr);
-                let is_noreturn_call = instr.flow_control() == FlowControl::Call
-                    && noreturn.contains(&Address(instr.near_branch_target()));
+                let is_noreturn_call = noreturn.is_dead_call(&instr);
                 if !stop && !is_noreturn_call {
                     scanner.flows.fallthroughs.push(Address(instr.next_ip()));
                 }
@@ -524,8 +545,7 @@ impl<'a> FunctionDiscoverer<'a> {
                 }
                 scanner.seen.insert(ip);
                 let stop = scanner.record(&instr);
-                let is_noreturn_call = instr.flow_control() == FlowControl::Call
-                    && noreturn.contains(&Address(instr.near_branch_target()));
+                let is_noreturn_call = noreturn.is_dead_call(&instr);
                 if stop || is_noreturn_call {
                     break;
                 }
@@ -621,7 +641,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (functions, _) = FunctionDiscoverer::new(&elf).discover();
+        let (functions, _) = FunctionDiscoverer::new(&elf).discover(&BTreeSet::new());
 
         assert!(functions.contains_key(&Address(0x1000)));
     }
