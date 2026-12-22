@@ -208,27 +208,34 @@ impl<'a> FunctionDiscoverer<'a> {
     }
 
     fn seed_entry_and_init_arrays(&self, by_entry: &mut BTreeMap<Address, DiscoveredFunction>) {
-        let mut extra_entries: Vec<(Address, Option<&str>)> =
-            vec![(self.elf.entry_point, Some("_start"))];
+        // Names Ghidra gives entry points no symbol names. All but the first need a dynamic table.
+        let is_dynamic = self.elf.sections.iter().any(|sec| sec.name == ".dynamic");
+        let named = |name: String| is_dynamic.then_some(name);
+        let mut extra_entries = vec![(self.elf.entry_point, Some("entry".to_owned()))];
         for sec in &self.elf.sections {
-            match sec.name.as_str() {
-                ".init" => extra_entries.push((Address(sec.vaddr), Some("_init"))),
-                ".fini" => extra_entries.push((Address(sec.vaddr), Some("_fini"))),
-                ".init_array" | ".fini_array" => {
-                    for &chunk in sec.data.as_chunks::<8>().0 {
-                        let ptr = u64::from_le_bytes(chunk);
-                        if ptr != 0 && self.elf.segment_exec(ptr) {
-                            extra_entries.push((Address(ptr), None));
-                        }
-                    }
+            let array = match sec.name.as_str() {
+                ".init" => {
+                    extra_entries.push((Address(sec.vaddr), named("_DT_INIT".into())));
+                    continue;
                 }
-                _ => {}
+                ".fini" => {
+                    extra_entries.push((Address(sec.vaddr), named("_DT_FINI".into())));
+                    continue;
+                }
+                ".preinit_array" => "_PREINIT_",
+                ".init_array" => "_INIT_",
+                ".fini_array" => "_FINI_",
+                _ => continue,
+            };
+            for (index, &chunk) in sec.data.as_chunks::<8>().0.iter().enumerate() {
+                extra_entries.push((
+                    Address(u64::from_le_bytes(chunk)),
+                    named(format!("{array}{index}")),
+                ));
             }
         }
         for &target in &self.elf.irelative_targets {
-            if self.elf.segment_exec(target.0) {
-                extra_entries.push((target, None));
-            }
+            extra_entries.push((target, None));
         }
 
         let label_names: HashMap<Address, &Symbol> = self
@@ -243,7 +250,7 @@ impl<'a> FunctionDiscoverer<'a> {
             if !self.elf.segment_exec(entry.0) {
                 continue;
             }
-            by_entry.entry(entry).or_insert_with(|| {
+            let function = by_entry.entry(entry).or_insert_with(|| {
                 if let Some(sym) = label_names.get(&entry) {
                     let (namespace, name, raw_name) = Self::symbol_parts(sym);
                     DiscoveredFunction {
@@ -259,9 +266,7 @@ impl<'a> FunctionDiscoverer<'a> {
                     DiscoveredFunction {
                         entry,
                         size: 0,
-                        name: fallback
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| default_function_name(entry)),
+                        name: default_function_name(entry),
                         raw_name: None,
                         namespace: Vec::new(),
                         demangled: None,
@@ -269,6 +274,12 @@ impl<'a> FunctionDiscoverer<'a> {
                     }
                 }
             });
+            if let Some(fallback) = fallback
+                && !label_names.contains_key(&entry)
+                && function.name == default_function_name(entry)
+            {
+                function.name = fallback;
+            }
         }
 
         for func in by_entry.values_mut() {

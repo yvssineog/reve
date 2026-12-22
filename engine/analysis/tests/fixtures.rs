@@ -314,3 +314,26 @@ fn stripped_pie_has_the_same_function_entries() {
     assert!(expected.insert(MIX_COLD));
     assert_eq!(entries("sample-pie-stripped"), expected);
 }
+
+#[test]
+fn stripped_pie_entry_points_are_named_as_ghidra_names_them() {
+    let program = analyze(&fixture("sample-pie-stripped"));
+
+    let names: Vec<(&str, u64)> = program
+        .functions
+        .iter()
+        .filter(|f| f.namespace.is_empty() && !f.name.starts_with("FUN_"))
+        .map(|f| (f.name.as_str(), f.entry.0))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("_DT_INIT", 0x101000),
+            ("_INIT_1", 0x1010b0),
+            ("entry", 0x101130),
+            ("_FINI_0", 0x1011d0),
+            ("_INIT_0", 0x101210),
+            ("_DT_FINI", 0x1012c8),
+        ]
+    );
+}
