@@ -572,6 +572,19 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_file_menu_stays_put_when_a_binary_opens(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        let file = |cx: &TestAppContext| {
+            let mut window = VisualTestContext::from_window(app.0, cx);
+            window.run_until_parked();
+            window.debug_bounds("File").unwrap().origin
+        };
+        let home = file(cx);
+        analyze(cx, &app, "first");
+        assert_eq!(file(cx), home);
+    }
+
+    #[gpui::test]
     fn presses_outside_the_symbol_tree_leave_the_keys_with_the_listing(cx: &mut TestAppContext) {
         let app = launch(cx);
         let doc = analyze(cx, &app, "first");

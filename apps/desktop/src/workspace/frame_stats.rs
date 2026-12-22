@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::theme::ThemeColors;
-use crate::workspace::file_menu::TITLE_BAR_HEIGHT;
+use crate::workspace::header::TITLE_BAR_HEIGHT;
 
 const FRAME_BUDGET: Duration = Duration::from_micros(8_333);
 const SAMPLE_WINDOW: Duration = Duration::from_secs(1);

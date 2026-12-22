@@ -10,16 +10,6 @@ use crate::app::actions::{
 use crate::app::commands;
 use crate::app::recent::{RecentFile, RecentStore};
 
-pub const TITLE_BAR_HEIGHT: Pixels = px(42.);
-
-pub fn left_inset() -> Pixels {
-    if cfg!(target_os = "macos") {
-        px(78.)
-    } else {
-        px(0.)
-    }
-}
-
 pub fn button(cx: &App) -> impl IntoElement {
     let ink = cx.theme().foreground;
     Button::new("file-menu")

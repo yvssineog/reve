@@ -4,7 +4,7 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -14,7 +14,7 @@ use crate::app::commands;
 use crate::app::recent::{self, RecentFile};
 use crate::app::theme::{ThemeColors, key_badge};
 use crate::home::AnimatedLogo;
-use crate::workspace::file_menu::{self, TITLE_BAR_HEIGHT};
+use crate::workspace::header::{self, TITLE_BAR_HEIGHT};
 
 const OPEN: OpenBinary = OpenBinary {
     in_new_window: false,
@@ -106,17 +106,9 @@ fn frame(content: impl IntoElement, window: &Window, cx: &App) -> Div {
         .relative()
         .bg(theme.background)
         .child(
-            TitleBar::new()
-                .h(TITLE_BAR_HEIGHT)
+            header::title_bar([], cx)
                 .bg(theme.background)
-                .border_color(transparent_black())
-                .child(
-                    h_flex()
-                        .ml(file_menu::left_inset())
-                        .px_1p5()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(file_menu::button(cx)),
-                ),
+                .border_color(transparent_black()),
         )
         .child(
             div().flex_1().min_h_0().overflow_y_scrollbar().child(
