@@ -14,6 +14,7 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 
+use crate::app::actions::{Comment, RenameFunction, ShowReferences, ToggleBookmark};
 use crate::app::assets::AppAssets;
 use crate::app::theme::ThemeColors;
 
@@ -78,8 +79,30 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("left", SelectLeft, Some("Pane && !Input")),
         KeyBinding::new("right", SelectRight, Some("Pane && !Input")),
         KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
-        KeyBinding::new("escape", Cancel, Some(CONTEXT)),
+        // Only while typing: elsewhere the key belongs to the command that names it.
+        KeyBinding::new("escape", Cancel, Some("Pane > Input")),
     ]);
+}
+
+/// Moves the cursor to the row picked in `pane` before a command that acts on the cursor runs.
+pub fn act_on_pick<P: 'static>(
+    pane: Div,
+    go_to_pick: impl Fn(&mut P, &mut Context<P>) + Clone + 'static,
+    cx: &Context<P>,
+) -> Div {
+    fn first<P: 'static, A: Action>(
+        go_to_pick: impl Fn(&mut P, &mut Context<P>) + 'static,
+        cx: &Context<P>,
+    ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+        cx.listener(move |pane, _: &A, _, cx| {
+            go_to_pick(pane, cx);
+            cx.propagate();
+        })
+    }
+    pane.on_action(first::<P, RenameFunction>(go_to_pick.clone(), cx))
+        .on_action(first::<P, Comment>(go_to_pick.clone(), cx))
+        .on_action(first::<P, ToggleBookmark>(go_to_pick.clone(), cx))
+        .on_action(first::<P, ShowReferences>(go_to_pick, cx))
 }
 
 /// The inset that keeps a row's end clear of the scrollbar drawn over it.

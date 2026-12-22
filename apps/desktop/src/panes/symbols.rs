@@ -143,6 +143,13 @@ impl SymbolsPane {
         leaf.filter(|leaf| leaf.address().is_some())
     }
 
+    fn go_to_pick(&mut self, cx: &mut Context<Self>) {
+        let picked = self.selected_leaf(cx).and_then(SymbolLeaf::address);
+        if let Some(to) = picked.filter(|&to| to != self.current) {
+            self.document.update(cx, |doc, cx| doc.go_to(to, cx));
+        }
+    }
+
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(item) = self.tree.read(cx).selected_item() {
             cx.write_to_clipboard(ClipboardItem::new_string(item.label.to_string()));
@@ -254,7 +261,7 @@ impl Render for SymbolsPane {
             .list_style(StyleRefinement::default().flex_grow_1().size_full())
             .relative()
             .size_full();
-        div()
+        panes::act_on_pick(div(), Self::go_to_pick, cx)
             .id("symbols")
             .size_full()
             .key_context(panes::CONTEXT)

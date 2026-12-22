@@ -213,15 +213,32 @@ impl Table {
                 }
             })
         };
-        let confirm = {
+        let jump = {
             let (document, picked) = (self.document.clone(), self.picked.clone());
+            move |pane: &P, cx: &mut Context<P>| {
+                let Some((ix, Row { to: Some(to), .. })) = selected_row(pane, cx) else {
+                    return false;
+                };
+                picked.set(Some((to, ix)));
+                document.update(cx, |doc, cx| doc.go_to(to, cx));
+                true
+            }
+        };
+        let confirm = {
+            let jump = jump.clone();
             cx.listener(move |pane, _: &Confirm, window, cx| {
-                if let Some((ix, Row { to: Some(to), .. })) = selected_row(pane, cx) {
-                    picked.set(Some((to, ix)));
-                    document.update(cx, |doc, cx| doc.go_to(to, cx));
+                if jump(pane, cx) {
                     window.dispatch_action(GoToListing.boxed_clone(), cx);
                 }
             })
+        };
+        let go_to_pick = {
+            let picked = self.picked.clone();
+            move |pane: &mut P, cx: &mut Context<P>| {
+                if picked.get().is_some_and(|(at, _)| at == cursor) {
+                    jump(pane, cx);
+                }
+            }
         };
         let step = {
             let (picked, scroll) = (self.picked.clone(), self.scroll.clone());
@@ -237,7 +254,7 @@ impl Table {
             .track_scroll(&self.scroll)
             .size_full()
             .pb_10();
-        self.frame()
+        panes::act_on_pick(self.frame(), go_to_pick, cx)
             .on_action(copy)
             .on_action(copy_address)
             .on_action(confirm)

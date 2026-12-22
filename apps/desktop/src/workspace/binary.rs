@@ -396,6 +396,7 @@ impl Render for BinaryView {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::time::Duration;
 
     use gpui_kit::component::input::Copy;
     use gpui_kit::{
@@ -530,6 +531,26 @@ mod tests {
             ("References", 0x1020),
             "a call to a register"
         );
+    }
+
+    #[gpui::test]
+    fn commands_act_on_the_row_the_keys_picked(cx: &mut TestAppContext) {
+        let shown = show(cx, testing::calling_program(), FakeSession::new(Vec::new()));
+        let doc = document(cx, &shown);
+        let mut cursor_after = |keys: &str| {
+            cx.simulate_keystrokes(shown.0, keys);
+            cx.read(|cx| doc.read(cx).address().0)
+        };
+
+        assert_eq!(cursor_after("j tab tab x"), 0x1004, "nothing was picked");
+        assert_eq!(cursor_after("escape k tab tab left down x"), 0x1010);
+        assert_eq!(cursor_after("escape"), 0x1010);
+        assert_eq!(references(cx, &shown).as_deref(), Some("to helper"));
+
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.simulate_keystrokes(shown.0, "shift-tab up x");
+        let cursor = cx.read(|cx| doc.read(cx).address().0);
+        assert_eq!(cursor, 0x1020, "dispatch, above helper in the tree");
     }
 
     #[gpui::test]
