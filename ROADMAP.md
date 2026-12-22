@@ -6,6 +6,7 @@ What to build next, in order. Take the top open item of a section, open a pull r
 
 - [ ] **A download that runs.** Trying rêve today needs Rust, Python, a C++ toolchain and a long build. Sign and notarize the bundle `scripts/install_macos.sh` makes, and publish it from a tagged GitHub release.
   Done when a Mac with no developer tools downloads rêve, opens it without a warning and decompiles an ELF.
+- [ ] **Retake the product shots.** `brand/screenshot.webp`, `brand/window.webp` and `brand/og.png` date from before References, Bookmarks and the fixed columns. `apps/website/src/lib/program.ts` transcribes them, so update it too.
 - [ ] **Strings and data references.** `BinaryAnalyzer::analyze_image` drops every reference whose target is not code, so nothing can answer "who uses this string?". Keep them, then add a Strings tab on the shared table.
   Done when picking a string lists the instructions that use it.
 - [ ] **Fix the known analysis bugs.** Each has a reproduction and a location.
@@ -32,4 +33,5 @@ What to build next, in order. Take the top open item of a section, open a pull r
 - [ ] Names and prototypes from DWARF. `gimli` is already a dependency.
 - [ ] Windows. The decompiler worker is not built there, so the app starts but cannot open a binary.
 - [ ] Windows PE files.
+- [ ] Split `loader.rs`, `constants.rs`, `discovery.rs` and `signatures.rs` in `engine/analysis`, which are over the 400 lines [CONVENTIONS.md](CONVENTIONS.md) allows.
 - [ ] `object`, `gimli` and `cpp_demangle` major upgrades, which need code changes in `engine/analysis/src/elf`.
