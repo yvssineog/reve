@@ -108,6 +108,11 @@ impl Document {
         &self.program
     }
 
+    /// Every instruction in address order, with the indexes of its function and of itself in there.
+    pub fn addresses(&self) -> &[(Address, usize, usize)] {
+        &self.addresses
+    }
+
     pub fn session(&self) -> &Entity<SessionController> {
         &self.session
     }
@@ -326,7 +331,7 @@ impl Document {
             .collect()
     }
 
-    fn build_address_index(program: &Program) -> Vec<(Address, usize, usize)> {
+    pub fn build_address_index(program: &Program) -> Vec<(Address, usize, usize)> {
         let mut addresses = Vec::new();
         for (f_ix, func) in program.functions.iter().enumerate() {
             for (i_ix, insn) in func.instructions.iter().enumerate() {

@@ -13,45 +13,36 @@ pub enum ListingRow {
 
 pub struct ListingLayout {
     rows: Vec<ListingRow>,
-    instructions: Vec<usize>,
-    addresses: Vec<(Address, usize)>,
+    /// The address and the row of each instruction; both only go up.
+    instructions: Vec<(Address, usize)>,
 }
 
 impl ListingLayout {
-    pub fn build(program: &Program) -> Self {
+    /// Lays out `code`: every instruction in address order, with the indexes that find it in `program`.
+    pub fn build(program: &Program, code: &[(Address, usize, usize)]) -> Self {
         let mut rows = Vec::new();
-        for (ix, function) in program.functions.iter().enumerate() {
-            if ix > 0 {
+        let mut instructions = Vec::with_capacity(code.len());
+        let mut follows = None;
+        for &(address, f_ix, i_ix) in code {
+            let function = &program.functions[f_ix];
+            if follows.is_some_and(|follows| follows != (f_ix, address)) {
                 rows.push(ListingRow::Gap);
             }
-            if function.plate.is_some() {
-                rows.push(ListingRow::Plate(ix));
-            }
-            if function.signature.is_some() {
-                rows.push(ListingRow::Signature(ix));
-            }
-            rows.push(ListingRow::Label(ix));
-            rows.extend((0..function.instructions.len()).map(|insn| ListingRow::Code(ix, insn)));
-        }
-
-        let mut addresses: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, row)| match *row {
-                ListingRow::Code(f_ix, i_ix) => {
-                    Some((program.functions[f_ix].instructions[i_ix].address, ix))
+            if address == function.entry {
+                if function.plate.is_some() {
+                    rows.push(ListingRow::Plate(f_ix));
                 }
-                _ => None,
-            })
-            .collect();
-        let instructions = addresses.iter().map(|&(_, row)| row).collect();
-        addresses.sort_unstable();
-
-        Self {
-            rows,
-            instructions,
-            addresses,
+                if function.signature.is_some() {
+                    rows.push(ListingRow::Signature(f_ix));
+                }
+                rows.push(ListingRow::Label(f_ix));
+            }
+            instructions.push((address, rows.len()));
+            rows.push(ListingRow::Code(f_ix, i_ix));
+            let size = u64::from(function.instructions[i_ix].size);
+            follows = Some((f_ix, Address(address.0.wrapping_add(size))));
         }
+        Self { rows, instructions }
     }
 
     pub fn rows(&self) -> &[ListingRow] {
@@ -60,29 +51,25 @@ impl ListingLayout {
 
     /// The row of the instruction at `address`, else of the next one, else of the first.
     pub fn cursor_row(&self, address: Address) -> usize {
-        let ix = self.addresses.partition_point(|&(at, _)| at < address);
-        match self.addresses.get(ix) {
-            Some(&(_, row)) => row,
-            None => self.instructions.first().copied().unwrap_or(0),
-        }
+        let ix = self.instructions.partition_point(|&(at, _)| at < address);
+        let found = self.instructions.get(ix).or(self.instructions.first());
+        found.map_or(0, |&(_, row)| row)
     }
 
     pub fn step_from(&self, row: usize, by: isize) -> usize {
-        if self.instructions.is_empty() {
-            return 0;
-        }
-        let at = self.instructions.binary_search(&row).unwrap_or(0);
-        let next = at
-            .saturating_add_signed(by)
-            .min(self.instructions.len() - 1);
-        self.instructions[next]
+        let at = self
+            .instructions
+            .binary_search_by_key(&row, |&(_, row)| row);
+        let last = self.instructions.len().saturating_sub(1);
+        let to = at.unwrap_or(0).saturating_add_signed(by).min(last);
+        self.instructions.get(to).map_or(0, |&(_, row)| row)
     }
 
-    pub fn instruction_address(&self, program: &Program, row: usize) -> Option<Address> {
-        let ListingRow::Code(f_ix, i_ix) = *self.rows.get(row)? else {
-            return None;
-        };
-        Some(program.functions[f_ix].instructions[i_ix].address)
+    pub fn instruction_address(&self, row: usize) -> Option<Address> {
+        let at = self
+            .instructions
+            .binary_search_by_key(&row, |&(_, row)| row);
+        Some(self.instructions[at.ok()?].0)
     }
 
     pub fn visible_entries(&self, program: &Program, range: Range<usize>) -> Vec<Address> {
@@ -106,7 +93,7 @@ mod tests {
     };
 
     use super::{ListingLayout, ListingRow};
-    use crate::state::format;
+    use crate::state::{Document, format};
 
     fn function(name: &str, entry: u64, count: usize) -> Function {
         let instructions = (0..count)
@@ -149,18 +136,65 @@ mod tests {
         }
     }
 
+    fn build(program: &Program) -> ListingLayout {
+        ListingLayout::build(program, &Document::build_address_index(program))
+    }
+
     #[test]
     fn split_functions_find_every_instruction() {
         let mut program = demo_program();
         program.functions[0].instructions[2].address = Address(0x1030);
-        let layout = ListingLayout::build(&program);
-        for &(address, row) in &layout.addresses {
+        let layout = build(&program);
+        assert_eq!(
+            layout.instructions,
+            [
+                (Address(0x1000), 1),
+                (Address(0x1004), 2),
+                (Address(0x1010), 5),
+                (Address(0x1014), 6),
+                (Address(0x1020), 9),
+                (Address(0x1030), 11),
+            ]
+        );
+        for &(address, row) in &layout.instructions {
             assert_eq!(layout.cursor_row(address), row, "{:x}", address.0);
+            assert_eq!(layout.instruction_address(row), Some(address));
         }
-        assert_eq!(layout.instructions, [1, 2, 3, 6, 7, 10]);
+        assert_eq!(layout.instruction_address(0), None);
         assert_eq!(layout.cursor_row(Address(0x1002)), 2);
-        assert_eq!(layout.cursor_row(Address(0x1008)), 6);
+        assert_eq!(layout.cursor_row(Address(0x1008)), 5);
         assert_eq!(layout.cursor_row(Address(0x1031)), 1);
+        assert_eq!(layout.step_from(2, 1), 5);
+        assert_eq!(layout.step_from(9, 5), 11);
+        assert_eq!(layout.step_from(5, -9), 1);
+    }
+
+    #[test]
+    fn a_function_is_headed_at_its_entry_and_not_at_a_cold_block_below_it() {
+        use ListingRow::*;
+        let mut program = demo_program();
+        let cold = function("dispatch", 0x0ff0, 1).instructions;
+        program.functions[2].instructions.splice(0..0, cold);
+        program.functions[2].plate = Some("dispatch".into());
+        assert_eq!(
+            build(&program).rows(),
+            [
+                Code(2, 0),
+                Gap,
+                Label(0),
+                Code(0, 0),
+                Code(0, 1),
+                Code(0, 2),
+                Gap,
+                Label(1),
+                Code(1, 0),
+                Code(1, 1),
+                Gap,
+                Plate(2),
+                Label(2),
+                Code(2, 1),
+            ]
+        );
     }
 
     #[test]
@@ -174,7 +208,7 @@ mod tests {
             convention: None,
             parameters: None,
         });
-        let layout = ListingLayout::build(&program);
+        let layout = build(&program);
         assert_eq!(
             layout.rows()[4..8],
             [
@@ -190,7 +224,7 @@ mod tests {
                 lines: Vec::new(),
             });
         }
-        assert_eq!(ListingLayout::build(&program).rows(), layout.rows());
+        assert_eq!(build(&program).rows(), layout.rows());
         assert_eq!(format::signature(&program.functions[0]), "");
     }
 }

@@ -63,7 +63,7 @@ impl ListingPane {
     pub fn new(document: Entity<Document>, focus: FocusHandle, cx: &mut Context<Self>) -> Self {
         let (layout, cursor_row) = {
             let doc = document.read(cx);
-            let layout = ListingLayout::build(doc.program());
+            let layout = ListingLayout::build(doc.program(), doc.addresses());
             let cursor_row = layout.cursor_row(doc.address());
             (layout, cursor_row)
         };
@@ -97,7 +97,7 @@ impl ListingPane {
                 self.scroll.scroll_to_item(row, strategy);
             }
             DocumentEvent::FunctionsRenamed => {
-                self.layout = ListingLayout::build(doc.program());
+                self.layout = ListingLayout::build(doc.program(), doc.addresses());
                 self.cursor_row = self.layout.cursor_row(doc.address());
             }
             DocumentEvent::AnnotationsChanged => {}
@@ -130,10 +130,7 @@ impl ListingPane {
     }
 
     fn move_cursor_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        let address = self
-            .layout
-            .instruction_address(self.document.read(cx).program(), row);
-        if let Some(address) = address {
+        if let Some(address) = self.layout.instruction_address(row) {
             self.document.update(cx, |doc, cx| doc.move_to(address, cx));
         }
     }
