@@ -5,9 +5,7 @@ use reve_model::{Address, Reference, Site};
 use crate::app::theme::ThemeColors;
 use crate::panes;
 use crate::panes::table::{Column, Row, Table, cell};
-use crate::state::document::CHAR_WIDTH;
-use crate::state::format::CodeFormatter;
-use crate::state::{Document, DocumentEvent};
+use crate::state::{Document, DocumentEvent, format};
 
 const LOCATION_HEADING: &str = "From Location";
 
@@ -69,7 +67,7 @@ impl ReferencesPane {
         let at = code.map(|(_, instruction)| instruction.address);
         Row {
             cells: [
-                cell(CodeFormatter::site_text(reference.from), colors.fg_3),
+                cell(format::site_text(reference.from), colors.fg_3),
                 cell(function.to_owned(), colors.function_name(function)),
                 h_flex()
                     .gap_2()
@@ -97,10 +95,10 @@ impl Render for ReferencesPane {
             return panes::note(format!("No references to {target}"), cx);
         };
         // Rows are sorted by location, so the last one is the widest.
-        let widest = CodeFormatter::site_text(last.from).len();
+        let widest = format::site_text(last.from).len();
         let widest = widest.max(LOCATION_HEADING.len());
         let columns = [
-            Column::new(LOCATION_HEADING, CHAR_WIDTH * (widest + 2) as f32),
+            Column::chars(LOCATION_HEADING, widest),
             Column::new("Function", px(220.)),
             Column::new("Code Unit", px(280.)),
             Column::new("Ref Type", None),

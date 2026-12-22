@@ -3,7 +3,7 @@ use reve_model::{Address, Decompilation};
 
 use crate::app::theme::ThemeColors;
 use crate::panes::table::{Column, Row, Table, cell};
-use crate::state::{Document, DocumentEvent};
+use crate::state::{Document, DocumentEvent, InView};
 
 pub struct FunctionsPane {
     document: Entity<Document>,
@@ -53,7 +53,7 @@ impl FunctionsPane {
             let functions = &doc.program().functions;
             let shown = &functions[self.table.visible_rows(functions.len())];
             let entries = shown.iter().map(|function| function.entry);
-            doc.set_functions_view(entries.collect());
+            doc.set_in_view(InView::ByName, entries.collect());
         });
     }
 
@@ -82,7 +82,7 @@ impl Render for FunctionsPane {
         let doc = self.document.read(cx);
         let columns = [
             Column::new("Name", px(220.)),
-            Column::new("Location", doc.address_width()),
+            Column::chars("Location", doc.digits()),
             Column::new("Signature", None),
             Column::new("Size", px(48.)).right(),
         ];

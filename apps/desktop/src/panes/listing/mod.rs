@@ -1,5 +1,7 @@
-pub mod comment_editor;
-pub mod layout;
+mod columns;
+mod comment_editor;
+mod layout;
+mod xrefs;
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -10,18 +12,17 @@ use gpui_kit::base::actions::{
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, StyledExt as _, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_model::Instruction;
+use reve_model::{Function, Instruction};
 
 use crate::app::notice;
 use crate::app::theme::ThemeColors;
+use crate::panes::listing::columns::{CodeColumns, EOL_GAP};
 use crate::panes::listing::comment_editor::CommentEditor;
 use crate::panes::listing::layout::{ListingLayout, ListingRow};
-use crate::panes::{self, GUTTER, ROW_HEIGHT};
-use crate::state::document::CHAR_WIDTH;
-use crate::state::format::{CodeColumns, CodeFormatter, EOL_GAP, XrefSummary};
-use crate::state::{Document, DocumentEvent, EditOutcome};
+use crate::panes::listing::xrefs::XrefSummary;
+use crate::panes::{self, CHAR_WIDTH, GUTTER, ROW_HEIGHT};
+use crate::state::{Document, DocumentEvent, EditOutcome, InView, format};
 
 const CONTEXT: &str = "Code";
 const KEYS_CONTEXT: &str = "Code && !Input";
@@ -35,6 +36,7 @@ actions!(listing, [HalfPageDown, HalfPageUp, Comment]);
 
 pub struct ListingPane {
     document: Entity<Document>,
+    focus: FocusHandle,
     layout: ListingLayout,
     cursor_row: usize,
     comment: Option<CommentEditor>,
@@ -59,7 +61,7 @@ impl ListingPane {
         ]);
     }
 
-    pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
+    pub fn new(document: Entity<Document>, focus: FocusHandle, cx: &mut Context<Self>) -> Self {
         let (layout, cursor_row) = {
             let doc = document.read(cx);
             let layout = ListingLayout::build(doc.program());
@@ -71,6 +73,7 @@ impl ListingPane {
         let events = cx.subscribe(&document, Self::on_document_event);
         Self {
             document,
+            focus,
             layout,
             cursor_row,
             comment: None,
@@ -108,7 +111,7 @@ impl ListingPane {
         let range = panes::visible_range(&self.scroll, ROW_HEIGHT, self.layout.rows().len());
         self.document.update(cx, |doc, _| {
             let entries = self.layout.visible_entries(doc.program(), range);
-            doc.set_listing_view(entries);
+            doc.set_in_view(InView::AsCode, entries);
         });
     }
 
@@ -192,8 +195,7 @@ impl ListingPane {
 
     fn close_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.comment = None;
-        let focus = self.document.read(cx).focus_handle();
-        window.focus(&focus, cx);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -223,7 +225,7 @@ impl ListingPane {
         h_flex()
             .w_full()
             .h(ROW_HEIGHT)
-            .pl(GUTTER + doc.address_width() + CHAR_WIDTH * BYTES_COL as f32)
+            .pl(GUTTER + CHAR_WIDTH * (doc.digits() + 2 + BYTES_COL) as f32)
             .pr(panes::end_gutter())
             .truncate()
     }
@@ -245,50 +247,22 @@ impl ListingPane {
                 .into_any_element(),
             ListingRow::Plate(f_ix) => {
                 let text = program.functions[*f_ix].plate.as_deref();
-                line(text.map(CodeFormatter::plate).unwrap_or_default())
+                line(text.map(format::plate).unwrap_or_default())
             }
-            ListingRow::Signature(f_ix) => {
-                line(CodeFormatter::signature(&program.functions[*f_ix]))
-            }
+            ListingRow::Signature(f_ix) => line(format::signature(&program.functions[*f_ix])),
             ListingRow::Label(f_ix) => {
                 let function = &program.functions[*f_ix];
-                let XrefSummary { text, entries } = doc.xrefs(function.entry);
-                let document = self.document.downgrade();
+                let xrefs = XrefSummary::new(doc, function.entry);
                 self.heading(doc)
                     .gap_4()
                     .child(
                         div()
                             .flex_none()
                             .font_semibold()
-                            .text_color(doc.function_hue(function, colors))
-                            .child(CodeFormatter::simplify_templates(&function.name)),
+                            .text_color(function_hue(doc, function, colors))
+                            .child(format::simplify_templates(&function.name)),
                     )
-                    .when(!entries.is_empty(), |label| {
-                        let (pressable, targets): (Vec<_>, Vec<_>) = entries
-                            .iter()
-                            .filter_map(|entry| Some((entry.range.clone(), entry.target?)))
-                            .unzip();
-                        let hues = entries
-                            .into_iter()
-                            .map(|entry| (entry.range, CodeColumns::ink(colors.fg_3)));
-                        let xrefs = InteractiveText::new(
-                            ("xrefs", ix),
-                            StyledText::new(text).with_highlights(hues),
-                        )
-                        .on_click(pressable, move |n, _, cx| {
-                            document
-                                .update(cx, |doc, cx| doc.go_to(targets[n], cx))
-                                .ok();
-                        });
-                        label.child(
-                            div()
-                                .ml_auto()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(colors.fg_4)
-                                .child(xrefs),
-                        )
-                    })
+                    .children(xrefs.render(ix, self.document.downgrade(), colors))
                     .into_any_element()
             }
             ListingRow::Code(f_ix, i_ix) => {
@@ -308,8 +282,8 @@ impl ListingPane {
     ) -> AnyElement {
         let (operands, hue) = match doc.callee(instruction) {
             Some(function) => (
-                Cow::Owned(CodeFormatter::qualified_name(function)),
-                doc.function_hue(function, colors),
+                Cow::Owned(format::qualified_name(function)),
+                function_hue(doc, function, colors),
             ),
             None => (Cow::Borrowed(instruction.operands.as_str()), colors.fg),
         };
@@ -324,7 +298,7 @@ impl ListingPane {
         columns.push(&instruction.mnemonic, MNEMONIC_COL, colors.mnemonic);
         columns.push(&operands, OPERANDS_COL, hue);
         let field = self.comment.as_ref().filter(|c| c.row() == ix);
-        let beside = CodeFormatter::eol(&mut columns, instruction, field.is_some(), colors);
+        let beside = columns.push_remarks(instruction, field.is_some(), colors);
 
         let row = h_flex().id(ix).relative().w_full().h(ROW_HEIGHT).px(GUTTER);
         panes::pressable(row, ix == self.cursor_row, colors)
@@ -383,20 +357,13 @@ impl ListingPane {
     }
 }
 
-impl Focusable for ListingPane {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.document.read(cx).focus_handle()
-    }
-}
-
 impl Render for ListingPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.share_view(cx);
-        let focus = self.document.read(cx).focus_handle();
         panes::monospace(cx)
             .size_full()
             .key_context(CONTEXT)
-            .track_focus(&focus)
+            .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &SelectPageUp, _, cx| this.step(-PAGE_STEPS, cx)))
@@ -424,16 +391,28 @@ impl Render for ListingPane {
     }
 }
 
+fn function_hue(doc: &Document, function: &Function, colors: &ThemeColors) -> Hsla {
+    if doc.program().imports.is_import_thunk(function.entry) {
+        colors.external
+    } else {
+        colors.symbol
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::base::actions::Confirm;
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Context, Entity, ScrollStrategy, TestAppContext, Window,
     };
-    use reve_model::{Address, Changes, Edit, EditError, FunctionChange};
+    use reve_model::{
+        Address, Changes, Edit, EditError, Function, FunctionChange, Import, Imports, Library,
+        LibraryEntry,
+    };
 
-    use super::{Comment, ListingPane};
+    use super::{Comment, ListingPane, function_hue};
     use crate::app::notice;
+    use crate::app::theme::ThemeColors;
     use crate::state::Document;
     use crate::state::testing::{self, FakeSession};
 
@@ -446,7 +425,7 @@ mod tests {
                 gpui_kit::init(cx);
                 ListingPane::init(cx);
                 gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
-                    cx.new(|cx| ListingPane::new(document.clone(), cx))
+                    cx.new(|cx| ListingPane::new(document.clone(), cx.focus_handle(), cx))
                 })
             })
             .unwrap();
@@ -557,9 +536,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn calls_to_imports_use_external_hue(cx: &mut TestAppContext) {
+        let mut program = testing::calling_program();
+        program.functions.push(Function {
+            namespace: vec!["<EXTERNAL>".into()],
+            ..testing::function("strlen", 0x2000, 1)
+        });
+        program.imports = Imports::new(vec![Library {
+            name: "<EXTERNAL>".into(),
+            entries: vec![LibraryEntry::Import(Import {
+                name: "strlen".into(),
+                original: None,
+                thunks: vec![Address(0x2000), Address(0x3000)],
+            })],
+        }]);
+        cx.update(gpui_kit::init);
+        let doc = testing::open(cx, program);
+        cx.read(|cx| {
+            let colors = ThemeColors::of(cx);
+            let doc = doc.read(cx);
+            let functions = &doc.program().functions;
+            let call = |n| {
+                doc.callee(&functions[0].instructions[n])
+                    .map(|f| function_hue(doc, f, &colors))
+            };
+            assert_eq!(call(1), Some(colors.external));
+            assert_eq!(call(0), Some(colors.symbol));
+            assert_eq!(call(2), None);
+            assert_eq!(function_hue(doc, &functions[3], &colors), colors.external);
+        });
+    }
+
+    #[gpui::test]
     fn only_a_rename_rebuilds_the_layout(cx: &mut TestAppContext) {
         let document = testing::open(cx, testing::demo_program());
-        let pane = cx.update(|cx| cx.new(|cx| ListingPane::new(document.clone(), cx)));
+        let pane =
+            cx.update(|cx| cx.new(|cx| ListingPane::new(document.clone(), cx.focus_handle(), cx)));
         let rows = |cx: &TestAppContext| cx.read(|cx| pane.read(cx).layout.rows().as_ptr());
         let built = rows(cx);
 
@@ -586,7 +598,8 @@ mod tests {
     #[gpui::test]
     fn the_cursor_row_follows_the_document_with_its_scroll_strategy(cx: &mut TestAppContext) {
         let document = testing::open(cx, testing::demo_program());
-        let pane = cx.update(|cx| cx.new(|cx| ListingPane::new(document.clone(), cx)));
+        let pane =
+            cx.update(|cx| cx.new(|cx| ListingPane::new(document.clone(), cx.focus_handle(), cx)));
         let pending = |cx: &TestAppContext| {
             cx.read(|cx| {
                 let pane = pane.read(cx);

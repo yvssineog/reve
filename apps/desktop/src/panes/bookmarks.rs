@@ -66,7 +66,7 @@ impl Render for BookmarksPane {
             );
         }
         let columns = [
-            Column::new("Location", doc.address_width()),
+            Column::chars("Location", doc.digits()),
             Column::new("Function", px(220.)),
             Column::new("Instruction", px(280.)),
             Column::new("Comment", None),

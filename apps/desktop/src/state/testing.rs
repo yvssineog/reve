@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use reve_model::{
     Address, Changes, Decompilation, Edit, EditError, EngineSession, Function, FunctionChange,
-    Imports, Instruction, Line, Program, ProgramStream, References, Steer, Stopper, StreamOutcome,
-    Token, TokenKind,
+    Imports, Instruction, Line, Program, ProgramStream, Reference, ReferenceKind, References, Site,
+    Steer, Stopper, StreamOutcome, Token, TokenKind,
 };
 
 use crate::state::{Document, SessionController};
@@ -53,6 +53,50 @@ pub fn demo_program() -> Program {
         function("main", 0x1000, 2),
         function("helper", 0x1010, 2),
     ])
+}
+
+pub fn reference(from: u64, to: u64, kind: ReferenceKind) -> Reference {
+    Reference {
+        from: Site::Memory(Address(from)),
+        operand: 0,
+        to: Address(to),
+        kind,
+    }
+}
+
+/// `main` calls `helper` and an import, `helper` calls itself, `dispatch` calls through a register.
+pub fn calling_program() -> Program {
+    use ReferenceKind::*;
+    let with_code = |name, entry, code: &[(&str, &str)]| {
+        let mut function = function(name, entry, code.len() as u64);
+        for (instruction, &(mnemonic, operands)) in function.instructions.iter_mut().zip(code) {
+            instruction.mnemonic = mnemonic.into();
+            instruction.operands = operands.into();
+        }
+        function
+    };
+    Program {
+        references: References::new(vec![
+            reference(0x3000, 0x1010, Data),
+            reference(0x1000, 0x1010, UnconditionalCall),
+            Reference {
+                from: Site::EntryPoint,
+                ..reference(0, 0x1010, External)
+            },
+            reference(0x1004, 0x2000, UnconditionalCall),
+            reference(0x1014, 0x1010, UnconditionalCall),
+            reference(0x1020, 0x1010, ComputedCall),
+        ]),
+        ..program(vec![
+            with_code(
+                "main",
+                0x1000,
+                &[("bl", "0x1010"), ("bl", "0x2000"), ("ret", "")],
+            ),
+            with_code("helper", 0x1010, &[("mov", "x0, #0x1"), ("bl", "0x1010")]),
+            with_code("dispatch", 0x1020, &[("blr", "x8")]),
+        ])
+    }
 }
 
 pub fn decompiled(text: &str) -> Decompilation {

@@ -1,12 +1,12 @@
 use std::ops::Range;
 
-use gpui_kit::component::h_flex;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use reve_model::Address;
 
 use crate::app::theme::ThemeColors;
-use crate::panes::{self, GUTTER};
+use crate::panes::{self, CHAR_WIDTH, GUTTER};
 use crate::state::Document;
 
 const ROW_HEIGHT: Pixels = px(22.);
@@ -26,6 +26,11 @@ impl Column {
             width: width.into(),
             right: false,
         }
+    }
+
+    /// A column as wide as `count` characters and the gap after them.
+    pub fn chars(title: &'static str, count: usize) -> Self {
+        Self::new(title, CHAR_WIDTH * (count + 2) as f32)
     }
 
     pub fn right(self) -> Self {
@@ -110,10 +115,8 @@ impl Table {
             .track_scroll(&self.scroll)
             .size_full()
             .pb_10();
-        div()
+        v_flex()
             .size_full()
-            .flex()
-            .flex_col()
             .child(
                 line(headings)
                     .flex_none()

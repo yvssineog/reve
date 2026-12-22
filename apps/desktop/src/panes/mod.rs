@@ -16,6 +16,8 @@ use gpui_kit::*;
 use crate::app::assets::AppAssets;
 use crate::app::theme::ThemeColors;
 
+/// The advance of one character of the monospace panes.
+pub const CHAR_WIDTH: Pixels = px(7.2);
 pub const ROW_HEIGHT: Pixels = px(18.);
 pub const GUTTER: Pixels = px(12.);
 

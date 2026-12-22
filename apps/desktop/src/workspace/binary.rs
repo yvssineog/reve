@@ -9,7 +9,7 @@ use crate::app::actions::{
 };
 use crate::app::notice;
 use crate::app::theme::ThemeColors;
-use crate::dialogs::{GoToDialog, RenameDialog};
+use crate::dialogs::{RenameDialog, go_to};
 use crate::panes;
 use crate::panes::bookmarks::BookmarksPane;
 use crate::panes::decompile::DecompilePane;
@@ -60,6 +60,7 @@ impl Default for Layout {
 pub struct BinaryView {
     name: SharedString,
     document: Entity<Document>,
+    focus: FocusHandle,
     layout: Layout,
     symbols: Entity<SymbolsPane>,
     listing: Entity<ListingPane>,
@@ -75,6 +76,7 @@ impl BinaryView {
         name: SharedString,
         program: Program,
         mut session: Box<dyn EngineSession>,
+        focus: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -95,13 +97,14 @@ impl BinaryView {
         Self {
             name,
             layout: Layout::default(),
-            listing: cx.new(|cx| ListingPane::new(document.clone(), cx)),
+            listing: cx.new(|cx| ListingPane::new(document.clone(), focus.clone(), cx)),
             symbols: cx.new(|cx| SymbolsPane::new(document.clone(), cx)),
             decompile: cx.new(|cx| DecompilePane::new(document.clone(), cx)),
             functions: cx.new(|cx| FunctionsPane::new(document.clone(), cx)),
             references: cx.new(|cx| ReferencesPane::new(document.clone(), cx)),
             bookmarks: cx.new(|cx| BookmarksPane::new(document.clone(), cx)),
             document,
+            focus,
             _subscriptions: subscriptions,
         }
     }
@@ -140,8 +143,7 @@ impl BinaryView {
     }
 
     fn focus_listing(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.document.read(cx).focus_handle();
-        window.focus(&focus, cx);
+        window.focus(&self.focus, cx);
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> Div {
@@ -247,7 +249,7 @@ impl Render for BinaryView {
             .bg(cx.theme().title_bar)
             .key_context(WORKSPACE_CONTEXT)
             .on_action(cx.listener(|this, _: &GoTo, window, cx| {
-                GoToDialog::open(this.document.clone(), window, cx);
+                go_to::open(this.document.clone(), this.focus.clone(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.document.update(cx, Document::back);
@@ -303,22 +305,17 @@ mod tests {
     type Shown = (AnyWindowHandle, Entity<BinaryView>);
 
     fn show(cx: &mut TestAppContext, program: Program, session: Box<FakeSession>) -> Shown {
-        let (window, view) = cx
-            .update(|cx| {
-                gpui_kit::init(cx);
-                ListingPane::init(cx);
-                bind_keys(cx);
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| BinaryView::new("demo".into(), program, session, window, cx))
-                })
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ListingPane::init(cx);
+            bind_keys(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                cx.new(|cx| BinaryView::new("demo".into(), program, session, focus, window, cx))
             })
-            .unwrap();
-        cx.update_window(window, |_, window, cx| {
-            let focus = view.read(cx).document.read(cx).focus_handle();
-            window.focus(&focus, cx);
         })
-        .unwrap();
-        (window, view)
+        .unwrap()
     }
 
     fn document(cx: &TestAppContext, (_, view): &Shown) -> Entity<Document> {

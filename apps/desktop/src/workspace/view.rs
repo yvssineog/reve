@@ -33,6 +33,7 @@ enum Screen {
 }
 
 pub struct WorkspaceView {
+    /// Tracked by whatever takes the window's keys: the screen, or the listing of an open binary.
     focus: FocusHandle,
     screen: Screen,
     frame_stats: Option<FrameStats>,
@@ -47,6 +48,8 @@ impl WorkspaceView {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
+            .detach();
         let recent_files = cx.observe_global::<RecentStore>(|_, cx| cx.notify());
         cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
@@ -137,11 +140,9 @@ impl WorkspaceView {
             }
             Ok((program, session)) => {
                 let name = recent::file_name(&binary).into();
-                let view = cx.new(|cx| BinaryView::new(name, program, session, window, cx));
-                if self.focus.is_focused(window) {
-                    let focus = view.read(cx).document().read(cx).focus_handle();
-                    window.focus(&focus, cx);
-                }
+                let view = cx.new(|cx| {
+                    BinaryView::new(name, program, session, self.focus.clone(), window, cx)
+                });
                 Screen::Ready(view)
             }
         };
@@ -287,10 +288,16 @@ impl Render for WorkspaceView {
         let screen = match &self.screen {
             Screen::Home(logo) => {
                 let recent = cx.global::<RecentStore>().entries();
-                HomeScreen::render(logo.clone(), recent, window, cx).key_context(HOME_CONTEXT)
+                HomeScreen::render(logo.clone(), recent, window, cx)
+                    .key_context(HOME_CONTEXT)
+                    .track_focus(&self.focus)
             }
-            Screen::Analyzing { binary, .. } => HomeScreen::analyzing(binary, window, cx),
-            Screen::Failed { binary, why } => HomeScreen::failed(binary, why.clone(), window, cx),
+            Screen::Analyzing { binary, .. } => {
+                HomeScreen::analyzing(binary, window, cx).track_focus(&self.focus)
+            }
+            Screen::Failed { binary, why } => {
+                HomeScreen::failed(binary, why.clone(), window, cx).track_focus(&self.focus)
+            }
             Screen::Ready(view) => div().size_full().child(view.clone()),
         };
         div()
@@ -323,7 +330,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_clear_recent))
             .on_action(cx.listener(Self::on_close_binary))
             .on_action(cx.listener(Self::on_close_window))
-            .child(screen.track_focus(&self.focus))
+            .child(screen)
             .children(stats)
     }
 }
@@ -334,7 +341,8 @@ mod tests {
     use std::path::PathBuf;
 
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Context, Entity, Task, TestAppContext, Window,
+        AnyWindowHandle, AppContext as _, Context, Entity, Modifiers, Task, TestAppContext,
+        VisualTestContext, Window, point, px,
     };
     use reve_decompiler::EngineError;
     use reve_model::{Address, EngineSession, Program};
@@ -452,8 +460,8 @@ mod tests {
     fn replacing_a_binary_focuses_the_window_and_clears_back_and_forward(cx: &mut TestAppContext) {
         let app = launch(cx);
         let doc = analyze(cx, &app, "first");
-        update(cx, &app, |_, window, cx| {
-            assert!(doc.read(cx).focus_handle().is_focused(window));
+        update(cx, &app, |view, window, cx| {
+            assert!(view.focus.is_focused(window));
             doc.update(cx, |doc, cx| doc.go_to(Address(0x1004), cx));
         });
         assert_eq!(history(cx, &doc), (true, false));
@@ -469,8 +477,8 @@ mod tests {
         );
 
         let doc = finish_analysis(cx, &app, "second", testing::demo_program()).unwrap();
-        update(cx, &app, |_, window, cx| {
-            assert!(doc.read(cx).focus_handle().is_focused(window));
+        update(cx, &app, |view, window, _| {
+            assert!(view.focus.is_focused(window));
         });
         assert_eq!(history(cx, &doc), (false, false));
     }
@@ -575,12 +583,50 @@ mod tests {
         assert_eq!(failed(cx), Some((path, "No code found.".into())));
     }
 
+    fn press(cx: &mut TestAppContext, app: &AppWindow, x: f32, y: f32) {
+        let mut window = VisualTestContext::from_window(app.0, cx);
+        window.simulate_click(point(px(x), px(y)), Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn presses_outside_the_symbol_tree_leave_the_keys_with_the_listing(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        let doc = analyze(cx, &app, "first");
+        cx.run_until_parked();
+        let cursor = |cx: &TestAppContext| cx.read(|cx| doc.read(cx).address());
+
+        press(cx, &app, 500., 751.);
+        assert_eq!(cursor(cx), Address(0x1010), "the second row of Functions");
+        cx.simulate_keystrokes(app.0, "down");
+        assert_eq!(cursor(cx), Address(0x1014));
+
+        press(cx, &app, 500., 890.);
+        cx.simulate_keystrokes(app.0, "up");
+        assert_eq!(cursor(cx), Address(0x1010), "after pressing the status bar");
+    }
+
+    #[gpui::test]
+    fn hiding_the_symbol_tree_while_it_has_the_keys_returns_them(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        analyze(cx, &app, "first");
+        cx.run_until_parked();
+
+        press(cx, &app, 100., 134.);
+        update(cx, &app, |view, window, _| {
+            assert!(!view.focus.is_focused(window), "the tree has the keys");
+        });
+        cx.simulate_keystrokes(app.0, "secondary-b");
+        assert!(!sidebar_open(cx, &app));
+        cx.simulate_keystrokes(app.0, "secondary-b");
+        assert!(sidebar_open(cx, &app));
+    }
+
     #[gpui::test]
     fn closing_a_binary_focuses_the_window(cx: &mut TestAppContext) {
         let app = launch(cx);
-        let doc = analyze(cx, &app, "first");
-        update(cx, &app, |_, window, cx| {
-            assert!(doc.read(cx).focus_handle().is_focused(window));
+        analyze(cx, &app, "first");
+        update(cx, &app, |view, window, _| {
+            assert!(view.focus.is_focused(window));
         });
 
         cx.dispatch_action(app.0, CloseBinary);

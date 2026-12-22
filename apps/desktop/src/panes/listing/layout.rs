@@ -106,7 +106,7 @@ mod tests {
     };
 
     use super::{ListingLayout, ListingRow};
-    use crate::state::format::CodeFormatter;
+    use crate::state::format;
 
     fn function(name: &str, entry: u64, count: usize) -> Function {
         let instructions = (0..count)
@@ -191,6 +191,6 @@ mod tests {
             });
         }
         assert_eq!(ListingLayout::build(&program).rows(), layout.rows());
-        assert_eq!(CodeFormatter::signature(&program.functions[0]), "");
+        assert_eq!(format::signature(&program.functions[0]), "");
     }
 }
