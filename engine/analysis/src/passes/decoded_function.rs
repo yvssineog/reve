@@ -1,6 +1,6 @@
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
 
-use iced_x86::Instruction as IcedInstruction;
+use iced_x86::{FlowControl, Instruction as IcedInstruction, Mnemonic};
 
 /// One function's instructions in address order: cold blocks below the entry, the body the entry
 /// starts, then cold blocks above it.
@@ -37,6 +37,44 @@ impl DecodedFunction {
         self.instructions
             .binary_search_by_key(&address, |insn| insn.ip())
             .is_ok()
+    }
+
+    /// Drops the nops and traps that align code, which nothing runs into: not the instruction
+    /// before them, a branch, or one of the switch `cases`.
+    pub(crate) fn drop_padding(
+        &mut self,
+        cases: impl IntoIterator<Item = u64>,
+        falls_through: impl Fn(&IcedInstruction) -> bool,
+    ) {
+        let (Some(first), Some(last)) = (self.body().first(), self.body().last()) else {
+            return;
+        };
+        let (entry, body_end) = (first.ip(), last.next_ip());
+        let mut reached: BTreeSet<u64> = self
+            .instructions
+            .iter()
+            .filter(|insn| {
+                matches!(
+                    insn.flow_control(),
+                    FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch
+                )
+            })
+            .map(IcedInstruction::near_branch_target)
+            .chain(cases)
+            .collect();
+        reached.insert(entry);
+
+        let mut next = None;
+        self.instructions.retain(|insn| {
+            let padding = matches!(insn.mnemonic(), Mnemonic::Nop | Mnemonic::Int3)
+                && next != Some(insn.ip())
+                && !reached.contains(&insn.ip());
+            if !padding {
+                next = falls_through(insn).then(|| insn.next_ip());
+            }
+            !padding
+        });
+        *self = Self::new(std::mem::take(&mut self.instructions), entry, body_end);
     }
 
     /// Whether instruction `index` is directly followed in memory by the next one in the list.

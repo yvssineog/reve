@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use iced_x86::{
-    Code, Decoder, DecoderOptions, FlowControl, Instruction as IcedInstruction, Mnemonic,
-};
+use iced_x86::{Code, Decoder, DecoderOptions, FlowControl, Instruction as IcedInstruction};
 use reve_model::Address;
 
 use crate::{
@@ -93,6 +91,18 @@ impl<'a> FunctionDecoder<'a> {
         DecodedFunction::new(state.by_addr.into_values().collect(), entry, bound_end)
     }
 
+    pub(crate) fn falls_through(&self, instr: &IcedInstruction) -> bool {
+        match instr.flow_control() {
+            FlowControl::Call => !self.noreturn.contains(&Address(instr.near_branch_target())),
+            FlowControl::Return
+            | FlowControl::UnconditionalBranch
+            | FlowControl::IndirectBranch
+            | FlowControl::Exception
+            | FlowControl::Interrupt => false,
+            _ => true,
+        }
+    }
+
     fn is_unowned_cold(&self, state: &DecodeState, target: u64) -> bool {
         target != 0
             && (target < state.entry || target >= state.bound_end)
@@ -102,7 +112,6 @@ impl<'a> FunctionDecoder<'a> {
     }
 
     fn decode_sized_body(&self, bytes: &[u8], state: &mut DecodeState) {
-        let mut hot = Vec::new();
         let mut decoder = Decoder::with_ip(64, bytes, state.entry, DecoderOptions::NONE);
         while decoder.can_decode() {
             let instr = decoder.decode();
@@ -118,24 +127,6 @@ impl<'a> FunctionDecoder<'a> {
                     state.queue_cold(target);
                 }
             }
-            hot.push(instr);
-        }
-
-        while hot
-            .last()
-            .is_some_and(|i| matches!(i.mnemonic(), Mnemonic::Nop | Mnemonic::Int3))
-            && hot.len() > 1
-            && matches!(
-                hot[hot.len() - 2].flow_control(),
-                FlowControl::Return
-                    | FlowControl::UnconditionalBranch
-                    | FlowControl::IndirectBranch
-                    | FlowControl::Exception
-            )
-        {
-            hot.pop();
-        }
-        for instr in hot {
             state.by_addr.insert(instr.ip(), instr);
         }
     }

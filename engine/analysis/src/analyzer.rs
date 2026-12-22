@@ -12,7 +12,7 @@ use crate::{
         control_flow::FunctionDecoder,
         decoded_function::DecodedFunction,
         discovery::FunctionDiscoverer,
-        in_ranges, merge_ranges,
+        in_ranges, merge_ranges, ownership,
         references::ReferenceCollector,
         signatures::SignatureAnalyzer,
         sized_ranges,
@@ -73,8 +73,13 @@ impl<'a> FunctionAnalyzer<'a> {
         }
         .min(seg.end());
 
-        let (decoded, prop, switch_refs) =
-            self.decode_with_switches(seg, discovered.entry.0, bound_end, discovered.size > 0);
+        // A PLT stub ends at its jump; the lazy-binding tail after it is not part of the thunk.
+        let has_known_size = discovered.size > 0 && !discovered.is_thunk;
+        let (mut decoded, prop, switch_refs) =
+            self.decode_with_switches(seg, discovered.entry.0, bound_end, has_known_size);
+        decoded.drop_padding(switch_refs.iter().map(|case| case.to.0), |insn| {
+            self.decoder.falls_through(insn)
+        });
         let (plate, signature) = self
             .signatures
             .build(&discovered, decoded.body(), is_noreturn);
@@ -133,18 +138,12 @@ impl<'a> FunctionAnalyzer<'a> {
         }
         refs.extend(switch_refs);
 
-        let size = if discovered.size > 0 && body_size <= discovered.size {
-            discovered.size
-        } else {
-            body_size
-        };
-
         (
             Function {
                 name: discovered.name,
                 namespace: discovered.namespace,
                 entry: discovered.entry,
-                size,
+                size: body_size,
                 instructions,
                 plate,
                 signature: Some(signature),
@@ -216,7 +215,7 @@ impl BinaryAnalyzer {
             strings: StringScanner::new(elf),
         };
 
-        let results: Vec<(Function, Vec<Reference>)> = func_list
+        let mut results: Vec<(Function, Vec<Reference>)> = func_list
             .into_par_iter()
             .enumerate()
             .map(|(idx, discovered)| {
@@ -228,6 +227,7 @@ impl BinaryAnalyzer {
                 )
             })
             .collect();
+        ownership::settle(&mut results);
 
         let mut model_functions = Vec::with_capacity(results.len());
         let mut all_refs = Vec::new();
@@ -600,6 +600,67 @@ mod tests {
             targets(&program, 0x2005, ReferenceKind::ComputedJump),
             [0x1000, 0x200c]
         );
+    }
+
+    #[test]
+    fn a_cold_block_two_functions_share_belongs_to_the_nearest_entry_below_it() {
+        let elf = ElfImage {
+            segments: vec![code_segment(
+                0x1000,
+                0x2006,
+                &[
+                    // je 0x1010; ret, then the shared block: call 0x3000; ret
+                    (0x1000, &[0x74, 0x0e, 0xc3]),
+                    (0x1010, &[0xe8, 0xeb, 0x1f, 0x00, 0x00, 0xc3]),
+                    // jmp 0x1010
+                    (0x2000, &[0xe9, 0x0b, 0xf0, 0xff, 0xff]),
+                    (0x3000, &[0xc3]),
+                ],
+            )],
+            symbols: vec![
+                function_symbol("near", 0x1000, 0),
+                function_symbol("far", 0x2000, 5),
+                function_symbol("callee", 0x3000, 1),
+            ],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        let bodies: Vec<(&str, u64, usize)> = program
+            .functions
+            .iter()
+            .map(|f| (f.name.as_str(), f.size, f.instructions.len()))
+            .collect();
+        assert_eq!(bodies, [("near", 9, 4), ("far", 5, 1), ("callee", 1, 1)]);
+        assert_eq!(program.references.to(Address(0x3000)).len(), 1);
+    }
+
+    #[test]
+    fn padding_nothing_runs_into_is_not_part_of_a_function() {
+        let elf = ElfImage {
+            segments: vec![code_segment(
+                0x1000,
+                0x10,
+                &[(
+                    0x1000,
+                    // je 0x1006; nop; ret; nop; int3; (0x1006) nop; ret; nop
+                    &[0x74, 0x04, 0x90, 0xc3, 0x90, 0xcc, 0x90, 0xc3, 0x90],
+                )],
+            )],
+            symbols: vec![function_symbol("f", 0x1000, 9)],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        let addresses: Vec<u64> = program.functions[0]
+            .instructions
+            .iter()
+            .map(|instruction| instruction.address.0)
+            .collect();
+        assert_eq!(addresses, [0x1000, 0x1002, 0x1003, 0x1006, 0x1007]);
+        assert_eq!(program.functions[0].size, 6);
     }
 
     #[test]

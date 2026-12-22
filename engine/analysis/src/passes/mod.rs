@@ -3,6 +3,7 @@ pub(crate) mod control_flow;
 pub(crate) mod decoded_function;
 pub(crate) mod discovery;
 mod libc;
+pub(crate) mod ownership;
 pub(crate) mod references;
 pub(crate) mod signatures;
 mod stack_frame;
