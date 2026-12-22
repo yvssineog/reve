@@ -12,6 +12,7 @@ use reve_model::{Address, Function, Library, LibraryEntry, Program};
 use crate::app::actions::ShowReferencesTo;
 use crate::app::assets::AppAssets;
 use crate::app::theme::ThemeColors;
+use crate::panes;
 use crate::state::{Document, DocumentEvent};
 
 const SETTLE_DELAY: Duration = Duration::from_millis(50);
@@ -144,26 +145,15 @@ impl SymbolsPane {
                     .map(|original| faint().min_w_0().truncate().child(original)),
             ),
         };
-        let selection = if theme.list.active_highlight {
-            theme.list_active
-        } else {
-            theme.accent
-        };
 
-        h_flex()
+        let row = h_flex()
             .id(ix)
             .h(px(24.))
             .px(px(6.))
             .rounded(px(6.))
             .text_size(px(13.))
-            .text_color(theme.foreground)
-            .map(|row| {
-                if selected {
-                    row.bg(selection)
-                } else {
-                    row.hover(|row| row.bg(theme.tokens.list_hover))
-                }
-            })
+            .text_color(theme.foreground);
+        panes::pressable(row, selected, &colors)
             .child(
                 h_flex()
                     .w_full()
