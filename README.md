@@ -25,7 +25,7 @@ Initial target: Linux ELF x86-64. Windows PE support may follow.
 
 ## Development tools
 
-The decompiler compiles **SLEIGH**'s native C++ engine directly—no JVM or Java installation is required.
+The decompiler is **SLEIGH**'s C++ engine, compiled natively. It needs no JVM or Java installation.
 
 From the repository root, run the bootstrap script with Python 3.9 or newer (macOS's built-in `python3` works):
 
