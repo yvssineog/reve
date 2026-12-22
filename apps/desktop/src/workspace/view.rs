@@ -91,7 +91,7 @@ impl WorkspaceView {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub fn is_ready(&self, cx: &App) -> bool {
         let Screen::Ready(view) = &self.screen else {
             return false;

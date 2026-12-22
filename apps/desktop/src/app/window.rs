@@ -65,16 +65,15 @@ fn options(cx: &App) -> WindowOptions {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use gpui_kit::http_client::Url;
 
     use super::file_paths;
 
     #[test]
     fn open_events_name_files_by_url() {
-        let urls = ["file:///opt/my%20tools/r%C3%AAve", "https://example.com/a"];
-        assert_eq!(
-            file_paths(&urls.map(str::to_owned)),
-            [PathBuf::from("/opt/my tools/rêve")]
-        );
+        let path = std::env::temp_dir().join("my tools").join("rêve");
+        let url = Url::from_file_path(&path).unwrap().to_string();
+        assert!(url.ends_with("my%20tools/r%C3%AAve"), "{url}");
+        assert_eq!(file_paths(&[url, "https://example.com/a".into()]), [path]);
     }
 }
