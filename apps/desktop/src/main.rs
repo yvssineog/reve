@@ -20,7 +20,6 @@ use crate::app::recent::RecentStore;
 use crate::app::theme::ThemeColors;
 use crate::app::window;
 use crate::dialogs::QuickPicker;
-use crate::panes::listing::ListingPane;
 
 fn main() {
     let application = gpui_kit::application().with_assets(AppAssets);
@@ -31,7 +30,7 @@ fn main() {
     });
     application.run(|cx| {
         gpui_kit::init(cx);
-        ListingPane::init(cx);
+        panes::init(cx);
         QuickPicker::init(cx);
         cx.set_global(RecentStore::load(RecentStore::settings_path()));
 

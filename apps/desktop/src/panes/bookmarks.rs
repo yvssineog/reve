@@ -3,7 +3,6 @@ use gpui_kit::*;
 use crate::app::actions::ToggleBookmark;
 use crate::app::commands;
 use crate::app::theme::ThemeColors;
-use crate::panes;
 use crate::panes::table::{Cell, Column, Row, Table};
 use crate::state::{Document, DocumentEvent};
 
@@ -58,16 +57,14 @@ impl Focusable for BookmarksPane {
 }
 
 impl Render for BookmarksPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let doc = self.document.read(cx);
         let count = doc.program().bookmarks.len();
         let selected = doc.program().bookmarks.binary_search(&doc.address()).ok();
         if count == 0 {
             let key = commands::of(&ToggleBookmark).key(cx);
-            return panes::note(
-                format!("No bookmarks. {key} bookmarks the cursor's instruction."),
-                cx,
-            );
+            let note = format!("No bookmarks. {key} bookmarks the cursor's instruction.");
+            return self.table.note(note, cx);
         }
         let columns = [
             Column::chars("Location", doc.digits()),
@@ -75,6 +72,7 @@ impl Render for BookmarksPane {
             Column::new("Instruction", px(280.)),
             Column::new("Comment", None),
         ];
-        self.table.render(columns, count, selected, Self::row, cx)
+        self.table
+            .render(columns, count, selected, Self::row, window, cx)
     }
 }

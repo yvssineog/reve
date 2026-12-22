@@ -6,9 +6,7 @@ mod xrefs;
 use std::borrow::Cow;
 use std::ops::Range;
 
-use gpui_kit::base::actions::{
-    Cancel, Confirm, SelectDown, SelectPageDown, SelectPageUp, SelectUp,
-};
+use gpui_kit::base::actions::{Cancel, Confirm};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, StyledExt as _, h_flex};
@@ -21,18 +19,14 @@ use crate::panes::listing::columns::{CodeColumns, EOL_GAP};
 use crate::panes::listing::comment_editor::CommentEditor;
 use crate::panes::listing::layout::{ListingLayout, ListingRow};
 use crate::panes::listing::xrefs::XrefSummary;
-use crate::panes::{self, CHAR_WIDTH, GUTTER, ROW_HEIGHT};
+use crate::panes::{self, CHAR_WIDTH, GUTTER, ROW_HEIGHT, Step};
 use crate::state::{Document, DocumentEvent, EditOutcome, InView, format};
 
-const CONTEXT: &str = "Code";
-const KEYS_CONTEXT: &str = "Code && !Input";
 const PAGE_STEPS: isize = 24;
 const BYTES_COL: usize = 13;
 const MNEMONIC_COL: usize = 7;
 const OPERANDS_COL: usize = 30;
 const STRINGS_BESIDE_FIELD: f32 = 0.45;
-
-actions!(listing, [HalfPageDown, HalfPageUp]);
 
 pub struct ListingPane {
     document: Entity<Document>,
@@ -45,21 +39,6 @@ pub struct ListingPane {
 }
 
 impl ListingPane {
-    pub fn init(cx: &mut App) {
-        cx.bind_keys([
-            KeyBinding::new("up", SelectUp, Some(KEYS_CONTEXT)),
-            KeyBinding::new("k", SelectUp, Some(KEYS_CONTEXT)),
-            KeyBinding::new("down", SelectDown, Some(KEYS_CONTEXT)),
-            KeyBinding::new("j", SelectDown, Some(KEYS_CONTEXT)),
-            KeyBinding::new("pageup", SelectPageUp, Some(KEYS_CONTEXT)),
-            KeyBinding::new("pagedown", SelectPageDown, Some(KEYS_CONTEXT)),
-            KeyBinding::new("ctrl-d", HalfPageDown, Some(KEYS_CONTEXT)),
-            KeyBinding::new("ctrl-u", HalfPageUp, Some(KEYS_CONTEXT)),
-            KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
-            KeyBinding::new("escape", Cancel, Some(CONTEXT)),
-        ]);
-    }
-
     pub fn new(document: Entity<Document>, focus: FocusHandle, cx: &mut Context<Self>) -> Self {
         let (layout, cursor_row) = {
             let doc = document.read(cx);
@@ -114,7 +93,12 @@ impl ListingPane {
         });
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+    fn step(&mut self, step: &Step, _: &mut Window, cx: &mut Context<Self>) {
+        let by = match *step {
+            Step::Row(by) => by,
+            Step::HalfPage(direction) => return self.half_page(direction, cx),
+            Step::Page(by) => by * PAGE_STEPS,
+        };
         let to_row = self.layout.step_from(self.cursor_row, by);
         self.move_cursor_to_row(to_row, cx);
     }
@@ -358,14 +342,9 @@ impl Render for ListingPane {
         self.share_view(cx);
         panes::monospace(cx)
             .size_full()
-            .key_context(CONTEXT)
+            .key_context(panes::CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &SelectPageUp, _, cx| this.step(-PAGE_STEPS, cx)))
-            .on_action(cx.listener(|this, _: &SelectPageDown, _, cx| this.step(PAGE_STEPS, cx)))
-            .on_action(cx.listener(|this, _: &HalfPageDown, _, cx| this.half_page(1, cx)))
-            .on_action(cx.listener(|this, _: &HalfPageUp, _, cx| this.half_page(-1, cx)))
+            .on_action(cx.listener(Self::step))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
             .child(
@@ -408,6 +387,7 @@ mod tests {
     use super::{ListingPane, function_hue};
     use crate::app::notice;
     use crate::app::theme::ThemeColors;
+    use crate::panes;
     use crate::state::Document;
     use crate::state::testing::{self, FakeSession};
 
@@ -418,7 +398,7 @@ mod tests {
         let (window, pane) = cx
             .update(|cx| {
                 gpui_kit::init(cx);
-                ListingPane::init(cx);
+                panes::init(cx);
                 gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
                     cx.new(|cx| ListingPane::new(document.clone(), cx.focus_handle(), cx))
                 })

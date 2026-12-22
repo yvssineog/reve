@@ -1,13 +1,14 @@
 use std::ops::Range;
 
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::input::Copy;
 use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use reve_model::{Address, Decompilation, TokenKind};
 
+use crate::app::actions::GoToListing;
 use crate::app::theme::ThemeColors;
-use crate::panes::{self, GUTTER, ROW_HEIGHT};
+use crate::panes::{self, GUTTER, ROW_HEIGHT, Step};
 use crate::state::{Document, DocumentEvent};
 
 #[derive(Debug, PartialEq)]
@@ -53,6 +54,8 @@ pub struct DecompilePane {
     address: Address,
     name: SharedString,
     code: Result<Vec<DecompileLine>, SharedString>,
+    /// The line the keys are on. Several lines can hold the cursor's instruction, or none.
+    line: usize,
     waiting: bool,
     scroll: UniformListScrollHandle,
     _events: Subscription,
@@ -64,17 +67,20 @@ impl DecompilePane {
         let doc = document.read(cx);
         let function = doc.function();
         let waiting = function.decompilation.is_none() && doc.decompiling();
-        Self {
+        let mut this = Self {
             entry: function.entry,
             address: doc.address(),
             name: function.name.clone().into(),
             code: Self::build_lines(function.decompilation.as_ref(), waiting),
+            line: 0,
             waiting,
             document,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             _events: events,
-        }
+        };
+        this.show_cursor();
+        this
     }
 
     pub fn name(&self) -> SharedString {
@@ -110,6 +116,7 @@ impl DecompilePane {
             self.code = Self::build_lines(function.decompilation.as_ref(), waiting);
         }
         if moved {
+            self.line = 0;
             self.scroll
                 .0
                 .borrow()
@@ -117,26 +124,43 @@ impl DecompilePane {
                 .set_offset(Point::default());
         }
         self.address = doc.address();
-        if let Some(ix) = self.cursor_line() {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-        }
+        self.show_cursor();
         cx.notify();
     }
 
-    fn cursor_line(&self) -> Option<usize> {
+    fn show_cursor(&mut self) {
         let lines = self.code.as_deref().unwrap_or_default();
-        lines.iter().position(|line| line.contains(self.address))
+        let holds = |line: &DecompileLine| line.contains(self.address);
+        let held = if lines.get(self.line).is_some_and(holds) {
+            Some(self.line)
+        } else {
+            lines.iter().position(holds)
+        };
+        if let Some(ix) = held {
+            self.line = ix;
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn step(&mut self, step: &Step, _: &mut Window, cx: &mut Context<Self>) {
+        let count = self.code.as_ref().map_or(0, Vec::len);
+        if let Some(ix) = step.target(Some(self.line), count, &self.scroll, ROW_HEIGHT) {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            self.pick(ix, cx);
+        }
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let lines = self.code.as_deref().unwrap_or_default();
-        if let Some(line) = self.cursor_line().map(|ix| &lines[ix]) {
+        if let Some(line) = lines.get(self.line) {
             let text = line.text.trim().to_owned();
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.line = ix;
+        cx.notify();
         let lines = self.code.as_deref().unwrap_or_default();
         if let Some(address) = lines.get(ix).and_then(|line| line.target(self.address)) {
             self.document.update(cx, |doc, cx| doc.move_to(address, cx));
@@ -206,7 +230,8 @@ impl DecompilePane {
                 uniform_list(
                     "decompile",
                     lines.len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
+                    cx.processor(|this, range: Range<usize>, window, cx| {
+                        let focused = this.focus.is_focused(window);
                         let colors = ThemeColors::of(cx);
                         let lines = this.code.as_deref().unwrap_or_default();
                         range
@@ -217,20 +242,17 @@ impl DecompilePane {
                                 });
                                 let text =
                                     StyledText::new(line.text.clone()).with_highlights(spans);
-                                div()
-                                    .id(ix)
-                                    .h(ROW_HEIGHT)
-                                    .w_full()
-                                    .px(GUTTER)
-                                    .when(!line.addresses.is_empty(), |row| {
-                                        panes::pressable(row, line.contains(this.address), &colors)
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.pick(ix, cx)
-                                                }),
-                                            )
-                                    })
+                                let marked = if focused {
+                                    ix == this.line
+                                } else {
+                                    line.contains(this.address)
+                                };
+                                let row = div().id(ix).h(ROW_HEIGHT).w_full().px(GUTTER);
+                                panes::pressable(row, marked, &colors)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| this.pick(ix, cx)),
+                                    )
                                     .child(text)
                                     .into_any_element()
                             })
@@ -259,20 +281,26 @@ impl Render for DecompilePane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
+            .key_context(panes::CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::step))
+            .on_action(|_: &Confirm, window, cx| {
+                window.dispatch_action(GoToListing.boxed_clone(), cx);
+            })
             .child(self.render_code(cx))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, SharedString, TestAppContext};
+    use gpui_kit::{AppContext as _, Focusable as _, SharedString, TestAppContext, WindowOptions};
     use reve_model::{
         Address, Changes, Decompilation, FunctionChange, StreamOutcome, Token, TokenKind,
     };
 
     use super::{DecompileLine, DecompilePane};
+    use crate::panes;
     use crate::state::testing::{self, FakeStream};
     use crate::state::{Document, SessionController};
 
@@ -402,6 +430,45 @@ mod tests {
             shown(cx, &pane),
             ("helper".into(), "No decompilation.".into())
         );
+    }
+
+    #[gpui::test]
+    fn keys_step_over_every_line_and_take_the_cursor_along(cx: &mut TestAppContext) {
+        let text = ["int main(void)", "  a();", "  b();", "  a();", "}"];
+        let mut code = succeeded(&text);
+        if let Decompilation::Succeeded { lines, .. } = &mut code {
+            for (ix, address) in [(1, 0x1004), (2, 0x1000), (3, 0x1004)] {
+                lines[ix].addresses = vec![Address(address)];
+            }
+        }
+        let mut program = testing::demo_program();
+        program.functions[0].decompilation = Some(code);
+        let document = testing::open(cx, program);
+        let (window, pane) = cx
+            .update(|cx| {
+                gpui_kit::init(cx);
+                panes::init(cx);
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    let pane = cx.new(|cx| DecompilePane::new(document.clone(), cx));
+                    window.focus(&pane.focus_handle(cx), cx);
+                    pane
+                })
+            })
+            .unwrap();
+        let after = |cx: &mut TestAppContext, keys: &str| {
+            cx.simulate_keystrokes(window, keys);
+            cx.read(|cx| (pane.read(cx).line, document.read(cx).address().0))
+        };
+
+        assert_eq!(after(cx, "k"), (1, 0x1004), "opens on the cursor's line");
+        assert_eq!(after(cx, "k"), (0, 0x1004), "a line without code");
+        assert_eq!(after(cx, "j j"), (2, 0x1000));
+        assert_eq!(after(cx, "j"), (3, 0x1004), "not back on the first a()");
+        assert_eq!(after(cx, "j down"), (4, 0x1004), "the last");
+        assert_eq!(after(cx, "pageup"), (0, 0x1004));
+
+        document.update(cx, |doc, cx| doc.move_to(Address(0x1000), cx));
+        assert_eq!(after(cx, "k"), (1, 0x1004), "from the cursor's line");
     }
 
     #[gpui::test]

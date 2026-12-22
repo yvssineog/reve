@@ -7,9 +7,9 @@ use gpui_kit::*;
 
 use crate::app::actions::{
     ClearRecent, CloseBinary, CloseWindow, Comment, CopyAddress, CopyDecompilation, GoBack,
-    GoForward, GoTo, HOME_CONTEXT, OpenBinary, OpenRecent, Quit, RenameFunction, ShowCommands,
-    ShowReferences, ToggleAppearance, ToggleBookmark, ToggleBottom, ToggleFrameStats,
-    ToggleSidebar, WORKSPACE_LETTERS_CONTEXT,
+    GoForward, GoTo, GoToListing, HOME_CONTEXT, NextPane, OpenBinary, OpenRecent, PreviousPane,
+    Quit, RenameFunction, ShowCommands, ShowReferences, ToggleAppearance, ToggleBookmark,
+    ToggleBottom, ToggleFrameStats, ToggleSidebar, WORKSPACE_LETTERS_CONTEXT,
 };
 use crate::app::assets::AppAssets;
 
@@ -27,6 +27,9 @@ pub const SECTIONS: [Section; 6] = [
         Command::new(&GoForward, "Go forward", "caret-right", &[("secondary-]", None)]),
         Command::new(&ShowReferences, "Show references", "arrows-left-right-duotone",
             &[("secondary-shift-f", None), ("x", LETTERS)]),
+        Command::new(&GoToListing, "Go to Listing", "cpu-duotone", &[("escape", LETTERS)]),
+        Command::new(&NextPane, "Next pane", "caret-right", &[("tab", LETTERS)]),
+        Command::new(&PreviousPane, "Previous pane", "caret-left", &[("shift-tab", LETTERS)]),
     ] },
     Section { heading: "Annotate", commands: &[
         Command::new(&RenameFunction, "Rename function", "function-duotone", &[("l", LETTERS)]),
@@ -164,8 +167,11 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub fn menu_bar() -> [Menu; 6] {
-    // AppKit would run a menu item's bare letter even while a text field has focus.
-    let safe = |command: &&Command| command.keys.first().is_none_or(|(keys, _)| keys.len() > 1);
+    // AppKit would run a menu item's bare key even while a text field has focus.
+    let safe = |command: &&Command| {
+        let first = command.keys.first();
+        first.is_none_or(|(keys, _)| keys.starts_with("secondary"))
+    };
     let [navigate, annotate, edit, file, view, app] = SECTIONS.map(|section| {
         let items = section.commands.iter().filter(safe);
         Menu::new(section.heading).items(items.map(|command| MenuItem::Action {
@@ -215,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_bar_leaves_out_commands_on_bare_letters() {
+    fn the_menu_bar_leaves_out_commands_on_bare_keys() {
         let names = |menu: gpui_kit::Menu| -> Vec<String> {
             let named = menu.items.into_iter().filter_map(|item| match item {
                 MenuItem::Action { name, .. } => Some(name.to_string()),

@@ -383,7 +383,7 @@ mod tests {
     use crate::app::recent::RecentStore;
     use crate::app::window;
     use crate::dialogs::QuickPicker;
-    use crate::panes::listing::ListingPane;
+    use crate::panes;
     use crate::state::Document;
     use crate::state::testing::{self, FakeSession};
     use crate::workspace::palette;
@@ -397,7 +397,7 @@ mod tests {
     fn launch_with(cx: &mut TestAppContext, recent: RecentStore) -> AppWindow {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            ListingPane::init(cx);
+            panes::init(cx);
             QuickPicker::init(cx);
             bind_keys(cx);
             cx.set_global(recent);
@@ -691,7 +691,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn presses_outside_the_symbol_tree_leave_the_keys_with_the_listing(cx: &mut TestAppContext) {
+    fn a_press_gives_its_pane_the_keys_until_escape(cx: &mut TestAppContext) {
         let app = launch(cx);
         let doc = analyze(cx, &app, "first");
         cx.run_until_parked();
@@ -700,6 +700,8 @@ mod tests {
         press(cx, &app, 500., 751.);
         assert_eq!(cursor(cx), Address(0x1010), "the second row of Functions");
         cx.simulate_keystrokes(app.0, "down");
+        assert_eq!(cursor(cx), Address(0x1010), "the keys stay in Functions");
+        cx.simulate_keystrokes(app.0, "escape down");
         assert_eq!(cursor(cx), Address(0x1014));
 
         press(cx, &app, 500., 890.);
@@ -708,7 +710,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn hiding_the_symbol_tree_while_it_has_the_keys_returns_them(cx: &mut TestAppContext) {
+    fn hiding_a_pane_while_it_has_the_keys_returns_them(cx: &mut TestAppContext) {
         let app = launch(cx);
         analyze(cx, &app, "first");
         cx.run_until_parked();
@@ -721,6 +723,13 @@ mod tests {
         assert!(!sidebar_open(cx, &app));
         cx.simulate_keystrokes(app.0, "secondary-b");
         assert!(sidebar_open(cx, &app));
+
+        press(cx, &app, 500., 751.);
+        cx.simulate_keystrokes(app.0, "secondary-j");
+        cx.run_until_parked();
+        update(cx, &app, |view, window, _| {
+            assert!(view.focus.is_focused(window), "Functions had the keys");
+        });
     }
 
     fn offered(cx: &mut TestAppContext, app: &AppWindow) -> Vec<String> {
@@ -764,6 +773,9 @@ mod tests {
                 "Go back",
                 "Go forward",
                 "Show references to main",
+                "Go to Listing",
+                "Next pane",
+                "Previous pane",
                 "Rename function",
                 "Comment instruction",
                 "Bookmark instruction",
@@ -789,6 +801,16 @@ mod tests {
         cx.simulate_keystrokes(app.0, "enter");
         assert!(!sidebar_open(cx, &app));
         assert!(offered(cx, &app).contains(&"Show Symbol Tree".to_owned()));
+
+        press(cx, &app, 500., 751.);
+        cx.simulate_keystrokes(app.0, "secondary-k");
+        cx.run_until_parked();
+        cx.simulate_input(app.0, "go to listing");
+        cx.simulate_keystrokes(app.0, "enter");
+        cx.run_until_parked();
+        update(cx, &app, |view, window, _| {
+            assert!(view.focus.is_focused(window), "Functions had the keys");
+        });
     }
 
     #[gpui::test]

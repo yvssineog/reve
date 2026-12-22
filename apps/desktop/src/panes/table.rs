@@ -1,14 +1,18 @@
+use std::cell::Cell as Shared;
 use std::ops::Range;
+use std::rc::Rc;
 
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::input::Copy;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use reve_model::Address;
 
-use crate::app::actions::CopyAddress;
+use crate::app::actions::{CopyAddress, GoToListing};
 use crate::app::theme::ThemeColors;
-use crate::panes::{self, CHAR_WIDTH, GUTTER};
+use crate::panes::{self, CHAR_WIDTH, GUTTER, Step};
 use crate::state::Document;
 
 const ROW_HEIGHT: Pixels = px(22.);
@@ -92,6 +96,8 @@ pub struct Row {
 pub struct Table {
     document: Entity<Document>,
     focus: FocusHandle,
+    /// The row picked by key, and the cursor at that time. Once that moves, its own row counts.
+    picked: Rc<Shared<Option<(Address, usize)>>>,
     scroll: UniformListScrollHandle,
 }
 
@@ -100,6 +106,7 @@ impl Table {
         Self {
             document,
             focus: cx.focus_handle(),
+            picked: Rc::default(),
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -112,21 +119,45 @@ impl Table {
         panes::visible_range(&self.scroll, ROW_HEIGHT, count)
     }
 
-    /// `selected` is the row the cursor is on.
+    /// Picks a row before any key does, so that `enter` goes there.
+    pub fn pick(&self, ix: usize, cx: &App) {
+        self.picked
+            .set(Some((self.document.read(cx).address(), ix)));
+    }
+
+    /// What a pane without rows shows, still with the keys.
+    pub fn note(&self, text: String, cx: &App) -> Div {
+        self.frame().child(panes::note(text, cx))
+    }
+
     pub fn render<P: 'static>(
         &self,
         columns: [Column; 4],
         count: usize,
-        selected: Option<usize>,
+        cursor_row: Option<usize>,
         row: fn(&P, usize, &Document, &ThemeColors) -> Row,
+        window: &Window,
         cx: &Context<P>,
     ) -> Div {
+        let cursor = self.document.read(cx).address();
+        let selected = {
+            let picked = self.picked.clone();
+            move || match picked.get() {
+                Some((at, ix)) if at == cursor && ix < count => Some(ix),
+                _ => cursor_row,
+            }
+        };
+        let marked = if self.focus.is_focused(window) {
+            selected()
+        } else {
+            cursor_row
+        };
         let colors = ThemeColors::of(cx);
         let headings = columns.map(|column| {
             let heading = column.fit(div().child(column.title));
             heading.debug_selector(|| column.title.to_owned())
         });
-        let document = self.document.clone();
+        let (document, picked) = (self.document.clone(), self.picked.clone());
         let rows = cx.processor(move |pane, range: Range<usize>, _, cx| {
             let colors = ThemeColors::of(cx);
             let doc = document.read(cx);
@@ -138,34 +169,67 @@ impl Table {
                         cell.debug_selector(|| format!("{} {ix}", column.title))
                     });
                     let line = line(cells).id(ix).h(ROW_HEIGHT);
-                    let Some(to) = to else { return line };
-                    let document = document.clone();
-                    panes::pressable(line, selected == Some(ix), &colors)
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    let marked = marked == Some(ix);
+                    let Some(to) = to else {
+                        return line.when(marked, |line| line.bg(colors.cursor));
+                    };
+                    let (document, picked) = (document.clone(), picked.clone());
+                    panes::pressable(line, marked, &colors).on_mouse_down(
+                        MouseButton::Left,
+                        move |_, _, cx| {
+                            picked.set(Some((to, ix)));
                             document.update(cx, |doc, cx| doc.go_to(to, cx))
-                        })
+                        },
+                    )
                 })
                 .collect()
         });
-        let selected_row = move |pane: &P, doc: &Document, cx: &App| {
-            Some(row(pane, selected?, doc, &ThemeColors::of(cx)))
+        let selected_row = {
+            let (document, selected) = (self.document.clone(), selected.clone());
+            move |pane: &P, cx: &App| {
+                let ix = selected()?;
+                let row = row(pane, ix, document.read(cx), &ThemeColors::of(cx));
+                Some((ix, row))
+            }
         };
         let copy = {
-            let document = self.document.clone();
+            let selected_row = selected_row.clone();
             cx.listener(move |pane, _: &Copy, _, cx| {
-                if let Some(row) = selected_row(pane, document.read(cx), cx) {
+                if let Some((_, row)) = selected_row(pane, cx) {
                     let cells = row.cells.each_ref().map(|cell| cell.text.as_ref());
                     cx.write_to_clipboard(ClipboardItem::new_string(cells.join("\t")));
                 }
             })
         };
         let copy_address = {
-            let document = self.document.clone();
+            let (document, selected_row) = (self.document.clone(), selected_row.clone());
             cx.listener(move |pane, _: &CopyAddress, _, cx| {
-                let doc = document.read(cx);
-                match selected_row(pane, doc, cx).and_then(|row| row.to) {
-                    Some(to) => cx.write_to_clipboard(ClipboardItem::new_string(doc.hex(to))),
+                match selected_row(pane, cx).and_then(|(_, row)| row.to) {
+                    Some(to) => {
+                        let address = document.read(cx).hex(to);
+                        cx.write_to_clipboard(ClipboardItem::new_string(address));
+                    }
                     None => cx.propagate(),
+                }
+            })
+        };
+        let confirm = {
+            let (document, picked) = (self.document.clone(), self.picked.clone());
+            cx.listener(move |pane, _: &Confirm, window, cx| {
+                if let Some((ix, Row { to: Some(to), .. })) = selected_row(pane, cx) {
+                    picked.set(Some((to, ix)));
+                    document.update(cx, |doc, cx| doc.go_to(to, cx));
+                    window.dispatch_action(GoToListing.boxed_clone(), cx);
+                }
+            })
+        };
+        let step = {
+            let (picked, scroll) = (self.picked.clone(), self.scroll.clone());
+            cx.listener(move |_, step: &Step, _, cx| {
+                if let Some(ix) = step.target(selected(), count, &scroll, ROW_HEIGHT) {
+                    picked.set(Some((cursor, ix)));
+                    scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+                    cx.notify();
                 }
             })
         };
@@ -173,11 +237,11 @@ impl Table {
             .track_scroll(&self.scroll)
             .size_full()
             .pb_10();
-        v_flex()
-            .size_full()
-            .track_focus(&self.focus)
+        self.frame()
             .on_action(copy)
             .on_action(copy_address)
+            .on_action(confirm)
+            .on_action(step)
             .child(
                 line(headings)
                     .flex_none()
@@ -195,6 +259,13 @@ impl Table {
                     .child(list)
                     .vertical_scrollbar(&self.scroll),
             )
+    }
+
+    fn frame(&self) -> Div {
+        v_flex()
+            .size_full()
+            .key_context(panes::CONTEXT)
+            .track_focus(&self.focus)
     }
 }
 

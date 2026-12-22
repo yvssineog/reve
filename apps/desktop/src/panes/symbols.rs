@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::base::{ScrollBounce, Tree, TreeEntry, TreeItem, TreeState};
 use gpui_kit::component::input::Copy;
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
@@ -10,21 +11,39 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use reve_model::{Address, Function, Library, LibraryEntry, Program};
 
-use crate::app::actions::{CopyAddress, ShowReferencesTo};
+use crate::app::actions::{CopyAddress, GoToListing, ShowReferencesTo};
 use crate::app::assets::AppAssets;
 use crate::app::theme::ThemeColors;
-use crate::panes;
+use crate::panes::{self, Step};
 use crate::state::{Document, DocumentEvent};
 
+const ROW_HEIGHT: Pixels = px(24.);
 const SETTLE_DELAY: Duration = Duration::from_millis(50);
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum SymbolLeaf {
     Function(Address),
     Import {
         original: Option<SharedString>,
         target: Option<Address>,
     },
+}
+
+impl SymbolLeaf {
+    fn address(&self) -> Option<Address> {
+        match self {
+            Self::Function(entry) => Some(*entry),
+            Self::Import { target, .. } => *target,
+        }
+    }
+
+    fn open(&self, document: &Entity<Document>, window: &mut Window, cx: &mut App) {
+        match (self, self.address()) {
+            (Self::Function(_), Some(to)) => document.update(cx, |doc, cx| doc.go_to(to, cx)),
+            (_, Some(to)) => window.dispatch_action(Box::new(ShowReferencesTo { to }), cx),
+            (_, None) => {}
+        }
+    }
 }
 
 pub struct SymbolsPane {
@@ -38,11 +57,9 @@ pub struct SymbolsPane {
 
 impl SymbolsPane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
-        let (items, leaves, entry) = {
-            let doc = document.read(cx);
-            let (items, leaves) = SymbolTreeBuilder::build(doc.program(), &HashMap::new());
-            (items, leaves, doc.function().entry)
-        };
+        let doc = document.read(cx);
+        let entry = doc.function().entry;
+        let (items, leaves) = SymbolTreeBuilder::build(doc.program(), &HashMap::new());
         let tree = cx.new(|cx| {
             let mut tree = TreeState::new(cx).items(items);
             SymbolTreeBuilder::select_entry(&mut tree, &leaves, entry, cx);
@@ -84,11 +101,8 @@ impl SymbolsPane {
                 let open = SymbolTreeBuilder::expanded_folders(self.tree.read(cx));
                 let (items, leaves) = SymbolTreeBuilder::build(doc.program(), &open);
                 self.leaves = leaves.into();
-                let (leaves, marked) = (&self.leaves, self.current);
-                self.tree.update(cx, |tree, cx| {
-                    tree.set_items(items, cx);
-                    SymbolTreeBuilder::select_entry(tree, leaves, marked, cx);
-                });
+                self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
+                self.select_current(cx);
             }
             DocumentEvent::AnnotationsChanged | DocumentEvent::DecompilationsFilled => {}
         }
@@ -102,21 +116,41 @@ impl SymbolsPane {
         });
     }
 
+    fn step(&mut self, step: &Step, _: &mut Window, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| {
+            let count = (0..).map_while(|ix| tree.entry(ix)).count();
+            let (selected, scroll) = (tree.selected_index(), tree.scroll_handle());
+            if let Some(ix) = step.target(selected, count, scroll, ROW_HEIGHT) {
+                tree.scroll_to_item(ix, ScrollStrategy::Nearest);
+                tree.set_selected_index(Some(ix), cx);
+            }
+        });
+    }
+
+    /// Runs before the tree's own handler, which then opens and closes the folders.
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(leaf) = self.selected_leaf(cx).cloned() {
+            window.dispatch_action(GoToListing.boxed_clone(), cx);
+            leaf.open(&self.document, window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// The selected symbol, if it leads to an address.
+    fn selected_leaf(&self, cx: &App) -> Option<&SymbolLeaf> {
+        let item = self.tree.read(cx).selected_item()?;
+        let leaf = self.leaves.get(&item.id);
+        leaf.filter(|leaf| leaf.address().is_some())
+    }
+
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(item) = self.tree.read(cx).selected_item() {
-            let name = item.label.to_string();
-            cx.write_to_clipboard(ClipboardItem::new_string(name));
+            cx.write_to_clipboard(ClipboardItem::new_string(item.label.to_string()));
         }
     }
 
     fn copy_address(&mut self, _: &CopyAddress, _: &mut Window, cx: &mut Context<Self>) {
-        let item = self.tree.read(cx).selected_item();
-        let address = match item.and_then(|item| self.leaves.get(&item.id)) {
-            Some(SymbolLeaf::Function(entry)) => Some(*entry),
-            Some(SymbolLeaf::Import { target, .. }) => *target,
-            None => None,
-        };
-        let Some(address) = address else {
+        let Some(address) = self.selected_leaf(cx).and_then(SymbolLeaf::address) else {
             return cx.propagate();
         };
         let address = self.document.read(cx).hex(address);
@@ -170,7 +204,7 @@ impl SymbolsPane {
 
         let row = h_flex()
             .id(ix)
-            .h(px(24.))
+            .h(ROW_HEIGHT)
             .px(px(6.))
             .rounded(px(6.))
             .text_size(px(13.))
@@ -188,19 +222,9 @@ impl SymbolsPane {
                     .child(div().min_w_0().truncate().child(item.label.clone()))
                     .children(note),
             )
-            .map(|row| match leaf {
-                Some(&SymbolLeaf::Function(entry)) => {
-                    let document = document.clone();
-                    row.on_click(move |_, _, cx| {
-                        document.update(cx, |doc, cx| doc.go_to(entry, cx))
-                    })
-                }
-                Some(&SymbolLeaf::Import {
-                    target: Some(to), ..
-                }) => row.on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(ShowReferencesTo { to }), cx)
-                }),
-                _ => row,
+            .when_some(leaf.cloned(), |row, leaf| {
+                let document = document.clone();
+                row.on_click(move |_, window, cx| leaf.open(&document, window, cx))
             })
             .into_any_element()
     }
@@ -217,9 +241,15 @@ impl Render for SymbolsPane {
         let scroll = self.tree.read(cx).scroll_handle().clone();
         let document = self.document.clone();
         let leaves = self.leaves.clone();
+        let (focus, current) = (self.focus_handle(cx), SymbolLeaf::Function(self.current));
         let tree = Tree::new(&self.tree)
-            .item(move |ix, entry, state, _, cx| {
-                Self::render_row(ix, entry, state.is_selected(), &document, &leaves, cx)
+            .item(move |ix, entry, state, window, cx| {
+                let marked = if focus.is_focused(window) {
+                    state.is_selected()
+                } else {
+                    leaves.get(&entry.item().id) == Some(&current)
+                };
+                Self::render_row(ix, entry, marked, &document, &leaves, cx)
             })
             .list_style(StyleRefinement::default().flex_grow_1().size_full())
             .relative()
@@ -227,6 +257,9 @@ impl Render for SymbolsPane {
         div()
             .id("symbols")
             .size_full()
+            .key_context(panes::CONTEXT)
+            .on_action(cx.listener(Self::step))
+            .capture_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::copy_address))
             .pl(px(6.))
@@ -370,13 +403,17 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::base::TreeState;
-    use gpui_kit::{AppContext as _, Entity, ScrollStrategy, SharedString, TestAppContext};
+    use gpui_kit::{
+        AppContext as _, Entity, Focusable as _, ScrollStrategy, SharedString, TestAppContext,
+        WindowOptions,
+    };
     use reve_model::{
         Address, Changes, Function, FunctionChange, Import, Imports, Instruction, Library,
         LibraryEntry, Program, References,
     };
 
     use super::{SymbolLeaf, SymbolTreeBuilder, SymbolsPane};
+    use crate::panes;
     use crate::state::testing;
 
     fn function(name: &str, namespace: &[&str], entry: u64) -> Function {
@@ -606,6 +643,39 @@ mod tests {
             to.map(|to| (to.item_index, to.strategy))
         });
         assert_eq!(shown, Some((3, ScrollStrategy::Center)), "main");
+    }
+
+    #[gpui::test]
+    fn keys_pick_a_symbol_and_enter_goes_there_or_folds(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let (window, pane) = cx
+            .update(|cx| {
+                gpui_kit::init(cx);
+                panes::init(cx);
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    let pane = cx.new(|cx| SymbolsPane::new(document.clone(), cx));
+                    window.focus(&pane.focus_handle(cx), cx);
+                    pane
+                })
+            })
+            .unwrap();
+        let after = |cx: &mut TestAppContext, keys: &str| {
+            cx.simulate_keystrokes(window, keys);
+            cx.read(|cx| {
+                let tree = pane.read(cx).tree.read(cx);
+                let picked = tree.selected_item().map(|item| item.label.to_string());
+                (picked.unwrap(), document.read(cx).address().0)
+            })
+        };
+
+        assert_eq!(after(cx, "down j"), ("main".into(), 0x1000), "the last");
+        assert_eq!(after(cx, "up"), ("helper".into(), 0x1000));
+        assert_eq!(after(cx, "enter"), ("helper".into(), 0x1010));
+        assert_eq!(after(cx, "pageup k"), ("Imports".into(), 0x1010));
+        assert_eq!(after(cx, "j enter"), ("Functions".into(), 0x1010));
+        let tree = cx.read(|cx| pane.read(cx).tree.clone());
+        let folded = ["Imports Imports/", "Functions Functions/"];
+        assert_eq!(shown(cx, &tree), folded);
     }
 
     #[gpui::test]

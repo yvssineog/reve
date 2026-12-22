@@ -14,7 +14,7 @@ use crate::app::commands::bind_keys;
 use crate::app::recent::RecentStore;
 use crate::app::theme::ThemeColors;
 use crate::dialogs::QuickPicker;
-use crate::panes::listing::ListingPane;
+use crate::panes;
 use crate::workspace::WorkspaceView;
 
 struct Studio {
@@ -33,7 +33,7 @@ impl Studio {
         let settings = std::env::temp_dir().join("reve-screenshots-recent.json");
         cx.update(|cx| {
             gpui_kit::init(cx);
-            ListingPane::init(cx);
+            panes::init(cx);
             QuickPicker::init(cx);
             cx.set_global(RecentStore::load(Some(settings)));
             ThemeColors::install(cx);
@@ -152,7 +152,9 @@ fn shoot_all(dark: bool) {
     });
     app.shoot(&format!("drop-{look}"));
     app.drag_file(FileDropEvent::Exited);
-    app.press("x");
+    app.press("tab tab j j");
+    app.shoot(&format!("keys-{look}"));
+    app.press("escape x");
     app.shoot(&format!("references-{look}"));
     app.press("cmd-k");
     app.shoot(&format!("palette-{look}"));

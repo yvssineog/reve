@@ -92,7 +92,7 @@ impl Focusable for FunctionsPane {
 }
 
 impl Render for FunctionsPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.share_view(cx);
         let doc = self.document.read(cx);
         let columns = [
@@ -103,7 +103,7 @@ impl Render for FunctionsPane {
         ];
         let count = doc.program().functions.len();
         self.table
-            .render(columns, count, self.current_row(doc), Self::row, cx)
+            .render(columns, count, self.current_row(doc), Self::row, window, cx)
     }
 }
 

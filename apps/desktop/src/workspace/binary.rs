@@ -1,3 +1,4 @@
+use gpui_kit::base::actions::{SelectLeft, SelectRight};
 use gpui_kit::component::input::Copy;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
@@ -5,9 +6,9 @@ use gpui_kit::*;
 use reve_model::{Address, EngineSession, Program};
 
 use crate::app::actions::{
-    Comment, CopyAddress, CopyDecompilation, GoBack, GoForward, GoTo, RenameFunction,
-    ShowReferences, ShowReferencesTo, ToggleBookmark, ToggleBottom, ToggleSidebar,
-    WORKSPACE_CONTEXT,
+    Comment, CopyAddress, CopyDecompilation, GoBack, GoForward, GoTo, GoToListing, NextPane,
+    PreviousPane, RenameFunction, ShowReferences, ShowReferencesTo, ToggleBookmark, ToggleBottom,
+    ToggleSidebar, WORKSPACE_CONTEXT,
 };
 use crate::app::notice;
 use crate::app::theme::ThemeColors;
@@ -28,6 +29,16 @@ enum BottomTab {
     References,
     Bookmarks,
 }
+
+const TABS: [(BottomTab, &str, &str); 3] = [
+    (BottomTab::Functions, "function-duotone", "Functions"),
+    (
+        BottomTab::References,
+        "arrows-left-right-duotone",
+        "References",
+    ),
+    (BottomTab::Bookmarks, "bookmark-simple-duotone", "Bookmarks"),
+];
 
 /// Which panels show, and which tab the bottom one is on; every binary starts from the default.
 #[derive(Clone, Copy)]
@@ -124,12 +135,68 @@ impl BinaryView {
         session.update(cx, |session, _| session.close());
     }
 
-    fn show_references_to(&mut self, target: Address, cx: &mut Context<Self>) {
+    fn show_references_to(&mut self, target: Address, window: &mut Window, cx: &mut Context<Self>) {
         self.references
             .update(cx, |references, cx| references.show(target, cx));
-        self.layout.bottom_tab = BottomTab::References;
+        self.show_tab(BottomTab::References, window, cx);
+    }
+
+    /// Shows a tab of the bottom panel and gives it the keys.
+    fn show_tab(&mut self, tab: BottomTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout.bottom_tab = tab;
         self.layout.bottom_open = true;
+        window.focus(&self.bottom_pane(cx).1, cx);
         cx.notify();
+    }
+
+    fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = (self.layout.bottom_tab as usize).saturating_add_signed(by);
+        if let Some(&(tab, ..)) = TABS.get(ix) {
+            self.show_tab(tab, window, cx);
+        }
+    }
+
+    fn bottom_pane(&self, cx: &App) -> (AnyView, FocusHandle) {
+        match self.layout.bottom_tab {
+            BottomTab::Functions => {
+                let pane = &self.functions;
+                (pane.clone().into(), pane.focus_handle(cx))
+            }
+            BottomTab::References => {
+                let pane = &self.references;
+                (pane.clone().into(), pane.focus_handle(cx))
+            }
+            BottomTab::Bookmarks => {
+                let pane = &self.bookmarks;
+                (pane.clone().into(), pane.focus_handle(cx))
+            }
+        }
+    }
+
+    /// Gives the keys to the pane `by` places after the one that has them.
+    fn step_pane(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Layout {
+            sidebar_open,
+            bottom_open,
+            ..
+        } = self.layout;
+        let visible: Vec<_> = [
+            sidebar_open.then(|| self.symbols.focus_handle(cx)),
+            Some(self.focus.clone()),
+            Some(self.decompile.focus_handle(cx)),
+            bottom_open.then(|| self.bottom_pane(cx).1),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let at = visible
+            .iter()
+            .position(|pane| pane.contains_focused(window, cx));
+        let to = at.map_or(&self.focus, |at| {
+            let count = visible.len() as isize;
+            &visible[(at as isize + by).rem_euclid(count) as usize]
+        });
+        window.focus(to, cx);
     }
 
     fn toggle_bookmark(&mut self, _: &ToggleBookmark, window: &mut Window, cx: &mut Context<Self>) {
@@ -170,18 +237,14 @@ impl BinaryView {
         }
     }
 
-    fn focus_listing(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-    }
-
-    fn render_body(&self, cx: &mut Context<Self>) -> Div {
+    fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let Layout {
             sidebar_open,
             bottom_open,
             bottom_tab,
         } = self.layout;
         let colors = ThemeColors::of(cx);
-        let theme = cx.theme();
+        let has_keys = |pane: FocusHandle| pane.contains_focused(window, cx);
         let body = |view: AnyView| {
             let view = view.cached(StyleRefinement::default().size_full());
             div().flex_1().min_h_0().w_full().child(view)
@@ -195,11 +258,12 @@ impl BinaryView {
             .child(
                 v_resizable("sidebar").child(
                     panes::pane(
-                        theme,
                         "tree-structure-duotone",
                         colors.symbol,
                         "Symbol Tree",
                         Some(self.name.clone()),
+                        has_keys(self.symbols.focus_handle(cx)),
+                        cx,
                     )
                     .child(body(self.symbols.clone().into())),
                 ),
@@ -207,60 +271,55 @@ impl BinaryView {
 
         let code = h_resizable("code")
             .child(
-                panes::pane(theme, "cpu-duotone", colors.mnemonic, "Listing", None)
-                    .child(body(self.listing.clone().into())),
+                panes::pane(
+                    "cpu-duotone",
+                    colors.mnemonic,
+                    "Listing",
+                    None,
+                    has_keys(self.focus.clone()),
+                    cx,
+                )
+                .child(body(self.listing.clone().into())),
             )
             .child(
                 panes::pane(
-                    theme,
                     "brackets-curly-duotone",
                     colors.string,
                     "Decompile",
                     Some(self.decompile.read(cx).name()),
+                    has_keys(self.decompile.focus_handle(cx)),
+                    cx,
                 )
-                .child(
-                    body(self.decompile.clone().into())
-                        .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_listing)),
-                ),
+                .child(body(self.decompile.clone().into())),
             );
 
-        let tabs = [
-            (BottomTab::Functions, "function-duotone", "Functions"),
-            (
-                BottomTab::References,
-                "arrows-left-right-duotone",
-                "References",
-            ),
-            (BottomTab::Bookmarks, "bookmark-simple-duotone", "Bookmarks"),
-        ]
-        .map(|(tab, glyph, title)| {
+        let (pane, focus) = self.bottom_pane(cx);
+        let tabs = TABS.map(|(tab, glyph, title)| {
             let detail = match tab {
                 BottomTab::References => self.references.read(cx).detail(cx),
                 BottomTab::Functions | BottomTab::Bookmarks => None,
             };
             let picked = bottom_tab == tab;
-            panes::tab(theme, glyph, colors.symbol, title, detail, picked).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.layout.bottom_tab = tab;
-                    cx.notify();
-                },
-            ))
+            panes::tab(glyph, colors.symbol, title, detail, picked, cx)
+                .on_click(cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)))
         });
-        let bottom = panes::tabbed(theme, tabs)
-            .visible(bottom_open)
-            .size(px(210.))
-            .size_range(px(120.)..px(480.))
-            .fixed()
-            .child(
-                body(match bottom_tab {
-                    BottomTab::Functions => self.functions.clone().into(),
-                    BottomTab::References => self.references.clone().into(),
-                    BottomTab::Bookmarks => self.bookmarks.clone().into(),
-                })
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_listing)),
-            );
+        let bottom =
+            panes::tabbed(tabs, has_keys(focus), cx)
+                .visible(bottom_open)
+                .size(px(210.))
+                .size_range(px(120.)..px(480.))
+                .fixed()
+                .child(
+                    body(pane)
+                        .on_action(cx.listener(|this, _: &SelectLeft, window, cx| {
+                            this.step_tab(-1, window, cx)
+                        }))
+                        .on_action(cx.listener(|this, _: &SelectRight, window, cx| {
+                            this.step_tab(1, window, cx)
+                        })),
+                );
 
-        let main = resizable_panel().bg(theme.background).child(
+        let main = resizable_panel().bg(cx.theme().background).child(
             v_resizable("main")
                 .child(resizable_panel().child(code))
                 .child(bottom),
@@ -291,12 +350,21 @@ impl Render for BinaryView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::copy_address))
             .on_action(cx.listener(Self::copy_decompilation))
-            .on_action(cx.listener(|this, _: &ShowReferences, _, cx| {
+            .on_action(cx.listener(|this, _: &ShowReferences, window, cx| {
                 let target = this.document.read(cx).subject();
-                this.show_references_to(target, cx);
+                this.show_references_to(target, window, cx);
             }))
-            .on_action(cx.listener(|this, action: &ShowReferencesTo, _, cx| {
-                this.show_references_to(action.to, cx);
+            .on_action(cx.listener(|this, action: &ShowReferencesTo, window, cx| {
+                this.show_references_to(action.to, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToListing, window, cx| {
+                window.focus(&this.focus, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextPane, window, cx| {
+                this.step_pane(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousPane, window, cx| {
+                this.step_pane(-1, window, cx);
             }))
             .on_action(cx.listener(|this, _: &RenameFunction, window, cx| {
                 let session = this.document.read(cx).session().clone();
@@ -320,7 +388,7 @@ impl Render for BinaryView {
                 window,
                 cx,
             ))
-            .child(self.render_body(cx))
+            .child(self.render_body(window, cx))
             .child(footer::render(&self.name, &self.document, cx))
     }
 }
@@ -340,7 +408,7 @@ mod tests {
     use crate::app::actions::{CopyAddress, CopyDecompilation, ShowReferencesTo, ToggleBookmark};
     use crate::app::commands::bind_keys;
     use crate::app::notice;
-    use crate::panes::listing::ListingPane;
+    use crate::panes;
     use crate::state::Document;
     use crate::state::testing::{self, FakeSession};
 
@@ -349,7 +417,7 @@ mod tests {
     fn show(cx: &mut TestAppContext, program: Program, session: Box<FakeSession>) -> Shown {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            ListingPane::init(cx);
+            panes::init(cx);
             bind_keys(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 let focus = cx.focus_handle();
@@ -371,6 +439,97 @@ mod tests {
             assert!(view.layout.bottom_open);
             view.references.read(cx).detail(cx).map(Into::into)
         })
+    }
+
+    fn has_keys(cx: &mut TestAppContext, (window, view): &Shown) -> &'static str {
+        cx.run_until_parked();
+        cx.update_window(*window, |_, window, cx| {
+            let view = view.read(cx);
+            [
+                ("Symbol Tree", view.symbols.focus_handle(cx)),
+                ("Listing", view.focus.clone()),
+                ("Decompile", view.decompile.focus_handle(cx)),
+                ("Functions", view.functions.focus_handle(cx)),
+                ("References", view.references.focus_handle(cx)),
+                ("Bookmarks", view.bookmarks.focus_handle(cx)),
+            ]
+            .into_iter()
+            .find(|(_, pane)| pane.contains_focused(window, cx))
+            .map_or("nothing", |(name, _)| name)
+        })
+        .unwrap()
+    }
+
+    #[gpui::test]
+    fn keys_walk_the_panes_that_show(cx: &mut TestAppContext) {
+        let shown = show(cx, testing::demo_program(), FakeSession::new(Vec::new()));
+        let mut after = |keys: &str| {
+            cx.simulate_keystrokes(shown.0, keys);
+            has_keys(cx, &shown)
+        };
+        let around = ["tab"; 4].map(&mut after);
+        assert_eq!(around, ["Decompile", "Functions", "Symbol Tree", "Listing"]);
+        assert_eq!(after("shift-tab"), "Symbol Tree");
+        assert_eq!(after("escape"), "Listing");
+        assert_eq!(after("secondary-b shift-tab"), "Functions", "no tree");
+
+        assert_eq!(
+            ["right"; 3].map(&mut after),
+            ["References", "Bookmarks", "Bookmarks"]
+        );
+        assert_eq!(after("left"), "References");
+        assert_eq!(
+            after("escape secondary-j shift-tab"),
+            "Decompile",
+            "no tabs"
+        );
+        assert_eq!(after("x"), "References", "opened and given the keys");
+    }
+
+    #[gpui::test]
+    fn keys_pick_a_row_and_enter_goes_there(cx: &mut TestAppContext) {
+        let shown = show(cx, testing::calling_program(), FakeSession::new(Vec::new()));
+        let doc = document(cx, &shown);
+        let mut cursor_after = |keys: &str| {
+            cx.simulate_keystrokes(shown.0, keys);
+            let cursor = cx.read(|cx| doc.read(cx).address().0);
+            (has_keys(cx, &shown), cursor)
+        };
+
+        assert_eq!(cursor_after("j"), ("Listing", 0x1004));
+        assert_eq!(cursor_after("pagedown"), ("Listing", 0x1020));
+        assert_eq!(cursor_after("pageup"), ("Listing", 0x1000));
+
+        assert_eq!(cursor_after("tab tab down"), ("Functions", 0x1000));
+        assert_eq!(cursor_after("enter"), ("Listing", 0x1010), "helper");
+        assert_eq!(cursor_after("tab tab k enter"), ("Listing", 0x1000));
+        assert_eq!(
+            cursor_after("tab tab pagedown j enter"),
+            ("Listing", 0x1020)
+        );
+        assert_eq!(
+            cursor_after("tab tab k k escape tab tab"),
+            ("Functions", 0x1020)
+        );
+        assert_eq!(cursor_after("escape up"), ("Listing", 0x1014));
+        let without_the_old_pick = cursor_after("tab tab enter");
+        assert_eq!(without_the_old_pick, ("Listing", 0x1010));
+        assert_eq!(cursor_after("pageup"), ("Listing", 0x1000));
+
+        assert_eq!(
+            cursor_after("x j enter"),
+            ("Listing", 0x1014),
+            "the next call"
+        );
+        assert_eq!(cursor_after("up"), ("Listing", 0x1010));
+        let past_the_entry_point = cursor_after("x enter");
+        assert_eq!(past_the_entry_point, ("Listing", 0x1000));
+        assert_eq!(cursor_after("pagedown k"), ("Listing", 0x1014));
+        assert_eq!(
+            cursor_after("j x"),
+            ("References", 0x1020),
+            "a call to a register"
+        );
     }
 
     #[gpui::test]
@@ -428,6 +587,12 @@ mod tests {
         focus(cx, |view, cx| view.functions.focus_handle(cx));
         assert_eq!(copied(cx, &Copy), "main\t00001000\t\t12");
         assert_eq!(copied(cx, &CopyAddress), "00001000", "the function's");
+        cx.simulate_keystrokes(shown.0, "down");
+        assert_eq!(
+            copied(cx, &CopyAddress),
+            "00001010",
+            "the picked function's"
+        );
         move_to(cx, 0x1000);
 
         cx.simulate_keystrokes(shown.0, "x");

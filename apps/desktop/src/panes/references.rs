@@ -4,7 +4,6 @@ use reve_model::{Address, Reference, Site};
 use crate::app::actions::ShowReferences;
 use crate::app::commands;
 use crate::app::theme::ThemeColors;
-use crate::panes;
 use crate::panes::table::{Cell, Column, Row, Table};
 use crate::state::{Document, DocumentEvent, format};
 
@@ -42,13 +41,26 @@ impl ReferencesPane {
         self.rows = references.to_unit(target, len).copied().collect();
         self.rows.sort();
         self.target = Some(target);
-        self.table.scroll().scroll_to_item(0, ScrollStrategy::Top);
+        // An entry point is a row that leads nowhere.
+        let leads =
+            |row: &Reference| matches!(row.from, Site::Memory(from) if doc.at(from).is_some());
+        let first = self
+            .cursor_row(doc)
+            .or_else(|| self.rows.iter().position(leads));
+        self.table.pick(first.unwrap_or(0), cx);
+        let scroll = self.table.scroll();
+        scroll.scroll_to_item(first.unwrap_or(0), ScrollStrategy::Center);
         cx.notify();
     }
 
     pub fn detail(&self, cx: &App) -> Option<SharedString> {
         let target = self.target?;
         Some(format!("to {}", self.document.read(cx).label(target)).into())
+    }
+
+    fn cursor_row(&self, doc: &Document) -> Option<usize> {
+        let cursor = Site::Memory(doc.address());
+        self.rows.iter().position(|row| row.from == cursor)
     }
 
     fn row(&self, ix: usize, doc: &Document, colors: &ThemeColors) -> Row {
@@ -84,18 +96,18 @@ impl Focusable for ReferencesPane {
 }
 
 impl Render for ReferencesPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(target) = self.target else {
             let key = commands::of(&ShowReferences).key(cx);
             let hint = "lists the references to what the cursor points at.";
-            return panes::note(format!("No references shown. {key} {hint}"), cx);
+            let note = format!("No references shown. {key} {hint}");
+            return self.table.note(note, cx);
         };
         let Some(last) = self.rows.last() else {
             let target = self.document.read(cx).label(target);
-            return panes::note(format!("No references to {target}"), cx);
+            return self.table.note(format!("No references to {target}"), cx);
         };
-        let cursor = Site::Memory(self.document.read(cx).address());
-        let selected = self.rows.iter().position(|row| row.from == cursor);
+        let cursor_row = self.cursor_row(self.document.read(cx));
         // Rows are sorted by location, so the last one is the widest.
         let widest = format::site_text(last.from).len();
         let widest = widest.max(LOCATION_HEADING.len());
@@ -106,6 +118,6 @@ impl Render for ReferencesPane {
             Column::new("Ref Type", None),
         ];
         self.table
-            .render(columns, self.rows.len(), selected, Self::row, cx)
+            .render(columns, self.rows.len(), cursor_row, Self::row, window, cx)
     }
 }
