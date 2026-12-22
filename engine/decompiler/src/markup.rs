@@ -147,7 +147,7 @@ impl<'a> MarkupParser<'a> {
             "variable" | "op" | "funcname" | "type" | "field" | "bitfield" | "comment"
             | "label" | "syntax" => {
                 let color = Self::find_attr(attrs, "color")
-                    .and_then(|v| v.parse::<u32>().ok())
+                    .and_then(Self::parse_u32_auto)
                     .map(Self::color_to_token_kind)
                     .unwrap_or(TokenKind::Plain);
                 let addr = Self::find_attr(attrs, "opref")
@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn parses_clang_markup_tokens_signature_and_line_addresses() {
-        let xml = r#"<clang_document><function><break indent="0"/><funcproto><type color="2">int</type><syntax> </syntax><funcname color="3">main</funcname><syntax>(</syntax><type color="2">int</type><syntax> </syntax><variable color="6">argc</variable><syntax>)</syntax></funcproto><break indent="0"/><syntax>{</syntax><break indent="2"/><statement opref="0x10"><op color="0" opref="0x10">return</op><syntax> </syntax><variable color="6" opref="0x10">argc</variable><syntax> </syntax><op opref="0x11">&lt;&lt;</op><syntax> </syntax><variable color="5">1</variable><syntax>;</syntax></statement><break indent="0"/><syntax>}</syntax></function></clang_document>"#;
+        let xml = r#"<clang_document><function><break indent="0"/><funcproto><type color="0x2">int</type><syntax> </syntax><funcname color="0x3">main</funcname><syntax>(</syntax><type color="0x2">int</type><syntax> </syntax><variable color="0x6">argc</variable><syntax>)</syntax></funcproto><break indent="0"/><syntax>{</syntax><break indent="2"/><statement opref="0x10"><op color="0x0" opref="0x10">return</op><syntax> </syntax><variable color="0x6" opref="0x10">argc</variable><syntax> </syntax><op opref="0x11">&lt;&lt;</op><syntax> </syntax><variable color="0x5">1</variable><syntax>;</syntax></statement><break indent="0"/><syntax>}</syntax></function></clang_document>"#;
         let ops = HashMap::from([(0x10u32, 0x401004u64), (0x11u32, 0x401008u64)]);
         let decomp = MarkupParser::parse(xml, &ops);
 

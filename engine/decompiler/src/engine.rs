@@ -248,7 +248,7 @@ pub(crate) fn test_engine(edits_dir: &Path) -> Option<Engine> {
 mod tests {
     use std::fs;
 
-    use reve_model::{Edit, EditError};
+    use reve_model::{Decompilation, Edit, EditError, TokenKind};
     use tempfile::tempdir;
 
     use super::*;
@@ -368,6 +368,16 @@ mod tests {
         }
         let decomp = main_decomp.expect("main decompiled in stream");
         assert!(c_text(&decomp).contains("main("));
+        let Decompilation::Succeeded { lines, .. } = &decomp else {
+            unreachable!()
+        };
+        for kind in [TokenKind::Function, TokenKind::Keyword, TokenKind::Type] {
+            let mut tokens = lines.iter().flat_map(|line| &line.tokens);
+            assert!(
+                tokens.any(|token| token.kind == kind),
+                "no {kind:?} in main"
+            );
+        }
         drop(stream);
 
         let rename_changes = session
