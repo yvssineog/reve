@@ -8,8 +8,9 @@ mod workspace;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 
-use crate::app::actions::{Quit, ToggleAppearance, bind_keys};
+use crate::app::actions::{Quit, ToggleAppearance};
 use crate::app::assets::AppAssets;
+use crate::app::commands;
 use crate::app::recent::RecentStore;
 use crate::app::theme::ThemeColors;
 use crate::app::window;
@@ -24,10 +25,10 @@ fn main() {
         cx.set_global(RecentStore::load(RecentStore::settings_path()));
 
         ThemeColors::install(cx);
-        bind_keys(cx);
+        commands::bind_keys(cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus([Menu::new("rêve").items([MenuItem::action("Quit rêve", Quit)])]);
+        cx.set_menus(commands::menu_bar());
 
         cx.on_action(|_: &ToggleAppearance, cx| {
             let next = if cx.theme().mode.is_dark() {

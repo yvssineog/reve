@@ -1,51 +1,22 @@
-use std::f32::consts::FRAC_PI_2;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Placement, TitleBar, h_flex, oklch,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Placement, TitleBar, h_flex};
 use gpui_kit::*;
 
 use crate::app::actions::{GoBack, GoForward, GoTo, ToggleAppearance, ToggleBottom, ToggleSidebar};
-use crate::app::assets::AppAssets;
+use crate::app::commands;
 use crate::app::theme::key_badge;
 use crate::state::Document;
 use crate::workspace::binary::Layout;
-use crate::workspace::file_menu::{FileMenu, TITLE_BAR_HEIGHT};
-
-const GLYPH_SIZE: Pixels = px(18.);
+use crate::workspace::file_menu::{self, TITLE_BAR_HEIGHT};
 
 pub fn render(layout: Layout, document: &Document, window: &Window, cx: &App) -> TitleBar {
-    let dark = cx.theme().mode.is_dark();
-    let (sidebar_open, bottom_open) = (layout.sidebar_open(), layout.bottom_open());
-    let sidebar = command(
-        tool("sidebar", sidebar_glyph(sidebar_open, GLYPH_SIZE), cx),
-        sidebar_label(sidebar_open),
-        ToggleSidebar,
-    );
-    let bottom = command(
-        tool("bottom", bottom_glyph(bottom_open, GLYPH_SIZE), cx),
-        bottom_label(bottom_open),
-        ToggleBottom,
-    );
-    let appearance = command(
-        tool("appearance", appearance_glyph(dark, GLYPH_SIZE), cx),
-        appearance_label(dark),
-        ToggleAppearance,
-    );
-    let back = command(
-        tool("back", AppAssets::icon("caret-left", GLYPH_SIZE), cx),
-        "Back",
-        GoBack,
-    )
-    .disabled(!document.can_go_back());
-    let forward = command(
-        tool("forward", AppAssets::icon("caret-right", GLYPH_SIZE), cx),
-        "Forward",
-        GoForward,
-    )
-    .disabled(!document.can_go_forward());
+    let sidebar = button(&ToggleSidebar, layout.sidebar_open(), cx);
+    let bottom = button(&ToggleBottom, layout.bottom_open(), cx);
+    let appearance = button(&ToggleAppearance, cx.theme().mode.is_dark(), cx);
+    let back = button(&GoBack, false, cx).disabled(!document.can_go_back());
+    let forward = button(&GoForward, false, cx).disabled(!document.can_go_forward());
 
     TitleBar::new()
         .h(TITLE_BAR_HEIGHT)
@@ -53,8 +24,8 @@ pub fn render(layout: Layout, document: &Document, window: &Window, cx: &App) ->
         .child(
             h_flex().flex_1().child(
                 controls()
-                    .ml(FileMenu::left_inset())
-                    .child(FileMenu::button(cx))
+                    .ml(file_menu::left_inset())
+                    .child(file_menu::button(cx))
                     .child(sidebar)
                     .child(back)
                     .child(forward),
@@ -69,46 +40,10 @@ pub fn render(layout: Layout, document: &Document, window: &Window, cx: &App) ->
         )
 }
 
-pub fn sidebar_label(open: bool) -> &'static str {
-    if open {
-        "Hide Project and Symbol Tree"
-    } else {
-        "Show Project and Symbol Tree"
-    }
-}
-
-pub fn bottom_label(open: bool) -> &'static str {
-    if open { "Hide windows" } else { "Show windows" }
-}
-
-pub fn appearance_label(dark: bool) -> &'static str {
-    if dark {
-        "Switch to light mode"
-    } else {
-        "Switch to dark mode"
-    }
-}
-
-pub fn sidebar_glyph(open: bool, size: Pixels) -> Icon {
-    AppAssets::icon(if open { "panel-open" } else { "panel-closed" }, size)
-}
-
-pub fn bottom_glyph(open: bool, size: Pixels) -> Icon {
-    sidebar_glyph(open, size).rotate(radians(-FRAC_PI_2))
-}
-
-pub fn appearance_glyph(dark: bool, size: Pixels) -> Icon {
-    let (glyph, hue) = if dark {
-        ("moon-duotone", oklch(0.86, 0.15, 88.))
-    } else {
-        ("sun-duotone", oklch(0.56, 0.17, 298.4))
-    };
-    AppAssets::icon(glyph, size).text_color(hue)
-}
-
-fn tool(id: &'static str, icon: impl IntoElement, cx: &App) -> Button {
+fn button(action: &'static dyn Action, on: bool, cx: &App) -> Button {
+    let command = commands::of(action);
     let ink = cx.theme().foreground;
-    Button::new(id)
+    Button::new(command.name())
         .custom(
             ButtonCustomVariant::new(cx)
                 .foreground(ink.opacity(0.64))
@@ -118,20 +53,17 @@ fn tool(id: &'static str, icon: impl IntoElement, cx: &App) -> Button {
         .size_7()
         .p_0()
         .rounded(px(6.))
-        .child(icon)
-}
-
-fn command(button: Button, label: &'static str, action: impl Action + Clone) -> Button {
-    button
-        .tooltip_with_action(label, &action, None)
+        .child(command.icon(on, px(18.)))
+        .tooltip_with_action(command.label(on), action, None)
         .tooltip_placement(Placement::Bottom)
         .tooltip_show_delay(Duration::from_millis(400))
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
 fn go_to_button(window: &Window, cx: &App) -> Button {
+    let command = commands::of(&GoTo);
     let ink = cx.theme().foreground;
-    Button::new("go-to")
+    Button::new(command.name())
         .custom(
             ButtonCustomVariant::new(cx)
                 .foreground(ink.opacity(0.56))
@@ -150,9 +82,9 @@ fn go_to_button(window: &Window, cx: &App) -> Button {
                 .pl(px(9.))
                 .pr(px(5.))
                 .text_size(px(12.5))
-                .child(AppAssets::icon("magnifying-glass-bold", px(14.)))
-                .child("Go to address or symbol")
-                .child(key_badge("G", cx).ml_auto()),
+                .child(command.icon(false, px(14.)))
+                .child(command.name())
+                .child(key_badge(command.key(cx), cx).ml_auto()),
         )
         .on_click(|_, window, cx| window.dispatch_action(GoTo.boxed_clone(), cx))
 }

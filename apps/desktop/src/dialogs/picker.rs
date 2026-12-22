@@ -189,6 +189,7 @@ impl QuickPicker {
         colors: &ThemeColors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let ink = cx.theme().foreground;
         let note = match &row.note {
             PickerNote::None => None,
             PickerNote::Text(text) => Some(
@@ -211,12 +212,10 @@ impl QuickPicker {
             .font_family(self.font.clone())
             .text_size(px(13.))
             .text_color(colors.fg)
-            .when(ix == self.selected, |el| {
-                el.bg(cx.theme().foreground.opacity(0.08))
-            })
+            .when(ix == self.selected, |el| el.bg(ink.opacity(0.08)))
             .on_mouse_move(cx.listener(move |picker, _, _, cx| picker.select(ix, cx)))
             .on_click(cx.listener(move |picker, _, window, cx| picker.pick(ix, window, cx)))
-            .child(row.icon.clone())
+            .child(div().text_color(ink.opacity(0.64)).child(row.icon.clone()))
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
             .children(note)
     }

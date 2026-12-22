@@ -1,20 +1,21 @@
 use std::path::PathBuf;
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use reve_decompiler::{Engine, EngineError, OpenedProgram};
 use reve_model::{EngineSession, Program};
 
 use crate::app::actions::{
-    ClearRecent, CloseBinary, CloseWindow, HOME_CONTEXT, OpenBinary, OpenBinaryInNewWindow,
-    OpenRecent, OpenRecentBinary, RemoveRecentBinary, ShowCommands, ToggleFrameStats,
+    ClearRecent, CloseBinary, CloseWindow, HOME_CONTEXT, OpenBinary, OpenRecent, OpenRecentBinary,
+    RemoveRecentBinary, ShowCommands, ToggleFrameStats,
 };
 use crate::app::recent::{self, RecentStore};
 use crate::app::{notice, window};
 use crate::dialogs::QuickPicker;
-use crate::home::{AnimatedLogo, HomeScreen};
+use crate::home::{AnimatedLogo, screen};
 use crate::workspace::binary::BinaryView;
-use crate::workspace::commands::{CommandContext, CommandRegistry};
 use crate::workspace::frame_stats::FrameStats;
+use crate::workspace::palette;
 
 type Analyzed = Result<(Program, Box<dyn EngineSession>), EngineError>;
 
@@ -149,47 +150,32 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn on_open_binary(&mut self, _: &OpenBinary, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_open_binary(&mut self, action: &OpenBinary, window: &mut Window, cx: &mut Context<Self>) {
+        let in_new_window = action.in_new_window;
+        let prompt = if in_new_window {
+            "Open in new window"
+        } else {
+            "Open"
+        };
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
             };
-            let Some(binary) = paths.into_iter().next() else {
+            let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            this.update_in(cx, |this, window, cx| this.open(binary, window, cx))
-                .ok();
-        })
-        .detach();
-    }
-
-    fn on_open_binary_in_new_window(
-        &mut self,
-        _: &OpenBinaryInNewWindow,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open in New Window".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
+            let open = OpenRecentBinary {
+                path,
+                in_new_window,
             };
-            let Some(binary) = paths.into_iter().next() else {
-                return;
-            };
-            this.update_in(cx, |_, window, cx| {
-                Self::open_in_new_window(binary, window, cx)
+            this.update_in(cx, |this, window, cx| {
+                this.on_open_recent_binary(&open, window, cx)
             })
             .ok();
         })
@@ -198,10 +184,7 @@ impl WorkspaceView {
 
     fn on_open_recent(&mut self, _: &OpenRecent, window: &mut Window, cx: &mut Context<Self>) {
         let files = cx.global::<RecentStore>().entries();
-        if files.is_empty() {
-            return;
-        }
-        let sections = CommandRegistry::recent_sections(files, window, cx);
+        let sections = palette::recent_sections(files, window, cx);
         QuickPicker::open_commands(sections, window, cx);
     }
 
@@ -217,16 +200,10 @@ impl WorkspaceView {
             RecentStore::refresh(cx);
             return;
         }
-        if action.in_new_window {
-            Self::open_in_new_window(action.path.clone(), window, cx);
-        } else {
+        if !action.in_new_window {
             self.open(action.path.clone(), window, cx);
-        }
-    }
-
-    fn open_in_new_window(binary: PathBuf, window: &mut Window, cx: &mut App) {
-        if let Err(error) = window::open(cx, Some(binary.clone())) {
-            let path = binary.display();
+        } else if let Err(error) = window::open(cx, Some(action.path.clone())) {
+            let path = action.path.display();
             notice::failure(
                 format!("Could not open {path} in a new window: {error}"),
                 window,
@@ -264,18 +241,8 @@ impl WorkspaceView {
     }
 
     fn on_close_binary(&mut self, _: &CloseBinary, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(&self.screen, Screen::Home(_)) {
-            window.set_window_title("rêve");
-            self.show(Screen::Home(cx.new(AnimatedLogo::new)), window, cx);
-        }
-    }
-
-    fn on_close_window(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.windows().len() <= 1 {
-            cx.quit();
-            return;
-        }
-        window.remove_window();
+        window.set_window_title("rêve");
+        self.show(Screen::Home(cx.new(AnimatedLogo::new)), window, cx);
     }
 }
 
@@ -285,18 +252,17 @@ impl Render for WorkspaceView {
             .frame_stats
             .as_mut()
             .map(|stats| stats.render(window, cx));
+        let recent = cx.global::<RecentStore>().entries();
+        let has_recent = !recent.is_empty();
         let screen = match &self.screen {
-            Screen::Home(logo) => {
-                let recent = cx.global::<RecentStore>().entries();
-                HomeScreen::render(logo.clone(), recent, window, cx)
-                    .key_context(HOME_CONTEXT)
-                    .track_focus(&self.focus)
-            }
+            Screen::Home(logo) => screen::render(logo.clone(), recent, window, cx)
+                .key_context(HOME_CONTEXT)
+                .track_focus(&self.focus),
             Screen::Analyzing { binary, .. } => {
-                HomeScreen::analyzing(binary, window, cx).track_focus(&self.focus)
+                screen::analyzing(binary, window, cx).track_focus(&self.focus)
             }
             Screen::Failed { binary, why } => {
-                HomeScreen::failed(binary, why.clone(), window, cx).track_focus(&self.focus)
+                screen::failed(binary, why.clone(), window, cx).track_focus(&self.focus)
             }
             Screen::Ready(view) => div().size_full().child(view.clone()),
         };
@@ -304,15 +270,12 @@ impl Render for WorkspaceView {
             .size_full()
             .relative()
             .on_action(cx.listener(|this, _: &ShowCommands, window, cx| {
-                let ctx = CommandContext {
-                    binary: match &this.screen {
-                        Screen::Ready(view) => Some(view.read(cx)),
-                        _ => None,
-                    },
-                    has_open_binary: !matches!(this.screen, Screen::Home(_)),
-                    stats_visible: this.frame_stats.is_some(),
+                let binary = match &this.screen {
+                    Screen::Ready(view) => Some(view),
+                    _ => None,
                 };
-                let sections = CommandRegistry::workspace_sections(&ctx, window, cx);
+                let stats_visible = this.frame_stats.is_some();
+                let sections = palette::command_sections(binary, stats_visible, window, cx);
                 QuickPicker::open_commands(sections, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleFrameStats, _, cx| {
@@ -323,13 +286,18 @@ impl Render for WorkspaceView {
                 cx.notify();
             }))
             .on_action(cx.listener(Self::on_open_binary))
-            .on_action(cx.listener(Self::on_open_binary_in_new_window))
-            .on_action(cx.listener(Self::on_open_recent))
             .on_action(cx.listener(Self::on_open_recent_binary))
             .on_action(cx.listener(Self::on_remove_recent_binary))
-            .on_action(cx.listener(Self::on_clear_recent))
-            .on_action(cx.listener(Self::on_close_binary))
-            .on_action(cx.listener(Self::on_close_window))
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            // Without a handler the palette hides a command and the menu bar disables it.
+            .when(has_recent, |shell| {
+                shell
+                    .on_action(cx.listener(Self::on_open_recent))
+                    .on_action(cx.listener(Self::on_clear_recent))
+            })
+            .when(!matches!(self.screen, Screen::Home(_)), |shell| {
+                shell.on_action(cx.listener(Self::on_close_binary))
+            })
             .child(screen)
             .children(stats)
     }
@@ -348,7 +316,8 @@ mod tests {
     use reve_model::{Address, EngineSession, Program};
 
     use super::{Screen, WorkspaceView};
-    use crate::app::actions::{ClearRecent, CloseBinary, OpenRecentBinary, bind_keys};
+    use crate::app::actions::{ClearRecent, CloseBinary, OpenRecentBinary, Quit};
+    use crate::app::commands::bind_keys;
     use crate::app::notice;
     use crate::app::recent::RecentStore;
     use crate::app::window;
@@ -356,6 +325,7 @@ mod tests {
     use crate::panes::listing::ListingPane;
     use crate::state::Document;
     use crate::state::testing::{self, FakeSession};
+    use crate::workspace::palette;
 
     type AppWindow = (AnyWindowHandle, Entity<WorkspaceView>);
 
@@ -525,18 +495,18 @@ mod tests {
         let blocked = tempfile::NamedTempFile::new().unwrap();
         let settings = blocked.path().join("settings.json");
         cx.update(|cx| cx.set_global(RecentStore::load(Some(settings))));
-        cx.dispatch_action(app.0, ClearRecent);
-        assert_eq!(
-            notice::shown(cx, app.0),
-            2,
-            "a recent list that cannot be saved"
-        );
-
         open(cx, &app, "first");
         assert_eq!(
             notice::shown(cx, app.0),
-            3,
+            2,
             "a binary that cannot be remembered"
+        );
+
+        cx.dispatch_action(app.0, ClearRecent);
+        assert_eq!(
+            notice::shown(cx, app.0),
+            3,
+            "a recent list that cannot be saved"
         );
     }
 
@@ -619,6 +589,87 @@ mod tests {
         assert!(!sidebar_open(cx, &app));
         cx.simulate_keystrokes(app.0, "secondary-b");
         assert!(sidebar_open(cx, &app));
+    }
+
+    fn offered(cx: &mut TestAppContext, app: &AppWindow) -> Vec<String> {
+        cx.run_until_parked();
+        update(cx, app, |view, window, cx| {
+            let binary = match &view.screen {
+                Screen::Ready(binary) => Some(binary),
+                _ => None,
+            };
+            palette::command_sections(binary, view.frame_stats.is_some(), window, cx)
+                .into_iter()
+                .flat_map(|section| section.rows)
+                .map(|row| row.label.to_string())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn the_palette_offers_what_the_window_can_do_now(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        cx.update(|cx| {
+            cx.on_action(|_: &Quit, _| {});
+        });
+        assert_eq!(
+            offered(cx, &app),
+            [
+                "Open binary",
+                "Open binary in new window",
+                "Close window",
+                "Hide frame stats",
+                "Quit rêve",
+            ]
+        );
+
+        let binary = tempfile::NamedTempFile::new().unwrap();
+        analyze(cx, &app, binary.path().to_str().unwrap());
+        assert_eq!(
+            offered(cx, &app),
+            [
+                "Go to address or symbol",
+                "Go back",
+                "Go forward",
+                "Show references to main",
+                "Rename function",
+                "Comment instruction",
+                "Bookmark instruction",
+                "Open binary",
+                "Open binary in new window",
+                "Open recent",
+                "Clear recent",
+                "Close binary",
+                "Close window",
+                "Hide Symbol Tree",
+                "Hide Functions, References and Bookmarks",
+                "Hide frame stats",
+                "Quit rêve",
+            ]
+        );
+
+        cx.simulate_keystrokes(app.0, "secondary-k");
+        cx.run_until_parked();
+        cx.simulate_input(app.0, "symbol tree");
+        cx.simulate_keystrokes(app.0, "enter");
+        assert!(!sidebar_open(cx, &app));
+        assert!(offered(cx, &app).contains(&"Show Symbol Tree".to_owned()));
+    }
+
+    #[gpui::test]
+    fn a_comment_can_be_started_from_the_symbol_tree(cx: &mut TestAppContext) {
+        let app = launch(cx);
+        let doc = analyze(cx, &app, "first");
+        cx.run_until_parked();
+
+        press(cx, &app, 100., 134.);
+        cx.simulate_keystrokes(app.0, ";");
+        cx.run_until_parked();
+        cx.simulate_input(app.0, "entry point");
+        cx.simulate_keystrokes(app.0, "enter");
+        cx.run_until_parked();
+        let comment = cx.read(|cx| doc.read(cx).current_code().1.comment.clone());
+        assert_eq!(comment.as_deref(), Some("entry point"));
     }
 
     #[gpui::test]

@@ -1,5 +1,7 @@
 use gpui_kit::*;
 
+use crate::app::actions::ToggleBookmark;
+use crate::app::commands;
 use crate::app::theme::ThemeColors;
 use crate::panes;
 use crate::panes::table::{Column, Row, Table, cell};
@@ -55,11 +57,7 @@ impl Render for BookmarksPane {
         let doc = self.document.read(cx);
         let count = doc.program().bookmarks.len();
         if count == 0 {
-            let key = if cfg!(target_os = "macos") {
-                "⌘D"
-            } else {
-                "Ctrl+D"
-            };
+            let key = commands::of(&ToggleBookmark).key(cx);
             return panes::note(
                 format!("No bookmarks. {key} bookmarks the cursor's instruction."),
                 cx,

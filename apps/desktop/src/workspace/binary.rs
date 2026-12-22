@@ -4,8 +4,8 @@ use gpui_kit::*;
 use reve_model::{Address, EngineSession, Program};
 
 use crate::app::actions::{
-    GoBack, GoForward, GoTo, RenameFunction, ShowReferences, ShowReferencesTo, ToggleBookmark,
-    ToggleBottom, ToggleSidebar, WORKSPACE_CONTEXT,
+    Comment, GoBack, GoForward, GoTo, RenameFunction, ShowReferences, ShowReferencesTo,
+    ToggleBookmark, ToggleBottom, ToggleSidebar, WORKSPACE_CONTEXT,
 };
 use crate::app::notice;
 use crate::app::theme::ThemeColors;
@@ -18,8 +18,7 @@ use crate::panes::listing::ListingPane;
 use crate::panes::references::ReferencesPane;
 use crate::panes::symbols::SymbolsPane;
 use crate::state::{Document, DocumentEvent, SessionController, SessionLost};
-use crate::workspace::footer::StatusBar;
-use crate::workspace::header;
+use crate::workspace::{footer, header};
 
 #[derive(Clone, Copy, PartialEq)]
 enum BottomTab {
@@ -269,6 +268,10 @@ impl Render for BinaryView {
                 let session = this.document.read(cx).session().clone();
                 RenameDialog::open(this.document.clone(), session, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &Comment, window, cx| {
+                this.listing
+                    .update(cx, |listing, cx| listing.open_comment(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.layout.sidebar_open = !this.layout.sidebar_open;
                 cx.notify();
@@ -284,7 +287,7 @@ impl Render for BinaryView {
                 cx,
             ))
             .child(self.render_body(cx))
-            .child(StatusBar::render(&self.name, &self.document, cx))
+            .child(footer::render(&self.name, &self.document, cx))
     }
 }
 
@@ -296,7 +299,8 @@ mod tests {
     use reve_model::{Address, Edit, EditError, Program};
 
     use super::{BinaryView, BottomTab};
-    use crate::app::actions::{ShowReferencesTo, ToggleBookmark, bind_keys};
+    use crate::app::actions::{ShowReferencesTo, ToggleBookmark};
+    use crate::app::commands::bind_keys;
     use crate::app::notice;
     use crate::panes::listing::ListingPane;
     use crate::state::Document;

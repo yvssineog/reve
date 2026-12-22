@@ -32,7 +32,7 @@ const MNEMONIC_COL: usize = 7;
 const OPERANDS_COL: usize = 30;
 const STRINGS_BESIDE_FIELD: f32 = 0.45;
 
-actions!(listing, [HalfPageDown, HalfPageUp, Comment]);
+actions!(listing, [HalfPageDown, HalfPageUp]);
 
 pub struct ListingPane {
     document: Entity<Document>,
@@ -55,7 +55,6 @@ impl ListingPane {
             KeyBinding::new("pagedown", SelectPageDown, Some(KEYS_CONTEXT)),
             KeyBinding::new("ctrl-d", HalfPageDown, Some(KEYS_CONTEXT)),
             KeyBinding::new("ctrl-u", HalfPageUp, Some(KEYS_CONTEXT)),
-            KeyBinding::new(";", Comment, Some(KEYS_CONTEXT)),
             KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
             KeyBinding::new("escape", Cancel, Some(CONTEXT)),
         ]);
@@ -139,7 +138,7 @@ impl ListingPane {
         }
     }
 
-    fn open_comment(&mut self, _: &Comment, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (address, existing) = {
             let doc = self.document.read(cx);
             if let Some(why) = doc.session().read(cx).unavailable() {
@@ -372,7 +371,6 @@ impl Render for ListingPane {
             .on_action(cx.listener(|this, _: &HalfPageUp, _, cx| this.half_page(-1, cx)))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::open_comment))
             .child(
                 uniform_list(
                     "listing",
@@ -410,7 +408,7 @@ mod tests {
         LibraryEntry,
     };
 
-    use super::{Comment, ListingPane, function_hue};
+    use super::{ListingPane, function_hue};
     use crate::app::notice;
     use crate::app::theme::ThemeColors;
     use crate::state::Document;
@@ -445,7 +443,7 @@ mod tests {
 
     fn type_comment(cx: &mut TestAppContext, listing: &Listing, text: &str) {
         update(cx, listing, |pane, window, cx| {
-            pane.open_comment(&Comment, window, cx);
+            pane.open_comment(window, cx);
             let field = pane.comment.as_ref().expect("editor opens").field().clone();
             field.update(cx, |field, cx| field.set_value(text, window, cx));
             pane.confirm(&Confirm { secondary: false }, window, cx);
@@ -511,7 +509,7 @@ mod tests {
         update(cx, &listing, |pane, window, cx| {
             let session = pane.document.read(cx).session().clone();
             session.update(cx, |session, _| session.close());
-            pane.open_comment(&Comment, window, cx);
+            pane.open_comment(window, cx);
         });
         assert_eq!(editor(cx, &listing), None);
         assert_eq!(notice::shown(cx, listing.0), 1);

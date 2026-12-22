@@ -2,6 +2,8 @@ use gpui_kit::component::h_flex;
 use gpui_kit::*;
 use reve_model::{Address, Reference, Site};
 
+use crate::app::actions::ShowReferences;
+use crate::app::commands;
 use crate::app::theme::ThemeColors;
 use crate::panes;
 use crate::panes::table::{Column, Row, Table, cell};
@@ -85,10 +87,9 @@ impl ReferencesPane {
 impl Render for ReferencesPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(target) = self.target else {
-            return panes::note(
-                "No references shown. X lists the references to what the cursor points at.",
-                cx,
-            );
+            let key = commands::of(&ShowReferences).key(cx);
+            let hint = "lists the references to what the cursor points at.";
+            return panes::note(format!("No references shown. {key} {hint}"), cx);
         };
         let Some(last) = self.rows.last() else {
             let target = self.document.read(cx).label(target);
