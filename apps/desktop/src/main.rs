@@ -2,6 +2,8 @@ mod app;
 mod dialogs;
 mod home;
 mod panes;
+#[cfg(all(test, target_os = "macos"))]
+mod screenshots;
 mod state;
 mod workspace;
 

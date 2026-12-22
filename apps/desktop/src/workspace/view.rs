@@ -74,6 +74,19 @@ impl WorkspaceView {
         this
     }
 
+    #[cfg(test)]
+    pub fn is_ready(&self, cx: &App) -> bool {
+        let Screen::Ready(view) = &self.screen else {
+            return false;
+        };
+        view.read(cx)
+            .document()
+            .read(cx)
+            .function()
+            .decompilation
+            .is_some()
+    }
+
     fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         if let Screen::Ready(view) = &self.screen {
             view.update(cx, BinaryView::close);
