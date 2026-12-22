@@ -2,9 +2,14 @@ use std::ops::Range;
 
 use reve_model::{Address, Program};
 
+/// Compilers align code with less padding than this, which no function owns.
+const ALIGNMENT: u64 = 16;
+
 #[derive(Debug, PartialEq)]
 pub enum ListingRow {
     Gap,
+    /// Says whose code follows where it does not start at an entry.
+    Part(usize),
     Plate(usize),
     Signature(usize),
     Label(usize),
@@ -25,8 +30,16 @@ impl ListingLayout {
         let mut follows = None;
         for &(address, f_ix, i_ix) in code {
             let function = &program.functions[f_ix];
-            if follows.is_some_and(|follows| follows != (f_ix, address)) {
-                rows.push(ListingRow::Gap);
+            let continues = follows.is_some_and(|(before, end): (usize, u64)| {
+                before == f_ix && address.0.wrapping_sub(end) < ALIGNMENT
+            });
+            if !continues {
+                if !rows.is_empty() {
+                    rows.push(ListingRow::Gap);
+                }
+                if address != function.entry {
+                    rows.push(ListingRow::Part(f_ix));
+                }
             }
             if address == function.entry {
                 if function.plate.is_some() {
@@ -40,7 +53,7 @@ impl ListingLayout {
             instructions.push((address, rows.len()));
             rows.push(ListingRow::Code(f_ix, i_ix));
             let size = u64::from(function.instructions[i_ix].size);
-            follows = Some((f_ix, Address(address.0.wrapping_add(size))));
+            follows = Some((f_ix, address.0.wrapping_add(size)));
         }
         Self { rows, instructions }
     }
@@ -77,7 +90,8 @@ impl ListingLayout {
             .iter()
             .filter_map(|row| match *row {
                 ListingRow::Gap => None,
-                ListingRow::Plate(ix)
+                ListingRow::Part(ix)
+                | ListingRow::Plate(ix)
                 | ListingRow::Signature(ix)
                 | ListingRow::Label(ix)
                 | ListingRow::Code(ix, _) => Some(program.functions[ix].entry),
@@ -153,7 +167,7 @@ mod tests {
                 (Address(0x1010), 5),
                 (Address(0x1014), 6),
                 (Address(0x1020), 9),
-                (Address(0x1030), 11),
+                (Address(0x1030), 12),
             ]
         );
         for &(address, row) in &layout.instructions {
@@ -165,7 +179,7 @@ mod tests {
         assert_eq!(layout.cursor_row(Address(0x1008)), 5);
         assert_eq!(layout.cursor_row(Address(0x1031)), 1);
         assert_eq!(layout.step_from(2, 1), 5);
-        assert_eq!(layout.step_from(9, 5), 11);
+        assert_eq!(layout.step_from(9, 5), 12);
         assert_eq!(layout.step_from(5, -9), 1);
     }
 
@@ -179,6 +193,7 @@ mod tests {
         assert_eq!(
             build(&program).rows(),
             [
+                Part(2),
                 Code(2, 0),
                 Gap,
                 Label(0),
@@ -194,6 +209,19 @@ mod tests {
                 Label(2),
                 Code(2, 1),
             ]
+        );
+    }
+
+    #[test]
+    fn padding_inside_a_function_does_not_divide_it() {
+        use ListingRow::*;
+        let mut program = demo_program();
+        program.functions.truncate(1);
+        program.functions[0].instructions[1].address = Address(0x1010);
+        program.functions[0].instructions[2].address = Address(0x1024);
+        assert_eq!(
+            build(&program).rows(),
+            [Label(0), Code(0, 0), Code(0, 1), Gap, Part(0), Code(0, 2)]
         );
     }
 

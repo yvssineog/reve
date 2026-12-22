@@ -225,6 +225,10 @@ impl ListingPane {
                 .w_full()
                 .child(div().flex_1().h_px().bg(colors.hairline))
                 .into_any_element(),
+            ListingRow::Part(f_ix) => {
+                let name = format::qualified_name(&program.functions[*f_ix]);
+                line(format!("part of {name}"))
+            }
             ListingRow::Plate(f_ix) => {
                 let text = program.functions[*f_ix].plate.as_deref();
                 line(text.map(format::plate).unwrap_or_default())
@@ -276,7 +280,11 @@ impl ListingPane {
         columns.push(&doc.hex(instruction.address), doc.digits() + 2, colors.fg_3);
         columns.push(&bytes.join(" "), BYTES_COL, colors.fg_4);
         columns.push(&instruction.mnemonic, MNEMONIC_COL, colors.mnemonic);
-        columns.push(&operands, OPERANDS_COL, hue);
+        columns.push(
+            &operands,
+            OPERANDS_COL.max(operands.chars().count() + EOL_GAP),
+            hue,
+        );
         let field = self.comment.as_ref().filter(|c| c.row() == ix);
         let beside = columns.push_remarks(instruction, field.is_some(), colors);
 
