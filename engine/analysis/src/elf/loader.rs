@@ -19,7 +19,7 @@ use sha2::{Digest as _, Sha256};
 use crate::{
     elf::{
         ElfError, ElfImage, MemorySegment, PIE_BASE, Section, Symbol, eh_frame::EhFrameParser,
-        plt::PltResolver,
+        go_functions, plt::PltResolver,
     },
     symbols::{Demangler, ImportBuilder},
 };
@@ -126,6 +126,7 @@ impl<'a> ElfLoader<'a> {
             base,
             entry_point,
             segments,
+            go_functions: go_functions::find(&parsed_sections.sections),
             sections: parsed_sections.sections,
             symbols: parsed_symbols.symbols,
             plt_thunks,

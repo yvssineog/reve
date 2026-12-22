@@ -114,6 +114,7 @@ impl<'a> FunctionDiscoverer<'a> {
         let mut by_entry = BTreeMap::new();
         self.seed_plt_thunks(&mut by_entry);
         self.seed_function_symbols(&mut by_entry);
+        self.seed_go_functions(&mut by_entry);
         self.seed_eh_frame_fdes(&mut by_entry, cold_addresses);
         self.seed_entry_and_init_arrays(&mut by_entry);
         by_entry
@@ -174,6 +175,22 @@ impl<'a> FunctionDiscoverer<'a> {
                     raw_name,
                     namespace,
                     demangled: sym.demangled.clone(),
+                    is_thunk: false,
+                });
+        }
+    }
+
+    fn seed_go_functions(&self, by_entry: &mut BTreeMap<Address, DiscoveredFunction>) {
+        for function in &self.elf.go_functions {
+            by_entry
+                .entry(function.entry)
+                .or_insert_with(|| DiscoveredFunction {
+                    entry: function.entry,
+                    size: function.size,
+                    name: function.name.replace(char::is_whitespace, "_"),
+                    raw_name: Some(function.name.clone()),
+                    namespace: function.package().map(str::to_owned).into_iter().collect(),
+                    demangled: None,
                     is_thunk: false,
                 });
         }
