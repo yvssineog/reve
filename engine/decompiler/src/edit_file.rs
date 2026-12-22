@@ -14,9 +14,19 @@ pub(crate) enum EditFile {
     /// No edits directory: edits last for the session only.
     Unsaved,
     /// The lock is held for the session's lifetime so no other session writes this file.
-    Owned { path: PathBuf, _lock: File },
+    Owned { path: PathBuf, _lock: EditLock },
     /// Saving would overwrite edits this session does not own; the reason is shown to the user.
     ReadOnly(String),
+}
+
+/// Unlocks on drop. Closing the file would not be enough: a worker that another thread is starting
+/// holds a copy of it, and so the lock, until it runs its own program.
+pub(crate) struct EditLock(File);
+
+impl Drop for EditLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 impl EditFile {
@@ -65,7 +75,7 @@ impl EditFile {
         }
     }
 
-    fn lock(path: &Path) -> Result<File, String> {
+    fn lock(path: &Path) -> Result<EditLock, String> {
         let unavailable =
             |err: io::Error| format!("Edits are disabled: the edit lock is unavailable ({err}).");
         if let Some(dir) = path.parent() {
@@ -78,7 +88,7 @@ impl EditFile {
             .open(path.with_extension("lock"))
             .map_err(unavailable)?;
         match lock.try_lock() {
-            Ok(()) => Ok(lock),
+            Ok(()) => Ok(EditLock(lock)),
             Err(TryLockError::WouldBlock) => Err(
                 "This binary is open in another rêve session; edits are disabled here \
                  so the two do not overwrite each other."
@@ -102,5 +112,27 @@ impl EditFile {
         })?;
         eprintln!("unparseable edits kept as {}: {why}", aside.display());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn a_closed_session_frees_its_edits_while_a_starting_worker_still_holds_the_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("edits.json");
+        let (first, _) = EditFile::open(Some(path.clone()));
+        let EditFile::Owned { _lock: lock, .. } = &first else {
+            panic!("the first session owns the edits");
+        };
+        let _inherited = lock.0.try_clone().unwrap();
+
+        drop(first);
+
+        assert!(EditFile::open(Some(path)).0.refusal().is_none());
     }
 }
