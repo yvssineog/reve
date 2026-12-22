@@ -1,0 +1,24 @@
+// Writes one line per function: entry, body size, calling convention, name.
+import ghidra.app.script.GhidraScript;
+import ghidra.program.model.listing.Function;
+import java.io.PrintWriter;
+
+public class ReveParity extends GhidraScript {
+    @Override
+    public void run() throws Exception {
+        try (PrintWriter out = new PrintWriter(getScriptArgs()[0])) {
+            for (Function f : currentProgram.getFunctionManager().getFunctions(true)) {
+                if (f.getEntryPoint().getAddressSpace().isMemorySpace() && !isExternalBlock(f)) {
+                    out.println(String.join("\t", Long.toHexString(f.getEntryPoint().getOffset()),
+                        Long.toString(f.getBody().getNumAddresses()),
+                        f.getCallingConventionName(), f.getName()));
+                }
+            }
+        }
+    }
+
+    private boolean isExternalBlock(Function f) {
+        var block = currentProgram.getMemory().getBlock(f.getEntryPoint());
+        return block == null || block.getName().equals("EXTERNAL");
+    }
+}

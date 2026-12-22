@@ -62,6 +62,16 @@ Edits are persisted per binary SHA-256 under the user's local data directory and
 - `;` opens an inline field on the cursor's instruction for its end-of-line comment. `enter` saves, `esc` cancels, and an empty field removes it.
 - `⌘D` toggles a bookmark on the cursor's instruction.
 
+## Compare with Ghidra
+
+rêve's analysis should find what Ghidra finds. With Ghidra 12.2 unzipped in `.tools/ghidra/`, this compares the two on one ELF, function by function:
+
+```sh
+python3 scripts/parity/compare.py path/to/elf
+```
+
+It reports the function set, names, calling conventions and bodies, and exits with 1 when they differ. Ghidra's side is cached, so only the first run on a file is slow.
+
 ## Run the website
 
 The website uses [Bun](https://bun.sh):
