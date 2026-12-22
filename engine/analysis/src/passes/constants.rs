@@ -1,6 +1,9 @@
 use std::collections::{HashMap, VecDeque};
 
-use iced_x86::{FlowControl, Instruction as IcedInstruction, Mnemonic, OpKind, Register};
+use iced_x86::{
+    FlowControl, Instruction as IcedInstruction, InstructionInfoFactory, Mnemonic, OpAccess,
+    OpKind, Register,
+};
 
 use crate::{
     elf::ElfImage,
@@ -162,6 +165,7 @@ pub(crate) struct PropagationResult {
 pub(crate) struct ConstantPropagator<'a> {
     elf: &'a ElfImage,
     string_cache: HashMap<u64, Option<String>>,
+    instruction_info: InstructionInfoFactory,
 }
 
 impl<'a> ConstantPropagator<'a> {
@@ -169,6 +173,7 @@ impl<'a> ConstantPropagator<'a> {
         Self {
             elf,
             string_cache: HashMap::new(),
+            instruction_info: InstructionInfoFactory::new(),
         }
     }
 
@@ -359,10 +364,6 @@ impl<'a> ConstantPropagator<'a> {
         }
 
         let op_count = insn.op_count();
-        if op_count == 0 {
-            return;
-        }
-
         match mnem {
             Mnemonic::Mov if op_count == 2 => {
                 let src_val = self.eval_source(insn, 1, state);
@@ -481,23 +482,21 @@ impl<'a> ConstantPropagator<'a> {
             }
             Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Nop | Mnemonic::Prefetcht0 => {}
             _ => {
-                match insn.op0_kind() {
-                    OpKind::Register => state.clear_reg(insn.op0_register()),
-                    OpKind::Memory => {
-                        if let Some(offset) = state.stack.offset(insn) {
-                            state.stack.store(offset, insn.memory_size().size(), None);
-                        }
-                    }
-                    _ => {}
+                if insn.op0_kind() == OpKind::Memory
+                    && let Some(offset) = state.stack.offset(insn)
+                {
+                    state.stack.store(offset, insn.memory_size().size(), None);
                 }
-                if matches!(
-                    mnem,
-                    Mnemonic::Mul | Mnemonic::Imul | Mnemonic::Div | Mnemonic::Idiv
-                ) {
-                    state.clear_reg(Register::RAX);
-                    state.clear_reg(Register::RDX);
-                } else if mnem == Mnemonic::Cdq || mnem == Mnemonic::Cqo {
-                    state.clear_reg(Register::RDX);
+                for used in self.instruction_info.info(insn).used_registers() {
+                    if matches!(
+                        used.access(),
+                        OpAccess::Write
+                            | OpAccess::CondWrite
+                            | OpAccess::ReadWrite
+                            | OpAccess::ReadCondWrite
+                    ) {
+                        state.clear_reg(used.register());
+                    }
                 }
             }
         }
@@ -561,8 +560,74 @@ impl<'a> ConstantPropagator<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use iced_x86::{Decoder, DecoderOptions};
+
     use super::*;
+    use crate::elf::MemorySegment;
+
+    /// Targets of the computed calls in `code`, which loads the address 0x4000 with
+    /// `mov eax, 0x4000`.
+    pub(crate) fn computed_call_targets(code: &[u8]) -> Vec<u64> {
+        const BASE: u64 = 0x1000;
+        let elf = ElfImage {
+            segments: vec![MemorySegment {
+                vaddr: BASE,
+                mem_size: 0x4000,
+                data: vec![0xcc; 0x4000],
+                read: true,
+                write: false,
+                exec: true,
+            }],
+            ..Default::default()
+        };
+        let instructions = Decoder::with_ip(64, code, BASE, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        let function = DecodedFunction::new(instructions, BASE, BASE + code.len() as u64);
+        ConstantPropagator::new(&elf)
+            .run(&function)
+            .computed_calls
+            .into_iter()
+            .map(|(_, target)| target)
+            .collect()
+    }
+
+    #[test]
+    fn a_register_an_instruction_writes_without_naming_it_loses_its_constant() {
+        let cases: [(&str, &[u8]); 4] = [
+            (
+                "mov eax, 0x4000; cpuid; call rax",
+                &[0xb8, 0x00, 0x40, 0x00, 0x00, 0x0f, 0xa2, 0xff, 0xd0],
+            ),
+            (
+                "mov eax, 0x4000; xchg rcx, rax; call rax",
+                &[0xb8, 0x00, 0x40, 0x00, 0x00, 0x48, 0x87, 0xc1, 0xff, 0xd0],
+            ),
+            (
+                "mov eax, 0x4000; xadd rcx, rax; call rax",
+                &[
+                    0xb8, 0x00, 0x40, 0x00, 0x00, 0x48, 0x0f, 0xc1, 0xc1, 0xff, 0xd0,
+                ],
+            ),
+            (
+                "mov edi, 0x4000; rep stosq; call rdi",
+                &[0xbf, 0x00, 0x40, 0x00, 0x00, 0xf3, 0x48, 0xab, 0xff, 0xd7],
+            ),
+        ];
+        for (name, code) in cases {
+            assert_eq!(computed_call_targets(code), [0u64; 0], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_two_operand_multiply_leaves_rax_alone() {
+        // mov eax, 0x4000; imul rcx, rdx; call rax
+        let code = [
+            0xb8, 0x00, 0x40, 0x00, 0x00, 0x48, 0x0f, 0xaf, 0xca, 0xff, 0xd0,
+        ];
+        assert_eq!(computed_call_targets(&code), [0x4000]);
+    }
 
     #[test]
     fn const_set_joins_multiple_values_up_to_cap() {

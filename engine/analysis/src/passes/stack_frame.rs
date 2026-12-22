@@ -159,39 +159,7 @@ impl StackFrame {
 
 #[cfg(test)]
 mod tests {
-    use iced_x86::{Decoder, DecoderOptions};
-
-    use crate::{
-        elf::{ElfImage, MemorySegment},
-        passes::{constants::ConstantPropagator, decoded_function::DecodedFunction},
-    };
-
-    /// Targets of the computed calls in `code`, which loads the address 0x4000 with
-    /// `mov eax, 0x4000`.
-    fn computed_call_targets(code: &[u8]) -> Vec<u64> {
-        const BASE: u64 = 0x1000;
-        let elf = ElfImage {
-            segments: vec![MemorySegment {
-                vaddr: BASE,
-                mem_size: 0x4000,
-                data: vec![0xcc; 0x4000],
-                read: true,
-                write: false,
-                exec: true,
-            }],
-            ..Default::default()
-        };
-        let instructions = Decoder::with_ip(64, code, BASE, DecoderOptions::NONE)
-            .into_iter()
-            .collect();
-        let function = DecodedFunction::new(instructions, BASE, BASE + code.len() as u64);
-        ConstantPropagator::new(&elf)
-            .run(&function)
-            .computed_calls
-            .into_iter()
-            .map(|(_, target)| target)
-            .collect()
-    }
+    use crate::passes::constants::tests::computed_call_targets;
 
     #[test]
     fn slot_that_moved_or_was_written_is_not_read_as_its_old_constant() {
