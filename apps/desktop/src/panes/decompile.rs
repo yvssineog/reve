@@ -238,7 +238,10 @@ impl DecompilePane {
                             .map(|ix| {
                                 let line = &lines[ix];
                                 let spans = line.spans.iter().filter_map(|(span, kind)| {
-                                    Some((span.clone(), Self::token_hue(*kind, &colors)?.into()))
+                                    Some((
+                                        span.clone(),
+                                        panes::ink(Self::token_hue(*kind, &colors)?),
+                                    ))
                                 });
                                 let text =
                                     StyledText::new(line.text.clone()).with_highlights(spans);

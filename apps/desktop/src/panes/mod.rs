@@ -181,6 +181,16 @@ pub fn monospace(cx: &App) -> Div {
         .line_height(ROW_HEIGHT)
 }
 
+/// Text colour for part of a line. A highlight blends over the line's own colour, so a translucent
+/// one is drawn opaque and then faded.
+pub fn ink(hue: Hsla) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(Hsla { a: 1., ..hue }),
+        fade_out: Some(1. - hue.a),
+        ..HighlightStyle::default()
+    }
+}
+
 pub fn pressable(row: Stateful<Div>, marked: bool, colors: &ThemeColors) -> Stateful<Div> {
     if marked {
         row.bg(colors.cursor)

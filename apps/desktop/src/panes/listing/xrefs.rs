@@ -4,7 +4,7 @@ use gpui_kit::*;
 use reve_model::{Address, Site};
 
 use crate::app::theme::ThemeColors;
-use crate::panes::listing::columns::CodeColumns;
+use crate::panes;
 use crate::state::{Document, format};
 
 /// The references to an address as its label line shows them, and where each one leads.
@@ -69,7 +69,7 @@ impl XrefSummary {
             .iter()
             .filter_map(|entry| Some((entry.range.clone(), entry.target?)))
             .unzip();
-        let ink = CodeColumns::ink(colors.fg_3);
+        let ink = panes::ink(colors.fg_3);
         let hues = self.entries.into_iter().map(|entry| (entry.range, ink));
         let text = StyledText::new(self.text).with_highlights(hues);
         let text =

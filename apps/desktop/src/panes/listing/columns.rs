@@ -4,6 +4,7 @@ use gpui_kit::*;
 use reve_model::Instruction;
 
 use crate::app::theme::ThemeColors;
+use crate::panes;
 use crate::state::format;
 
 pub const EOL_GAP: usize = 2;
@@ -28,7 +29,7 @@ impl CodeColumns {
         }
         self.pad = width - self.text[start..].chars().count();
         if self.text.len() > start {
-            self.hues.push((start..self.text.len(), Self::ink(hue)));
+            self.hues.push((start..self.text.len(), panes::ink(hue)));
         }
     }
 
@@ -63,15 +64,6 @@ impl CodeColumns {
 
     pub fn into_text(self) -> StyledText {
         StyledText::new(self.text).with_highlights(self.hues)
-    }
-
-    /// Highlights blend over base text alpha; force opaque color then fade back to preserve translucency.
-    pub fn ink(hue: Hsla) -> HighlightStyle {
-        HighlightStyle {
-            color: Some(Hsla { a: 1., ..hue }),
-            fade_out: Some(1. - hue.a),
-            ..HighlightStyle::default()
-        }
     }
 
     fn pad_out(&mut self) {
