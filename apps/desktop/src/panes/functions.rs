@@ -14,12 +14,14 @@ pub struct FunctionsPane {
 
 impl FunctionsPane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
-        Self {
+        let this = Self {
             current: document.read(cx).function().entry,
             table: Table::new(document.clone()),
             _events: cx.subscribe(&document, Self::on_document_event),
             document,
-        }
+        };
+        this.scroll_to_current(ScrollStrategy::Center, cx);
+        this
     }
 
     fn on_document_event(
@@ -30,22 +32,24 @@ impl FunctionsPane {
     ) {
         match event {
             DocumentEvent::CursorMoved(_) => {
-                let doc = document.read(cx);
-                let entry = doc.function().entry;
+                let entry = document.read(cx).function().entry;
                 if entry == self.current {
                     return;
                 }
-                let functions = &doc.program().functions;
-                if let Ok(ix) = functions.binary_search_by_key(&entry, |function| function.entry) {
-                    let scroll = self.table.scroll();
-                    scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-                }
                 self.current = entry;
+                self.scroll_to_current(ScrollStrategy::Nearest, cx);
             }
             DocumentEvent::FunctionsRenamed | DocumentEvent::DecompilationsFilled => {}
             DocumentEvent::AnnotationsChanged => return,
         }
         cx.notify();
+    }
+
+    fn scroll_to_current(&self, strategy: ScrollStrategy, cx: &App) {
+        let functions = &self.document.read(cx).program().functions;
+        if let Ok(ix) = functions.binary_search_by_key(&self.current, |function| function.entry) {
+            self.table.scroll().scroll_to_item(ix, strategy);
+        }
     }
 
     fn share_view(&self, cx: &mut Context<Self>) {
@@ -95,29 +99,37 @@ impl Render for FunctionsPane {
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::scroll::Scrollbar;
-    use gpui_kit::{AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions};
+    use gpui_kit::{
+        AppContext as _, Modifiers, ScrollStrategy, TestAppContext, VisualTestContext,
+        WindowOptions,
+    };
     use reve_model::Address;
 
     use super::FunctionsPane;
     use crate::state::testing;
 
     #[gpui::test]
-    fn the_table_scrolls_to_the_cursors_function_when_it_changes(cx: &mut TestAppContext) {
-        let document = testing::open(cx, testing::demo_program());
+    fn the_table_opens_on_and_follows_the_cursors_function(cx: &mut TestAppContext) {
+        let mut program = testing::demo_program();
+        program.start = Some(Address(0x1010));
+        let document = testing::open(cx, program);
         let pane = cx.update(|cx| cx.new(|cx| FunctionsPane::new(document.clone(), cx)));
         let pending = |cx: &TestAppContext| {
             cx.read(|cx| {
                 let pane = pane.read(cx);
                 let to = pane.table.scroll().0.borrow().deferred_scroll_to_item;
-                (pane.current, to.map(|to| to.item_index))
+                (pane.current, to.map(|to| (to.item_index, to.strategy)))
             })
         };
+        let opened = (Address(0x1010), Some((1, ScrollStrategy::Center)));
+        assert_eq!(pending(cx), opened, "opens on the cursor's function");
 
-        document.update(cx, |doc, cx| doc.move_to(Address(0x1004), cx));
-        assert_eq!(pending(cx), (Address(0x1000), None));
+        document.update(cx, |doc, cx| doc.move_to(Address(0x1014), cx));
+        assert_eq!(pending(cx), opened);
 
-        document.update(cx, |doc, cx| doc.go_to(Address(0x1014), cx));
-        assert_eq!(pending(cx), (Address(0x1010), Some(1)));
+        document.update(cx, |doc, cx| doc.go_to(Address(0x1004), cx));
+        let moved = (Address(0x1000), Some((0, ScrollStrategy::Nearest)));
+        assert_eq!(pending(cx), moved);
     }
 
     #[gpui::test]

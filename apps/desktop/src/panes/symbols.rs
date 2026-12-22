@@ -44,6 +44,9 @@ impl SymbolsPane {
         let tree = cx.new(|cx| {
             let mut tree = TreeState::new(cx).items(items);
             SymbolTreeBuilder::select_entry(&mut tree, &leaves, entry, cx);
+            if let Some(ix) = tree.selected_index() {
+                tree.scroll_to_item(ix, ScrollStrategy::Center);
+            }
             tree
         });
         let events = cx.subscribe(&document, Self::on_document_event);
@@ -347,7 +350,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::base::TreeState;
-    use gpui_kit::{AppContext as _, Entity, SharedString, TestAppContext};
+    use gpui_kit::{AppContext as _, Entity, ScrollStrategy, SharedString, TestAppContext};
     use reve_model::{
         Address, Changes, Function, FunctionChange, Import, Imports, Instruction, Library,
         LibraryEntry, Program, References,
@@ -571,6 +574,18 @@ mod tests {
             cx.read(|cx| tree.read(cx).selected_item().map(|item| item.id.clone())),
             Some("00001000".into()),
         );
+    }
+
+    #[gpui::test]
+    fn the_tree_opens_around_the_cursors_function(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let pane = cx.update(|cx| cx.new(|cx| SymbolsPane::new(document, cx)));
+        let shown = cx.read(|cx| {
+            let tree = pane.read(cx).tree.read(cx);
+            let to = tree.scroll_handle().0.borrow().deferred_scroll_to_item;
+            to.map(|to| (to.item_index, to.strategy))
+        });
+        assert_eq!(shown, Some((3, ScrollStrategy::Center)), "main");
     }
 
     #[gpui::test]
