@@ -26,7 +26,6 @@ What to build next, in order. Take the top open item of a section, open a pull r
   Done when a retyped parameter changes the C of every caller.
 - [ ] **Patch instructions** and export the changed binary.
 - [ ] **Open the same binary faster the second time.** Cache decompiled C by SHA-256 and edit state.
-- [ ] **Bring back the Project pane.** The first design had one above the Symbol Tree. It left when the app began to open one binary instead of a folder. Decide what a project holds before building it.
 
 ## Later
 
