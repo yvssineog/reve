@@ -58,12 +58,14 @@ impl<'a> FunctionDecoder<'a> {
         }
     }
 
+    /// `cases` are switch targets to decode as well as what direct branches reach.
     pub(crate) fn decode(
         &self,
         seg: &MemorySegment,
         entry: u64,
         bound_end: u64,
         has_known_size: bool,
+        cases: &BTreeSet<u64>,
     ) -> DecodedFunction {
         if entry >= bound_end {
             return DecodedFunction::default();
@@ -80,7 +82,12 @@ impl<'a> FunctionDecoder<'a> {
         if has_known_size {
             self.decode_sized_body(&seg.data[start_off..end_off], &mut state);
         } else {
-            self.decode_unsized_body(seg, end_off, &mut state);
+            self.decode_unsized_body(seg, end_off, cases, &mut state);
+        }
+        for &case in cases {
+            if self.is_unowned_cold(&state, case) {
+                state.queue_cold(case);
+            }
         }
         self.decode_cold_blocks(&mut state);
         DecodedFunction::new(state.by_addr.into_values().collect(), entry, bound_end)
@@ -133,9 +140,16 @@ impl<'a> FunctionDecoder<'a> {
         }
     }
 
-    fn decode_unsized_body(&self, seg: &MemorySegment, end_off: usize, state: &mut DecodeState) {
+    fn decode_unsized_body(
+        &self,
+        seg: &MemorySegment,
+        end_off: usize,
+        cases: &BTreeSet<u64>,
+        state: &mut DecodeState,
+    ) {
         let mut work = VecDeque::from([state.entry]);
-        let mut queued = BTreeSet::from([state.entry]);
+        work.extend(cases.range(state.entry..state.bound_end));
+        let mut queued: BTreeSet<u64> = work.iter().copied().collect();
 
         while let Some(block_ip) = work.pop_front() {
             let Some(off) =
@@ -264,7 +278,7 @@ mod tests {
         let (entries, noreturn) = (BTreeSet::new(), BTreeSet::new());
         let decoder = FunctionDecoder::new(&elf, &entries, &[], &noreturn);
 
-        let decoded = decoder.decode(&elf.segments[0], 0x1000, 0x1005, true);
+        let decoded = decoder.decode(&elf.segments[0], 0x1000, 0x1005, true, &BTreeSet::new());
 
         assert_eq!(decoded.instructions().len(), 1);
         assert_eq!(decoded.instructions()[0].near_branch_target(), 0x2000);

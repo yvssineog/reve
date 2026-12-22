@@ -33,6 +33,12 @@ impl DecodedFunction {
         self.body.start
     }
 
+    pub(crate) fn contains(&self, address: u64) -> bool {
+        self.instructions
+            .binary_search_by_key(&address, |insn| insn.ip())
+            .is_ok()
+    }
+
     /// Whether instruction `index` is directly followed in memory by the next one in the list.
     pub(crate) fn runs_into_next(&self, index: usize) -> bool {
         self.instructions
