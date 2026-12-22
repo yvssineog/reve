@@ -1,11 +1,13 @@
+use gpui_kit::component::input::Copy;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 use reve_model::{Address, EngineSession, Program};
 
 use crate::app::actions::{
-    Comment, GoBack, GoForward, GoTo, RenameFunction, ShowReferences, ShowReferencesTo,
-    ToggleBookmark, ToggleBottom, ToggleSidebar, WORKSPACE_CONTEXT,
+    Comment, CopyAddress, CopyDecompilation, GoBack, GoForward, GoTo, RenameFunction,
+    ShowReferences, ShowReferencesTo, ToggleBookmark, ToggleBottom, ToggleSidebar,
+    WORKSPACE_CONTEXT,
 };
 use crate::app::notice;
 use crate::app::theme::ThemeColors;
@@ -141,6 +143,33 @@ impl BinaryView {
         .detach();
     }
 
+    /// Copies the cursor's instruction, unless the pane with the keys has its own to copy.
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.document.read(cx);
+        let (_, instruction) = doc.current_code();
+        let address = doc.hex(instruction.address);
+        let text = format!("{address}  {}", doc.code_text(instruction));
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn copy_address(&mut self, _: &CopyAddress, _: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.document.read(cx);
+        let address = doc.hex(doc.address());
+        cx.write_to_clipboard(ClipboardItem::new_string(address));
+    }
+
+    fn copy_decompilation(
+        &mut self,
+        _: &CopyDecompilation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.decompile.read(cx).text() {
+            Ok(code) => cx.write_to_clipboard(ClipboardItem::new_string(code)),
+            Err(why) => notice::failure(why, window, cx),
+        }
+    }
+
     fn focus_listing(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
     }
@@ -259,6 +288,9 @@ impl Render for BinaryView {
                 this.document.update(cx, Document::forward);
             }))
             .on_action(cx.listener(Self::toggle_bookmark))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::copy_address))
+            .on_action(cx.listener(Self::copy_decompilation))
             .on_action(cx.listener(|this, _: &ShowReferences, _, cx| {
                 let target = this.document.read(cx).subject();
                 this.show_references_to(target, cx);
@@ -297,13 +329,15 @@ impl Render for BinaryView {
 mod tests {
     use std::io;
 
+    use gpui_kit::component::input::Copy;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions,
+        Action, AnyWindowHandle, App, AppContext as _, ClipboardItem, Entity, FocusHandle,
+        Focusable as _, TestAppContext, VisualTestContext, WindowOptions,
     };
-    use reve_model::{Address, Edit, EditError, Program};
+    use reve_model::{Address, Decompilation, Edit, EditError, Line, Program, Token, TokenKind};
 
     use super::{BinaryView, BottomTab};
-    use crate::app::actions::{ShowReferencesTo, ToggleBookmark};
+    use crate::app::actions::{CopyAddress, CopyDecompilation, ShowReferencesTo, ToggleBookmark};
     use crate::app::commands::bind_keys;
     use crate::app::notice;
     use crate::panes::listing::ListingPane;
@@ -337,6 +371,78 @@ mod tests {
             assert!(view.layout.bottom_open);
             view.references.read(cx).detail(cx).map(Into::into)
         })
+    }
+
+    #[gpui::test]
+    fn copy_takes_what_has_the_keys(cx: &mut TestAppContext) {
+        let mut program = testing::calling_program();
+        let line = |text: &str, addresses| Line {
+            tokens: vec![Token {
+                text: text.into(),
+                kind: TokenKind::Plain,
+            }],
+            addresses,
+        };
+        program.functions[1].decompilation = Some(Decompilation::Succeeded {
+            signature: String::new(),
+            lines: vec![
+                line("int helper(void)", Vec::new()),
+                line("  return 1;", vec![Address(0x1010)]),
+            ],
+        });
+        let shown = show(cx, program, FakeSession::new(Vec::new()));
+        let copied = |cx: &mut TestAppContext, action: &dyn Action| {
+            cx.write_to_clipboard(ClipboardItem::new_string("nothing".into()));
+            cx.update_window(shown.0, |_, window, cx| {
+                window.dispatch_action(action.boxed_clone(), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap()
+        };
+        let focus = |cx: &mut TestAppContext, pane: fn(&BinaryView, &App) -> FocusHandle| {
+            let handle = cx.read(|cx| pane(shown.1.read(cx), cx));
+            cx.update_window(shown.0, |_, window, cx| window.focus(&handle, cx))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let move_to = |cx: &mut TestAppContext, address| {
+            document(cx, &shown).update(cx, |doc, cx| doc.move_to(Address(address), cx));
+            cx.run_until_parked();
+        };
+
+        cx.simulate_keystrokes(shown.0, "secondary-c");
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(text.as_deref(), Some("00001000  bl helper"));
+        assert_eq!(copied(cx, &CopyAddress), "00001000");
+        assert_eq!(copied(cx, &CopyDecompilation), "nothing");
+        assert_eq!(notice::shown(cx, shown.0), 1, "told why");
+
+        focus(cx, |view, cx| view.symbols.focus_handle(cx));
+        assert_eq!(copied(cx, &Copy), "main");
+        assert_eq!(copied(cx, &CopyAddress), "00001000");
+
+        move_to(cx, 0x1004);
+        focus(cx, |view, cx| view.functions.focus_handle(cx));
+        assert_eq!(copied(cx, &Copy), "main\t00001000\t\t12");
+        assert_eq!(copied(cx, &CopyAddress), "00001000", "the function's");
+        move_to(cx, 0x1000);
+
+        cx.simulate_keystrokes(shown.0, "x");
+        focus(cx, |view, cx| view.references.focus_handle(cx));
+        let row = "00001000\tmain\tbl helper\tUNCONDITIONAL_CALL";
+        assert_eq!(copied(cx, &Copy), row);
+        move_to(cx, 0x1004);
+        assert_eq!(copied(cx, &Copy), "nothing", "no row is selected");
+        assert_eq!(copied(cx, &CopyAddress), "00001004", "the cursor's");
+
+        focus(cx, |view, cx| view.decompile.focus_handle(cx));
+        move_to(cx, 0x1010);
+        assert_eq!(copied(cx, &Copy), "return 1;");
+        let code = "int helper(void)\n  return 1;";
+        assert_eq!(copied(cx, &CopyDecompilation), code);
     }
 
     #[gpui::test]

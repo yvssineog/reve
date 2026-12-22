@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use gpui_kit::component::input::Copy;
 use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -47,6 +48,7 @@ impl DecompileLine {
 
 pub struct DecompilePane {
     document: Entity<Document>,
+    focus: FocusHandle,
     entry: Address,
     address: Address,
     name: SharedString,
@@ -69,6 +71,7 @@ impl DecompilePane {
             code: Self::build_lines(function.decompilation.as_ref(), waiting),
             waiting,
             document,
+            focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             _events: events,
         }
@@ -76,6 +79,13 @@ impl DecompilePane {
 
     pub fn name(&self) -> SharedString {
         self.name.clone()
+    }
+
+    /// The whole function, or why there is none.
+    pub fn text(&self) -> Result<String, SharedString> {
+        let lines = self.code.as_deref().map_err(SharedString::clone)?;
+        let lines: Vec<_> = lines.iter().map(|line| line.text.as_ref()).collect();
+        Ok(lines.join("\n"))
     }
 
     fn on_document_event(
@@ -107,11 +117,23 @@ impl DecompilePane {
                 .set_offset(Point::default());
         }
         self.address = doc.address();
-        let lines = self.code.as_deref().unwrap_or_default();
-        if let Some(ix) = lines.iter().position(|line| line.contains(self.address)) {
+        if let Some(ix) = self.cursor_line() {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
         cx.notify();
+    }
+
+    fn cursor_line(&self) -> Option<usize> {
+        let lines = self.code.as_deref().unwrap_or_default();
+        lines.iter().position(|line| line.contains(self.address))
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let lines = self.code.as_deref().unwrap_or_default();
+        if let Some(line) = self.cursor_line().map(|ix| &lines[ix]) {
+            let text = line.text.trim().to_owned();
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
     }
 
     fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -166,10 +188,8 @@ impl DecompilePane {
         }
         Ok(lines.iter().map(DecompileLine::from_model).collect())
     }
-}
 
-impl Render for DecompilePane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_code(&self, cx: &Context<Self>) -> AnyElement {
         let lines = match &self.code {
             Ok(lines) => lines,
             Err(why) => {
@@ -226,6 +246,22 @@ impl Render for DecompilePane {
             )
             .scrollbar(&self.scroll, ScrollbarAxis::Both)
             .into_any_element()
+    }
+}
+
+impl Focusable for DecompilePane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for DecompilePane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::copy))
+            .child(self.render_code(cx))
     }
 }
 

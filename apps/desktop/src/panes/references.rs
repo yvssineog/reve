@@ -1,4 +1,3 @@
-use gpui_kit::component::h_flex;
 use gpui_kit::*;
 use reve_model::{Address, Reference, Site};
 
@@ -6,7 +5,7 @@ use crate::app::actions::ShowReferences;
 use crate::app::commands;
 use crate::app::theme::ThemeColors;
 use crate::panes;
-use crate::panes::table::{Column, Row, Table, cell};
+use crate::panes::table::{Cell, Column, Row, Table};
 use crate::state::{Document, DocumentEvent, format};
 
 const LOCATION_HEADING: &str = "From Location";
@@ -28,7 +27,7 @@ impl ReferencesPane {
         Self {
             target: None,
             rows: Vec::new(),
-            table: Table::new(document.clone()),
+            table: Table::new(document.clone(), cx),
             _events: events,
             document,
         }
@@ -58,29 +57,29 @@ impl ReferencesPane {
             Site::Memory(from) => doc.at(from),
             Site::EntryPoint => None,
         };
-        let (function, mnemonic, operands) = match code {
+        let (function, code_unit) = match code {
             Some((function, instruction)) => (
                 function.name.as_str(),
-                instruction.mnemonic.as_str(),
-                doc.operands(instruction),
+                Cell::new(doc.code_text(instruction), colors.fg)
+                    .lead(instruction.mnemonic.len(), colors.mnemonic),
             ),
-            None => ("", "", "".into()),
+            None => ("", Cell::new("", colors.fg)),
         };
-        let at = code.map(|(_, instruction)| instruction.address);
         Row {
             cells: [
-                cell(format::site_text(reference.from), colors.fg_3),
-                cell(function.to_owned(), colors.function_name(function)),
-                h_flex()
-                    .gap_2()
-                    .overflow_hidden()
-                    .child(cell(mnemonic.to_owned(), colors.mnemonic).flex_none())
-                    .child(cell(operands.into_owned(), colors.fg).min_w_0()),
-                cell(reference.kind.name(), colors.fg_3),
+                Cell::new(format::site_text(reference.from), colors.fg_3),
+                Cell::new(function.to_owned(), colors.function_name(function)),
+                code_unit,
+                Cell::new(reference.kind.name(), colors.fg_3),
             ],
-            to: at,
-            marked: at == Some(doc.address()),
+            to: code.map(|(_, instruction)| instruction.address),
         }
+    }
+}
+
+impl Focusable for ReferencesPane {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.table.focus_handle(cx)
     }
 }
 
@@ -95,6 +94,8 @@ impl Render for ReferencesPane {
             let target = self.document.read(cx).label(target);
             return panes::note(format!("No references to {target}"), cx);
         };
+        let cursor = Site::Memory(self.document.read(cx).address());
+        let selected = self.rows.iter().position(|row| row.from == cursor);
         // Rows are sorted by location, so the last one is the widest.
         let widest = format::site_text(last.from).len();
         let widest = widest.max(LOCATION_HEADING.len());
@@ -105,6 +106,6 @@ impl Render for ReferencesPane {
             Column::new("Ref Type", None),
         ];
         self.table
-            .render("references", columns, self.rows.len(), Self::row, cx)
+            .render(columns, self.rows.len(), selected, Self::row, cx)
     }
 }

@@ -3,13 +3,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::{ScrollBounce, Tree, TreeEntry, TreeItem, TreeState};
+use gpui_kit::component::input::Copy;
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use reve_model::{Address, Function, Library, LibraryEntry, Program};
 
-use crate::app::actions::ShowReferencesTo;
+use crate::app::actions::{CopyAddress, ShowReferencesTo};
 use crate::app::assets::AppAssets;
 use crate::app::theme::ThemeColors;
 use crate::panes;
@@ -101,6 +102,27 @@ impl SymbolsPane {
         });
     }
 
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(item) = self.tree.read(cx).selected_item() {
+            let name = item.label.to_string();
+            cx.write_to_clipboard(ClipboardItem::new_string(name));
+        }
+    }
+
+    fn copy_address(&mut self, _: &CopyAddress, _: &mut Window, cx: &mut Context<Self>) {
+        let item = self.tree.read(cx).selected_item();
+        let address = match item.and_then(|item| self.leaves.get(&item.id)) {
+            Some(SymbolLeaf::Function(entry)) => Some(*entry),
+            Some(SymbolLeaf::Import { target, .. }) => *target,
+            None => None,
+        };
+        let Some(address) = address else {
+            return cx.propagate();
+        };
+        let address = self.document.read(cx).hex(address);
+        cx.write_to_clipboard(ClipboardItem::new_string(address));
+    }
+
     fn render_row(
         ix: usize,
         entry: &TreeEntry,
@@ -184,6 +206,12 @@ impl SymbolsPane {
     }
 }
 
+impl Focusable for SymbolsPane {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.tree.focus_handle(cx)
+    }
+}
+
 impl Render for SymbolsPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scroll = self.tree.read(cx).scroll_handle().clone();
@@ -199,6 +227,8 @@ impl Render for SymbolsPane {
         div()
             .id("symbols")
             .size_full()
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::copy_address))
             .pl(px(6.))
             .pr(Scrollbar::width())
             .child(ScrollBounce::new("symbols-bounce", &scroll, tree))

@@ -4,7 +4,7 @@ use crate::app::actions::ToggleBookmark;
 use crate::app::commands;
 use crate::app::theme::ThemeColors;
 use crate::panes;
-use crate::panes::table::{Column, Row, Table, cell};
+use crate::panes::table::{Cell, Column, Row, Table};
 use crate::state::{Document, DocumentEvent};
 
 pub struct BookmarksPane {
@@ -22,7 +22,7 @@ impl BookmarksPane {
             DocumentEvent::DecompilationsFilled => {}
         });
         Self {
-            table: Table::new(document.clone()),
+            table: Table::new(document.clone(), cx),
             _events: events,
             document,
         }
@@ -33,7 +33,7 @@ impl BookmarksPane {
         let (function, instruction, comment) = match doc.at(address) {
             Some((function, instruction)) => (
                 function.name.as_str(),
-                format!("{} {}", instruction.mnemonic, doc.operands(instruction)),
+                doc.code_text(instruction),
                 instruction.comment.as_deref().unwrap_or_default(),
             ),
             None => ("", String::new(), ""),
@@ -41,14 +41,19 @@ impl BookmarksPane {
         let comment = comment.lines().next().unwrap_or_default();
         Row {
             cells: [
-                cell(doc.hex(address), colors.fg_3),
-                cell(function.to_owned(), colors.function_name(function)),
-                cell(instruction, colors.fg),
-                cell(comment.to_owned(), colors.comment),
+                Cell::new(doc.hex(address), colors.fg_3),
+                Cell::new(function.to_owned(), colors.function_name(function)),
+                Cell::new(instruction, colors.fg),
+                Cell::new(comment.to_owned(), colors.comment),
             ],
             to: Some(address),
-            marked: address == doc.address(),
         }
+    }
+}
+
+impl Focusable for BookmarksPane {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.table.focus_handle(cx)
     }
 }
 
@@ -56,6 +61,7 @@ impl Render for BookmarksPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let doc = self.document.read(cx);
         let count = doc.program().bookmarks.len();
+        let selected = doc.program().bookmarks.binary_search(&doc.address()).ok();
         if count == 0 {
             let key = commands::of(&ToggleBookmark).key(cx);
             return panes::note(
@@ -69,7 +75,6 @@ impl Render for BookmarksPane {
             Column::new("Instruction", px(280.)),
             Column::new("Comment", None),
         ];
-        self.table
-            .render("bookmarks", columns, count, Self::row, cx)
+        self.table.render(columns, count, selected, Self::row, cx)
     }
 }

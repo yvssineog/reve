@@ -25,6 +25,8 @@ actions!(
         RenameFunction,
         Comment,
         ToggleBookmark,
+        CopyAddress,
+        CopyDecompilation,
         ShowReferences,
         ShowCommands
     ]

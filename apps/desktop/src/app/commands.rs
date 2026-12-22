@@ -1,13 +1,15 @@
 use std::f32::consts::FRAC_PI_2;
 
+use gpui_kit::component::input::Copy;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{Icon, oklch};
 use gpui_kit::*;
 
 use crate::app::actions::{
-    ClearRecent, CloseBinary, CloseWindow, Comment, GoBack, GoForward, GoTo, HOME_CONTEXT,
-    OpenBinary, OpenRecent, Quit, RenameFunction, ShowCommands, ShowReferences, ToggleAppearance,
-    ToggleBookmark, ToggleBottom, ToggleFrameStats, ToggleSidebar, WORKSPACE_LETTERS_CONTEXT,
+    ClearRecent, CloseBinary, CloseWindow, Comment, CopyAddress, CopyDecompilation, GoBack,
+    GoForward, GoTo, HOME_CONTEXT, OpenBinary, OpenRecent, Quit, RenameFunction, ShowCommands,
+    ShowReferences, ToggleAppearance, ToggleBookmark, ToggleBottom, ToggleFrameStats,
+    ToggleSidebar, WORKSPACE_LETTERS_CONTEXT,
 };
 use crate::app::assets::AppAssets;
 
@@ -18,7 +20,7 @@ const LETTERS: Option<&str> = Some(WORKSPACE_LETTERS_CONTEXT);
 
 /// Every command once, in the order the palette lists them.
 #[rustfmt::skip]
-pub const SECTIONS: [Section; 5] = [
+pub const SECTIONS: [Section; 6] = [
     Section { heading: "Navigate", commands: &[
         Command::new(&GoTo, "Go to address or symbol", "magnifying-glass-bold", &[("g", LETTERS)]),
         Command::new(&GoBack, "Go back", "caret-left", &[("secondary-[", None)]),
@@ -31,6 +33,12 @@ pub const SECTIONS: [Section; 5] = [
         Command::new(&Comment, "Comment instruction", "cpu-duotone", &[(";", LETTERS)]),
         Command::new(&ToggleBookmark, "Toggle bookmark", "bookmark-simple-duotone", &[("secondary-d", LETTERS)])
             .states("Bookmark instruction", "Remove bookmark"),
+    ] },
+    Section { heading: "Edit", commands: &[
+        // The action text fields use, so that the menu item serves both.
+        Command::new(&Copy, "Copy", "copy-duotone", &[("secondary-c", LETTERS)]),
+        Command::new(&CopyAddress, "Copy address", "copy-duotone", &[]),
+        Command::new(&CopyDecompilation, "Copy decompiled function", "copy-duotone", &[]),
     ] },
     Section { heading: "File", commands: &[
         Command::new(&OpenBinary { in_new_window: false }, "Open binary", "folder-simple-duotone",
@@ -155,10 +163,10 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-pub fn menu_bar() -> [Menu; 5] {
+pub fn menu_bar() -> [Menu; 6] {
     // AppKit would run a menu item's bare letter even while a text field has focus.
     let safe = |command: &&Command| command.keys.first().is_none_or(|(keys, _)| keys.len() > 1);
-    let [navigate, annotate, file, view, app] = SECTIONS.map(|section| {
+    let [navigate, annotate, edit, file, view, app] = SECTIONS.map(|section| {
         let items = section.commands.iter().filter(safe);
         Menu::new(section.heading).items(items.map(|command| MenuItem::Action {
             name: command.name.into(),
@@ -168,7 +176,7 @@ pub fn menu_bar() -> [Menu; 5] {
             disabled: false,
         }))
     });
-    [app, file, navigate, annotate, view]
+    [app, file, edit, navigate, annotate, view]
 }
 
 fn all() -> impl Iterator<Item = &'static Command> {
@@ -215,8 +223,9 @@ mod tests {
             });
             named.collect()
         };
-        let [app, _, navigate, ..] = menu_bar().map(names);
+        let [app, _, edit, navigate, ..] = menu_bar().map(names);
         assert_eq!(app, ["Quit rêve"]);
+        assert_eq!(edit, ["Copy", "Copy address", "Copy decompiled function"]);
         assert_eq!(navigate, ["Go back", "Go forward", "Show references"]);
     }
 }

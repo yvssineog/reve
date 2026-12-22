@@ -1,4 +1,5 @@
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::Copy;
 use gpui_kit::*;
 
 use crate::app::actions::{
@@ -38,7 +39,9 @@ pub fn command_sections(
                 let action = command.action();
                 let handled =
                     window.is_action_available(action, cx) || cx.is_action_available(action);
-                if !handled || action.partial_eq(&ShowCommands) {
+                // The window itself always offers to copy, even with nothing in it.
+                let idle = subject.is_none() && action.partial_eq(&Copy);
+                if !handled || idle || action.partial_eq(&ShowCommands) {
                     return None;
                 }
                 let on = switches

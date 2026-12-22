@@ -1,10 +1,12 @@
 use std::ops::Range;
 
+use gpui_kit::component::input::Copy;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use reve_model::Address;
 
+use crate::app::actions::CopyAddress;
 use crate::app::theme::ThemeColors;
 use crate::panes::{self, CHAR_WIDTH, GUTTER};
 use crate::state::Document;
@@ -49,22 +51,55 @@ impl Column {
     }
 }
 
+pub struct Cell {
+    text: SharedString,
+    hue: Hsla,
+    lead: Option<(usize, Hsla)>,
+}
+
+impl Cell {
+    pub fn new(text: impl Into<SharedString>, hue: Hsla) -> Self {
+        Self {
+            text: text.into(),
+            hue,
+            lead: None,
+        }
+    }
+
+    /// Another colour for the first `len` bytes.
+    pub fn lead(self, len: usize, hue: Hsla) -> Self {
+        Self {
+            lead: Some((len, hue)),
+            ..self
+        }
+    }
+
+    fn render(self) -> Div {
+        let lead = self.lead.map(|(len, hue)| (0..len, hue.into()));
+        div()
+            .truncate()
+            .text_color(self.hue)
+            .child(StyledText::new(self.text).with_highlights(lead))
+    }
+}
+
 /// One cell for each column, and the address that pressing the row goes to.
 pub struct Row {
-    pub cells: [Div; 4],
+    pub cells: [Cell; 4],
     pub to: Option<Address>,
-    pub marked: bool,
 }
 
 pub struct Table {
     document: Entity<Document>,
+    focus: FocusHandle,
     scroll: UniformListScrollHandle,
 }
 
 impl Table {
-    pub fn new(document: Entity<Document>) -> Self {
+    pub fn new(document: Entity<Document>, cx: &App) -> Self {
         Self {
             document,
+            focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -77,11 +112,12 @@ impl Table {
         panes::visible_range(&self.scroll, ROW_HEIGHT, count)
     }
 
+    /// `selected` is the row the cursor is on.
     pub fn render<P: 'static>(
         &self,
-        id: &'static str,
         columns: [Column; 4],
         count: usize,
+        selected: Option<usize>,
         row: fn(&P, usize, &Document, &ThemeColors) -> Row,
         cx: &Context<P>,
     ) -> Div {
@@ -96,27 +132,52 @@ impl Table {
             let doc = document.read(cx);
             range
                 .map(|ix| {
-                    let Row { cells, to, marked } = row(pane, ix, doc, &colors);
+                    let Row { cells, to } = row(pane, ix, doc, &colors);
                     let cells = columns.iter().zip(cells).map(|(column, cell)| {
-                        let cell = column.fit(cell);
+                        let cell = column.fit(cell.render());
                         cell.debug_selector(|| format!("{} {ix}", column.title))
                     });
                     let line = line(cells).id(ix).h(ROW_HEIGHT);
                     let Some(to) = to else { return line };
                     let document = document.clone();
-                    panes::pressable(line, marked, &colors)
+                    panes::pressable(line, selected == Some(ix), &colors)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             document.update(cx, |doc, cx| doc.go_to(to, cx))
                         })
                 })
                 .collect()
         });
-        let list = uniform_list(id, count, rows)
+        let selected_row = move |pane: &P, doc: &Document, cx: &App| {
+            Some(row(pane, selected?, doc, &ThemeColors::of(cx)))
+        };
+        let copy = {
+            let document = self.document.clone();
+            cx.listener(move |pane, _: &Copy, _, cx| {
+                if let Some(row) = selected_row(pane, document.read(cx), cx) {
+                    let cells = row.cells.each_ref().map(|cell| cell.text.as_ref());
+                    cx.write_to_clipboard(ClipboardItem::new_string(cells.join("\t")));
+                }
+            })
+        };
+        let copy_address = {
+            let document = self.document.clone();
+            cx.listener(move |pane, _: &CopyAddress, _, cx| {
+                let doc = document.read(cx);
+                match selected_row(pane, doc, cx).and_then(|row| row.to) {
+                    Some(to) => cx.write_to_clipboard(ClipboardItem::new_string(doc.hex(to))),
+                    None => cx.propagate(),
+                }
+            })
+        };
+        let list = uniform_list("rows", count, rows)
             .track_scroll(&self.scroll)
             .size_full()
             .pb_10();
         v_flex()
             .size_full()
+            .track_focus(&self.focus)
+            .on_action(copy)
+            .on_action(copy_address)
             .child(
                 line(headings)
                     .flex_none()
@@ -137,8 +198,10 @@ impl Table {
     }
 }
 
-pub fn cell(text: impl Into<SharedString>, hue: Hsla) -> Div {
-    div().truncate().text_color(hue).child(text.into())
+impl Focusable for Table {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 fn line(cells: impl IntoIterator<Item = Div>) -> Div {

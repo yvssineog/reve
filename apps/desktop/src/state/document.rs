@@ -227,6 +227,11 @@ impl Document {
         }
     }
 
+    pub fn code_text(&self, instruction: &Instruction) -> String {
+        let code = format!("{} {}", instruction.mnemonic, self.operands(instruction));
+        code.trim_end().to_owned()
+    }
+
     /// Jumps to `address`, recording the previous location for Back navigation.
     pub fn go_to(&mut self, address: Address, cx: &mut Context<Self>) {
         if self.at(address).is_none() {

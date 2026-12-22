@@ -2,7 +2,7 @@ use gpui_kit::*;
 use reve_model::{Address, Decompilation};
 
 use crate::app::theme::ThemeColors;
-use crate::panes::table::{Column, Row, Table, cell};
+use crate::panes::table::{Cell, Column, Row, Table};
 use crate::state::{Document, DocumentEvent, InView};
 
 pub struct FunctionsPane {
@@ -16,7 +16,7 @@ impl FunctionsPane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
         let this = Self {
             current: document.read(cx).function().entry,
-            table: Table::new(document.clone()),
+            table: Table::new(document.clone(), cx),
             _events: cx.subscribe(&document, Self::on_document_event),
             document,
         };
@@ -45,9 +45,15 @@ impl FunctionsPane {
         cx.notify();
     }
 
+    fn current_row(&self, doc: &Document) -> Option<usize> {
+        let functions = &doc.program().functions;
+        functions
+            .binary_search_by_key(&self.current, |function| function.entry)
+            .ok()
+    }
+
     fn scroll_to_current(&self, strategy: ScrollStrategy, cx: &App) {
-        let functions = &self.document.read(cx).program().functions;
-        if let Ok(ix) = functions.binary_search_by_key(&self.current, |function| function.entry) {
+        if let Some(ix) = self.current_row(self.document.read(cx)) {
             self.table.scroll().scroll_to_item(ix, strategy);
         }
     }
@@ -69,14 +75,19 @@ impl FunctionsPane {
         };
         Row {
             cells: [
-                cell(function.name.clone(), colors.function_name(&function.name)),
-                cell(doc.hex(function.entry), colors.fg_3),
-                cell(signature, colors.fg),
-                cell(function.size.to_string(), colors.fg_3),
+                Cell::new(function.name.clone(), colors.function_name(&function.name)),
+                Cell::new(doc.hex(function.entry), colors.fg_3),
+                Cell::new(signature, colors.fg),
+                Cell::new(function.size.to_string(), colors.fg_3),
             ],
             to: Some(function.entry),
-            marked: function.entry == self.current,
         }
+    }
+}
+
+impl Focusable for FunctionsPane {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.table.focus_handle(cx)
     }
 }
 
@@ -92,7 +103,7 @@ impl Render for FunctionsPane {
         ];
         let count = doc.program().functions.len();
         self.table
-            .render("functions", columns, count, Self::row, cx)
+            .render(columns, count, self.current_row(doc), Self::row, cx)
     }
 }
 

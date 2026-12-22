@@ -32,6 +32,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "panel-open",
     "panel-closed",
     "bookmark-simple-duotone",
+    "copy-duotone",
     "arrows-left-right-duotone"
 ];
 
