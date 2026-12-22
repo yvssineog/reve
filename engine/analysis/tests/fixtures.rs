@@ -1,6 +1,6 @@
 //! Facts about the ELF fixtures in `tests/fixtures`, asserted through the public API.
 
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 use reve_analysis::{BinaryAnalyzer, ElfImage};
 use reve_model::{Address, Program, ReferenceKind};
@@ -18,6 +18,83 @@ const POINTER_SLOTS: [(usize, u64); 5] = [
     (0x2db0, 0x1240),
 ];
 const EH_FRAME_OFFSET: usize = 0x20b0;
+
+/// What `nm` and `objdump` report for a fixture, at the addresses it is loaded at.
+struct Facts {
+    fixture: &'static str,
+    functions: &'static [(&'static str, u64)],
+    imports: &'static [(&'static str, u64)],
+    /// The indirect jump in `mix` and the targets in its jump table, sorted.
+    switch: (u64, [u64; 7]),
+    /// `table` and the addresses of `twice`, `negate` and `square` in it.
+    table: (u64, [u64; 3]),
+}
+
+const NOPIE: Facts = Facts {
+    fixture: "sample-nopie",
+    functions: &[
+        ("_init", 0x401000),
+        ("on_load", 0x401070),
+        ("main", 0x401080),
+        ("_start", 0x4010f0),
+        ("_dl_relocate_static_pie", 0x401120),
+        ("deregister_tm_clones", 0x401130),
+        ("register_tm_clones", 0x401160),
+        ("__do_global_dtors_aux", 0x4011a0),
+        ("frame_dummy", 0x4011d0),
+        ("twice", 0x4011e0),
+        ("negate", 0x4011f0),
+        ("square", 0x401200),
+        ("mix", 0x401210),
+        ("fail.constprop.0", 0x401250),
+        ("_fini", 0x401278),
+    ],
+    imports: &[
+        ("abort", 0x401030),
+        ("__printf_chk", 0x401040),
+        ("fwrite", 0x401050),
+    ],
+    switch: (
+        0x40121b,
+        [
+            0x401222, 0x401227, 0x401232, 0x401236, 0x40123a, 0x40123e, 0x401244,
+        ],
+    ),
+    table: (0x402050, [0x4011e0, 0x4011f0, 0x401200]),
+};
+
+const PIE: Facts = Facts {
+    fixture: "sample-pie",
+    functions: &[
+        ("_init", 0x101000),
+        ("on_load", 0x1010b0),
+        ("main", 0x1010c0),
+        ("_start", 0x101130),
+        ("deregister_tm_clones", 0x101160),
+        ("register_tm_clones", 0x101190),
+        ("__do_global_dtors_aux", 0x1011d0),
+        ("frame_dummy", 0x101210),
+        ("twice", 0x101220),
+        ("negate", 0x101230),
+        ("square", 0x101240),
+        ("mix", 0x101250),
+        ("fail.constprop.0", 0x1012a0),
+        ("_fini", 0x1012c8),
+    ],
+    imports: &[
+        ("__cxa_finalize", 0x101060),
+        ("abort", 0x101070),
+        ("__printf_chk", 0x101080),
+        ("fwrite", 0x101090),
+    ],
+    switch: (
+        0x101269,
+        [
+            0x10126c, 0x101271, 0x10127c, 0x101280, 0x101284, 0x101288, 0x10128e,
+        ],
+    ),
+    table: (0x103da0, [0x101220, 0x101230, 0x101240]),
+};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -48,6 +125,16 @@ fn pointer_targets(program: &Program, first_slot: u64, slots: u64) -> Vec<u64> {
                 .find(|reference| reference.kind == ReferenceKind::Data)
         })
         .map(|reference| reference.to.0)
+        .collect()
+}
+
+/// Name and entry of each function that is in the `<EXTERNAL>` namespace or not, in entry order.
+fn functions(program: &Program, external: bool) -> Vec<(&str, u64)> {
+    program
+        .functions
+        .iter()
+        .filter(|function| (function.namespace == ["<EXTERNAL>"]) == external)
+        .map(|function| (function.name.as_str(), function.entry.0))
         .collect()
 }
 
@@ -145,4 +232,85 @@ fn only_symbols_that_name_an_address_are_loaded() {
         "stderr",
     ];
     assert_eq!(loaded(kept), kept);
+}
+
+#[test]
+fn symbols_name_every_function_and_main_is_the_start() {
+    for facts in [NOPIE, PIE] {
+        let program = analyze(&fixture(facts.fixture));
+        let main = facts.functions.iter().find(|(name, _)| *name == "main");
+
+        let mut named = functions(&program, false);
+        // The first PLT entry is code no symbol names.
+        named.retain(|(name, _)| !name.starts_with("FUN_"));
+        assert_eq!(named, facts.functions, "{}", facts.fixture);
+        assert_eq!(
+            program.start.map(|start| start.0),
+            main.map(|&(_, entry)| entry),
+            "{}",
+            facts.fixture
+        );
+    }
+}
+
+#[test]
+fn plt_entries_are_thunks_named_after_their_imports() {
+    for facts in [NOPIE, PIE] {
+        let program = analyze(&fixture(facts.fixture));
+
+        assert_eq!(
+            functions(&program, true),
+            facts.imports,
+            "{}",
+            facts.fixture
+        );
+        for &(name, entry) in facts.imports {
+            assert!(program.imports.is_import_thunk(Address(entry)), "{name}");
+        }
+    }
+}
+
+#[test]
+fn switch_in_mix_jumps_to_its_seven_cases() {
+    for facts in [NOPIE, PIE] {
+        let program = analyze(&fixture(facts.fixture));
+        let (dispatch, cases) = facts.switch;
+
+        let targets: Vec<u64> = program
+            .references
+            .from(Address(dispatch))
+            .filter(|reference| reference.kind == ReferenceKind::ComputedJump)
+            .map(|reference| reference.to.0)
+            .collect();
+        assert_eq!(targets, cases, "{}", facts.fixture);
+    }
+}
+
+#[test]
+fn table_references_the_functions_it_points_to() {
+    for facts in [NOPIE, PIE] {
+        let program = analyze(&fixture(facts.fixture));
+        let (table, targets) = facts.table;
+
+        assert_eq!(
+            pointer_targets(&program, table, 3),
+            targets,
+            "{}",
+            facts.fixture
+        );
+    }
+}
+
+#[test]
+fn stripped_pie_has_the_same_function_entries() {
+    // Without its symbol nothing says that `mix.cold`, which has its own FDE, belongs to `mix`.
+    const MIX_COLD: u64 = 0x1010a0;
+    let entries = |name| -> BTreeSet<u64> {
+        let program = analyze(&fixture(name));
+        program.functions.iter().map(|f| f.entry.0).collect()
+    };
+
+    let mut expected = entries("sample-pie");
+    assert!(expected.insert(MIX_COLD));
+    assert_eq!(entries("sample-pie-stripped"), expected);
 }
