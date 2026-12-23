@@ -21,7 +21,9 @@ impl ReferencesPane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&document, |_, _, event, cx| match event {
             DocumentEvent::CursorMoved(_) | DocumentEvent::FunctionsRenamed => cx.notify(),
-            DocumentEvent::AnnotationsChanged | DocumentEvent::DecompilationsFilled => {}
+            DocumentEvent::AnnotationsChanged
+            | DocumentEvent::DecompilationsFilled
+            | DocumentEvent::HistoryChanged => {}
         });
         Self {
             target: None,
@@ -34,9 +36,10 @@ impl ReferencesPane {
 
     pub fn show(&mut self, target: Address, cx: &mut Context<Self>) {
         let doc = self.document.read(cx);
-        let len = doc
-            .at(target)
-            .map_or(0, |(_, instruction)| u64::from(instruction.size));
+        let len = match doc.program().string_at(target) {
+            Some(string) => string.text.len() as u64,
+            None => doc.at(target).map_or(0, |(_, code)| u64::from(code.size)),
+        };
         let references = &doc.program().references;
         self.rows = references.to_unit(target, len).copied().collect();
         self.rows.sort();
@@ -51,6 +54,11 @@ impl ReferencesPane {
         let scroll = self.table.scroll();
         scroll.scroll_to_item(first.unwrap_or(0), ScrollStrategy::Center);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.rows.len()
     }
 
     pub fn detail(&self, cx: &App) -> Option<SharedString> {

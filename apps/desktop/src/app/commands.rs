@@ -8,8 +8,9 @@ use gpui_kit::*;
 use crate::app::actions::{
     ClearRecent, CloseBinary, CloseWindow, Comment, CopyAddress, CopyDecompilation, GoBack,
     GoForward, GoTo, GoToListing, HOME_CONTEXT, NextPane, OpenBinary, OpenRecent, PreviousPane,
-    Quit, RenameFunction, ShowCommands, ShowReferences, ToggleAppearance, ToggleBookmark,
-    ToggleBottom, ToggleFrameStats, ToggleSidebar, WORKSPACE_LETTERS_CONTEXT,
+    Quit, RenameFunction, SetVariableType, ShowCommands, ShowReferences, ToggleAppearance,
+    ToggleBookmark, ToggleBottom, ToggleFrameStats, ToggleSidebar, UndoChange,
+    WORKSPACE_LETTERS_CONTEXT,
 };
 use crate::app::assets::AppAssets;
 
@@ -32,12 +33,14 @@ pub const SECTIONS: [Section; 6] = [
         Command::new(&PreviousPane, "Previous pane", "caret-left", &[("shift-tab", LETTERS)]),
     ] },
     Section { heading: "Annotate", commands: &[
-        Command::new(&RenameFunction, "Rename function", "function-duotone", &[("l", LETTERS)]),
+        Command::new(&RenameFunction, "Rename function or variable", "function-duotone", &[("l", LETTERS)]),
+        Command::new(&SetVariableType, "Set type of variable", "brackets-curly-duotone", &[("y", LETTERS)]),
         Command::new(&Comment, "Comment instruction", "cpu-duotone", &[(";", LETTERS)]),
         Command::new(&ToggleBookmark, "Toggle bookmark", "bookmark-simple-duotone", &[("secondary-d", LETTERS)])
             .states("Bookmark instruction", "Remove bookmark"),
     ] },
     Section { heading: "Edit", commands: &[
+        Command::new(&UndoChange, "Undo change", "clock-counter-clockwise-duotone", &[("secondary-z", LETTERS)]),
         // The action text fields use, so that the menu item serves both.
         Command::new(&Copy, "Copy", "copy-duotone", &[("secondary-c", LETTERS)]),
         Command::new(&CopyAddress, "Copy address", "copy-duotone", &[]),
@@ -56,8 +59,8 @@ pub const SECTIONS: [Section; 6] = [
         Command::new(&ToggleSidebar, "Toggle Symbol Tree", "panel-closed", &[("secondary-b", None)])
             .states("Show Symbol Tree", "Hide Symbol Tree")
             .drawn("panel-open", |icon, _| icon),
-        Command::new(&ToggleBottom, "Toggle Functions, References and Bookmarks", "panel-closed", &[("secondary-j", None)])
-            .states("Show Functions, References and Bookmarks", "Hide Functions, References and Bookmarks")
+        Command::new(&ToggleBottom, "Toggle bottom panel", "panel-closed", &[("secondary-j", None)])
+            .states("Show bottom panel", "Hide bottom panel")
             .drawn("panel-open", |icon, _| icon.rotate(radians(-FRAC_PI_2))),
         Command::new(&ToggleAppearance, "Toggle dark mode", "sun-duotone", &[])
             .states("Switch to dark mode", "Switch to light mode")
@@ -231,7 +234,9 @@ mod tests {
         };
         let [app, _, edit, navigate, ..] = menu_bar().map(names);
         assert_eq!(app, ["Quit rêve"]);
-        assert_eq!(edit, ["Copy", "Copy address", "Copy decompiled function"]);
+        let copies = ["Copy", "Copy address", "Copy decompiled function"];
+        assert_eq!(edit[0], "Undo change");
+        assert_eq!(edit[1..], copies);
         assert_eq!(navigate, ["Go back", "Go forward", "Show references"]);
     }
 }

@@ -154,8 +154,17 @@ fn shoot_all(dark: bool) {
     app.drag_file(FileDropEvent::Exited);
     app.press("tab tab j j");
     app.shoot(&format!("keys-{look}"));
+    app.press("escape tab right");
+    app.shoot(&format!("variable-{look}"));
+    app.press("l");
+    app.shoot(&format!("rename-{look}"));
+    app.press("escape tab right right j j");
+    app.shoot(&format!("strings-{look}"));
     app.press("escape x");
     app.shoot(&format!("references-{look}"));
+    app.press("cmd-d right right right j");
+    app.shoot(&format!("changes-{look}"));
+    app.press("cmd-z escape");
     app.press("cmd-k");
     app.shoot(&format!("palette-{look}"));
     app.press("escape");

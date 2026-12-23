@@ -4,10 +4,10 @@ What to build next, in order. Take the top open item of a section, open a pull r
 
 ## Now
 
-- [ ] **A download that runs.** Trying rêve today needs Rust, Python, a C++ toolchain and a long build. Sign and notarize the bundle `scripts/install_macos.sh` makes, and publish it from a tagged GitHub release.
+- [ ] **A download that runs.** Trying rêve today needs Rust, Python, a C++ toolchain and a long build. The Release workflow signs, notarizes and publishes from a tag. What is missing is a Developer ID Application certificate and the secrets the [README](README.md#make-a-release) lists.
   Done when a Mac with no developer tools downloads rêve, opens it without a warning and decompiles an ELF.
-- [ ] **Retake the product shots.** `brand/screenshot.webp`, `brand/window.webp` and `brand/og.png` date from before References, Bookmarks and the fixed columns. `apps/website/src/lib/program.ts` transcribes them, so update it too.
-- [ ] **Strings and data references.** `Program` has both. Add a Strings tab on the shared table.
+- [ ] **Retake the product shots.** `brand/screenshot.webp`, `brand/window.webp` and `brand/og.png` date from before the tabs at the bottom and the fixed columns. `apps/website/src/lib/program.ts` transcribes them, so update it too.
+- [x] **Strings and data references.** `Program` has both. Add a Strings tab on the shared table.
   Done when picking a string lists the instructions that use it.
 - [x] **Fix the known analysis bugs.** Each has a reproduction and a location.
   - [x] Nothing propagates past an indirect jump, so strings and calls inside switch cases are missed (`passes/constants.rs`).
@@ -24,8 +24,10 @@ What to build next, in order. Take the top open item of a section, open a pull r
   - [ ] Join a cold block that has its own unwind entry to the function that jumps to it when no symbol says so. On the stripped fixture this makes one extra function.
   - [ ] Give `_start` Ghidra's `processEntry` convention.
   - [ ] Run the comparison in CI on two samples and fail when a number drops.
-- [ ] **Rename and retype variables** in Decompile, saved with the other edits.
+- [x] **Rename and retype variables** in Decompile, saved with the other edits.
   Done when a retyped parameter changes the C of every caller.
+- [ ] **Name every variable.** rêve refuses a few, 7 of 285 tried in `nginx`, because the decompiler cannot find their value again in its next run.
+- [ ] **Retype the return value** of a function.
 - [ ] **Patch instructions** and export the changed binary.
 - [ ] **Open the same binary faster the second time.** Cache decompiled C by SHA-256 and edit state.
 

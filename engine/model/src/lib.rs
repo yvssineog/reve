@@ -9,7 +9,9 @@ mod signature;
 
 pub use address::Address;
 pub use decompilation::{Decompilation, Line, Token, TokenKind};
-pub use edit::{Changes, Edit, EditError, FunctionChange};
+pub use edit::{
+    Changes, Edit, EditError, FunctionChange, HistoryChange, HistoryEntry, VariableChange,
+};
 pub use imports::{Import, Imports, Library, LibraryEntry};
 pub use program::{Function, Instruction, Program, ProgramString};
 pub use references::{Reference, ReferenceKind, References, Site, XrefField};

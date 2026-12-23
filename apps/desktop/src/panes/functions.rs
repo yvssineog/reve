@@ -40,7 +40,7 @@ impl FunctionsPane {
                 self.scroll_to_current(ScrollStrategy::Nearest, cx);
             }
             DocumentEvent::FunctionsRenamed | DocumentEvent::DecompilationsFilled => {}
-            DocumentEvent::AnnotationsChanged => return,
+            DocumentEvent::AnnotationsChanged | DocumentEvent::HistoryChanged => return,
         }
         cx.notify();
     }

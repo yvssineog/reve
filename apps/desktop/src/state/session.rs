@@ -3,8 +3,8 @@ use std::{io, mem};
 
 use gpui_kit::*;
 use reve_model::{
-    Address, Changes, Edit, EditError, EngineSession, Program, ProgramStream, Steer, Stopper,
-    StreamOutcome,
+    Address, Changes, Edit, EditError, EngineSession, HistoryEntry, Program, ProgramStream, Steer,
+    Stopper, StreamOutcome, VariableChange,
 };
 
 use crate::state::Document;
@@ -120,6 +120,40 @@ impl SessionController {
         document: Entity<Document>,
         cx: &mut Context<Self>,
     ) -> Task<EditOutcome> {
+        let pending = Self::describe_pending(&edit);
+        let made = move |session: &mut dyn EngineSession| {
+            let changes = session.edit(&edit);
+            (edit, changes)
+        };
+        self.start(pending, made, Self::describe_result, document, cx)
+    }
+
+    /// Takes back an edit of the history, with the same promise as `edit`.
+    pub fn undo(
+        &mut self,
+        entry: HistoryEntry,
+        document: Entity<Document>,
+        cx: &mut Context<Self>,
+    ) -> Task<EditOutcome> {
+        let undone = move |session: &mut dyn EngineSession| {
+            let changes = session.undo(entry.id);
+            (entry.edit, changes)
+        };
+        let describe = |edit: &Edit, changes: &Changes, program: &Program| {
+            let undid = format!("Undid: {}", Self::describe(edit, program));
+            Self::with_count(vec![undid.into()], changes)
+        };
+        self.start("Undoing a change".into(), undone, describe, document, cx)
+    }
+
+    fn start(
+        &mut self,
+        pending: SharedString,
+        work: impl FnOnce(&mut dyn EngineSession) -> (Edit, Result<Changes, EditError>) + Send + 'static,
+        describe: impl FnOnce(&Edit, &Changes, &Program) -> Vec<SharedString> + 'static,
+        document: Entity<Document>,
+        cx: &mut Context<Self>,
+    ) -> Task<EditOutcome> {
         let mut session = match mem::replace(&mut self.state, SessionState::Closed) {
             SessionState::Idle(session) => session,
             state => {
@@ -129,7 +163,7 @@ impl SessionController {
                 return Task::ready(Err(why));
             }
         };
-        self.status = SessionStatus::Editing(Self::describe_pending(&edit));
+        self.status = SessionStatus::Editing(pending);
         self.state = SessionState::Editing {
             stopper: session.stopper(),
             lost: None,
@@ -138,13 +172,15 @@ impl SessionController {
 
         let document = document.downgrade();
         let made = cx.background_spawn(async move {
-            let changes = session.edit(&edit);
+            let (edit, changes) = work(session.as_mut());
             (session, edit, changes)
         });
         let finished = cx.spawn(async move |this, cx| {
             let (session, edit, changes) = made.await;
             this.update(cx, |this, cx| {
-                this.finish_edit(session, &edit, changes, &document, cx)
+                let describe =
+                    |changes: &Changes, program: &Program| describe(&edit, changes, program);
+                this.finish_edit(session, describe, changes, &document, cx)
             })
             .unwrap_or_else(|_| Err(CLOSED.into()))
         });
@@ -173,7 +209,7 @@ impl SessionController {
     fn finish_edit(
         &mut self,
         session: Box<dyn EngineSession>,
-        edit: &Edit,
+        describe: impl FnOnce(&Changes, &Program) -> Vec<SharedString>,
         changes: Result<Changes, EditError>,
         document: &WeakEntity<Document>,
         cx: &mut Context<Self>,
@@ -185,7 +221,7 @@ impl SessionController {
         let said = match changes {
             Ok(changes) => Ok(document
                 .update(cx, |doc, cx| {
-                    let said = Self::describe_result(edit, &changes, doc.program());
+                    let said = describe(&changes, doc.program());
                     doc.apply(&changes, cx);
                     said
                 })
@@ -226,38 +262,66 @@ impl SessionController {
             Edit::Rename { name, .. } => format!("Renaming to {name}").into(),
             Edit::Comment { .. } => "Saving comment".into(),
             Edit::Bookmark { .. } => "Saving bookmark".into(),
+            Edit::Variables { .. } => "Changing variables".into(),
+        }
+    }
+
+    /// What the edit does, once it is made or in the list of changes.
+    pub fn describe(edit: &Edit, program: &Program) -> String {
+        match edit {
+            Edit::Rename { entry, name } if name.is_empty() => {
+                format!("Restored the name of {:08x}", entry.0)
+            }
+            Edit::Rename { name, .. } => format!("Renamed to {name}"),
+            Edit::Comment { address, text } if text.is_empty() => {
+                format!("Removed comment at {:08x}", address.0)
+            }
+            Edit::Comment { address, .. } => format!("Saved comment at {:08x}", address.0),
+            Edit::Bookmark { address, on: true } => format!("Bookmarked {:08x}", address.0),
+            Edit::Bookmark { address, on: false } => {
+                format!("Removed bookmark at {:08x}", address.0)
+            }
+            Edit::Variables { function, changes } => {
+                let changes: Vec<_> = changes.iter().map(Self::describe_variable).collect();
+                let function = Self::function_name(program, *function);
+                format!("{} in {function}", changes.join(", "))
+            }
+        }
+    }
+
+    fn describe_variable(change: &VariableChange) -> String {
+        let VariableChange { variable, name, ty } = change;
+        match (name.as_deref(), ty) {
+            (Some(""), _) => format!("Restored {variable}"),
+            (Some(name), None) => format!("Renamed {variable} to {name}"),
+            (Some(name), Some(ty)) => format!("Made {variable} {ty} {name}"),
+            (None, Some(ty)) => format!("Made {variable} {ty}"),
+            (None, None) => format!("Kept {variable}"),
         }
     }
 
     fn describe_result(edit: &Edit, changes: &Changes, program: &Program) -> Vec<SharedString> {
-        let mut lines: Vec<SharedString> = match edit {
+        let said = match edit {
             Edit::Rename { entry, .. } => {
-                let now = changes
-                    .functions
-                    .iter()
-                    .find(|change| change.entry == *entry)
-                    .map_or("", |change| &change.name);
-                vec![format!("Renamed {} to {now}", Self::function_name(program, *entry)).into()]
+                let changed = changes.functions.iter();
+                let now = changed
+                    .filter(|change| change.entry == *entry)
+                    .map(|change| change.name.as_str())
+                    .next()
+                    .unwrap_or_default();
+                format!("Renamed {} to {now}", Self::function_name(program, *entry))
             }
-            Edit::Comment { address, text } if text.is_empty() => {
-                vec![format!("Removed comment at {:08x}", address.0).into()]
-            }
-            Edit::Comment { address, .. } => {
-                vec![format!("Saved comment at {:08x}", address.0).into()]
-            }
-            Edit::Bookmark { address, on: true } => {
-                vec![format!("Bookmarked {:08x}", address.0).into()]
-            }
-            Edit::Bookmark { address, on: false } => {
-                vec![format!("Removed bookmark at {:08x}", address.0).into()]
-            }
+            edit => Self::describe(edit, program),
         };
-        let decompiled = changes
-            .functions
-            .iter()
+        Self::with_count(vec![said.into()], changes)
+    }
+
+    fn with_count(mut lines: Vec<SharedString>, changes: &Changes) -> Vec<SharedString> {
+        let changed = changes.functions.iter();
+        match changed
             .filter(|change| change.decompilation.is_some())
-            .count();
-        match decompiled {
+            .count()
+        {
             0 => {}
             1 => lines.push("Decompiled 1 function again".into()),
             n => lines.push(format!("Decompiled {n} functions again").into()),
@@ -490,6 +554,7 @@ mod tests {
             imports: reve_model::Imports::default(),
             sha256: [0; 32],
             start: None,
+            history: Vec::new(),
             strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),
@@ -497,6 +562,7 @@ mod tests {
         let change = |name: &str, entry| FunctionChange {
             entry: Address(entry),
             name: name.into(),
+            signature: None,
             decompilation: Some(Decompilation::Succeeded {
                 signature: String::new(),
                 lines: Vec::new(),

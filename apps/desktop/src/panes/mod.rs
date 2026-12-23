@@ -1,8 +1,10 @@
 pub mod bookmarks;
+pub mod changes;
 pub mod decompile;
 pub mod functions;
 pub mod listing;
 pub mod references;
+pub mod strings;
 pub mod symbols;
 pub mod table;
 

@@ -1,0 +1,107 @@
+# A tag such as v0.2.0 makes a draft release with an app for each system. A pull request that
+# touches the packaging builds the same files, unsigned and unpublished.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml, scripts/bundle.sh]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  bundle:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            archive: reve-macos-arm64.zip
+          # The oldest system still offered, because the app needs at least the glibc it is built with.
+          - os: ubuntu-22.04
+            archive: reve-linux-x86_64.tar.gz
+    runs-on: ${{ matrix.os }}
+    env:
+      ARCHIVE: ${{ matrix.archive }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: github.ref_type == 'tag'
+        name: Check that the tag is the version of the app
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" apps/desktop/Cargo.toml
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+      - run: rustup toolchain install
+      - run: python3 scripts/bootstrap.py
+
+      - if: runner.os == 'macOS' && github.ref_type == 'tag'
+        name: Import the Developer ID certificate
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          keychain_password=$(uuidgen)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -t 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          echo "$CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')
+          [ -n "$identity" ] || { echo "MACOS_CERTIFICATE holds no Developer ID Application certificate." >&2; exit 1; }
+          echo "REVE_SIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
+
+      - run: scripts/bundle.sh "$RUNNER_TEMP"
+
+      - if: runner.os == 'macOS' && github.ref_type == 'tag'
+        name: Notarize
+        env:
+          KEY: ${{ secrets.NOTARY_KEY }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          cd "$RUNNER_TEMP"
+          printf '%s' "$KEY" >key.p8
+          ditto -c -k --keepParent rêve.app notarize.zip
+          xcrun notarytool submit notarize.zip --key key.p8 --key-id "$KEY_ID" --issuer "$ISSUER" --wait --timeout 30m
+          rm key.p8
+          # Fails when Apple refused the app.
+          xcrun stapler staple rêve.app
+          spctl --assess --type execute --verbose rêve.app
+
+      - name: Pack
+        run: |
+          cd "$RUNNER_TEMP"
+          case "$ARCHIVE" in
+            *.zip) ditto -c -k --keepParent rêve.app "$ARCHIVE" ;;
+            *) tar -czf "$ARCHIVE" reve ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ runner.temp }}/${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: |
+          sha256sum reve-* >SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes reve-* SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}

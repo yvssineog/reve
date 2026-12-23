@@ -7,37 +7,47 @@ use reve_model::{Address, EngineSession, Program};
 
 use crate::app::actions::{
     Comment, CopyAddress, CopyDecompilation, GoBack, GoForward, GoTo, GoToListing, NextPane,
-    PreviousPane, RenameFunction, ShowReferences, ShowReferencesTo, ToggleBookmark, ToggleBottom,
-    ToggleSidebar, WORKSPACE_CONTEXT,
+    PreviousPane, RenameFunction, SetVariableType, ShowReferences, ShowReferencesTo,
+    ToggleBookmark, ToggleBottom, ToggleSidebar, UndoChange, WORKSPACE_CONTEXT,
 };
 use crate::app::notice;
 use crate::app::theme::ThemeColors;
 use crate::dialogs::{RenameDialog, go_to};
 use crate::panes;
 use crate::panes::bookmarks::BookmarksPane;
+use crate::panes::changes::ChangesPane;
 use crate::panes::decompile::DecompilePane;
 use crate::panes::functions::FunctionsPane;
 use crate::panes::listing::ListingPane;
 use crate::panes::references::ReferencesPane;
+use crate::panes::strings::StringsPane;
 use crate::panes::symbols::SymbolsPane;
-use crate::state::{Document, DocumentEvent, SessionController, SessionLost};
+use crate::state::{Document, DocumentEvent, EditOutcome, SessionController, SessionLost};
 use crate::workspace::{footer, header};
 
 #[derive(Clone, Copy, PartialEq)]
 enum BottomTab {
     Functions,
     References,
+    Strings,
     Bookmarks,
+    Changes,
 }
 
-const TABS: [(BottomTab, &str, &str); 3] = [
+const TABS: [(BottomTab, &str, &str); 5] = [
     (BottomTab::Functions, "function-duotone", "Functions"),
     (
         BottomTab::References,
         "arrows-left-right-duotone",
         "References",
     ),
+    (BottomTab::Strings, "quotes-duotone", "Strings"),
     (BottomTab::Bookmarks, "bookmark-simple-duotone", "Bookmarks"),
+    (
+        BottomTab::Changes,
+        "clock-counter-clockwise-duotone",
+        "Changes",
+    ),
 ];
 
 /// Which panels show, and which tab the bottom one is on; every binary starts from the default.
@@ -79,7 +89,9 @@ pub struct BinaryView {
     decompile: Entity<DecompilePane>,
     functions: Entity<FunctionsPane>,
     references: Entity<ReferencesPane>,
+    strings: Entity<StringsPane>,
     bookmarks: Entity<BookmarksPane>,
+    changes: Entity<ChangesPane>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -114,7 +126,9 @@ impl BinaryView {
             decompile: cx.new(|cx| DecompilePane::new(document.clone(), cx)),
             functions: cx.new(|cx| FunctionsPane::new(document.clone(), cx)),
             references: cx.new(|cx| ReferencesPane::new(document.clone(), cx)),
+            strings: cx.new(|cx| StringsPane::new(document.clone(), cx)),
             bookmarks: cx.new(|cx| BookmarksPane::new(document.clone(), cx)),
+            changes: cx.new(|cx| ChangesPane::new(document.clone(), cx)),
             document,
             focus,
             _subscriptions: subscriptions,
@@ -166,6 +180,14 @@ impl BinaryView {
                 let pane = &self.references;
                 (pane.clone().into(), pane.focus_handle(cx))
             }
+            BottomTab::Strings => {
+                let pane = &self.strings;
+                (pane.clone().into(), pane.focus_handle(cx))
+            }
+            BottomTab::Changes => {
+                let pane = &self.changes;
+                (pane.clone().into(), pane.focus_handle(cx))
+            }
             BottomTab::Bookmarks => {
                 let pane = &self.bookmarks;
                 (pane.clone().into(), pane.focus_handle(cx))
@@ -201,8 +223,47 @@ impl BinaryView {
 
     fn toggle_bookmark(&mut self, _: &ToggleBookmark, window: &mut Window, cx: &mut Context<Self>) {
         let saved = self.document.update(cx, Document::toggle_bookmark);
+        Self::report(saved, window, cx);
+    }
+
+    fn undo_change(&mut self, _: &UndoChange, window: &mut Window, cx: &mut Context<Self>) {
+        let changes = self.changes.read(cx);
+        let has_keys = changes.focus_handle(cx).contains_focused(window, cx);
+        let picked = changes.picked(cx).filter(|_| has_keys);
+        let undone = self.document.update(cx, |doc, cx| doc.undo(picked, cx));
+        Self::report(undone, window, cx);
+    }
+
+    /// The variable picked in the Decompile pane, while that has the keys.
+    fn picked_variable(&self, window: &Window, cx: &App) -> Option<(Address, String, String)> {
+        let decompile = self.decompile.read(cx);
+        let has_keys = decompile.focus_handle(cx).contains_focused(window, cx);
+        decompile.variable().filter(|_| has_keys)
+    }
+
+    fn rename(&mut self, _: &RenameFunction, window: &mut Window, cx: &mut Context<Self>) {
+        let document = self.document.clone();
+        match self.picked_variable(window, cx) {
+            Some((function, name, _)) => {
+                RenameDialog::open_name((function, name), document, window, cx)
+            }
+            None => RenameDialog::open(document, window, cx),
+        }
+    }
+
+    fn set_type(&mut self, _: &SetVariableType, window: &mut Window, cx: &mut Context<Self>) {
+        match self.picked_variable(window, cx) {
+            Some((function, name, ty)) => {
+                RenameDialog::open_type((function, name), ty, self.document.clone(), window, cx)
+            }
+            None => notice::failure("Pick a variable in Decompile first.", window, cx),
+        }
+    }
+
+    /// Says why an edit failed that no dialog waits for.
+    fn report(edit: Task<EditOutcome>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |_, cx| {
-            if let Err(why) = saved.await {
+            if let Err(why) = edit.await {
                 cx.update(|window, cx| notice::failure(why, window, cx))
                     .ok();
             }
@@ -297,7 +358,7 @@ impl BinaryView {
         let tabs = TABS.map(|(tab, glyph, title)| {
             let detail = match tab {
                 BottomTab::References => self.references.read(cx).detail(cx),
-                BottomTab::Functions | BottomTab::Bookmarks => None,
+                _ => None,
             };
             let picked = bottom_tab == tab;
             panes::tab(glyph, colors.symbol, title, detail, picked, cx)
@@ -366,10 +427,9 @@ impl Render for BinaryView {
             .on_action(cx.listener(|this, _: &PreviousPane, window, cx| {
                 this.step_pane(-1, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &RenameFunction, window, cx| {
-                let session = this.document.read(cx).session().clone();
-                RenameDialog::open(this.document.clone(), session, window, cx);
-            }))
+            .on_action(cx.listener(Self::rename))
+            .on_action(cx.listener(Self::set_type))
+            .on_action(cx.listener(Self::undo_change))
             .on_action(cx.listener(|this, _: &Comment, window, cx| {
                 this.listing
                     .update(cx, |listing, cx| listing.open_comment(window, cx));
@@ -403,7 +463,10 @@ mod tests {
         Action, AnyWindowHandle, App, AppContext as _, ClipboardItem, Entity, FocusHandle,
         Focusable as _, TestAppContext, VisualTestContext, WindowOptions,
     };
-    use reve_model::{Address, Decompilation, Edit, EditError, Line, Program, Token, TokenKind};
+    use reve_model::{
+        Address, Decompilation, Edit, EditError, Line, Program, ProgramString, ReferenceKind,
+        References, Token, TokenKind, VariableChange,
+    };
 
     use super::{BinaryView, BottomTab};
     use crate::app::actions::{CopyAddress, CopyDecompilation, ShowReferencesTo, ToggleBookmark};
@@ -452,7 +515,9 @@ mod tests {
                 ("Decompile", view.decompile.focus_handle(cx)),
                 ("Functions", view.functions.focus_handle(cx)),
                 ("References", view.references.focus_handle(cx)),
+                ("Strings", view.strings.focus_handle(cx)),
                 ("Bookmarks", view.bookmarks.focus_handle(cx)),
+                ("Changes", view.changes.focus_handle(cx)),
             ]
             .into_iter()
             .find(|(_, pane)| pane.contains_focused(window, cx))
@@ -475,10 +540,10 @@ mod tests {
         assert_eq!(after("secondary-b shift-tab"), "Functions", "no tree");
 
         assert_eq!(
-            ["right"; 3].map(&mut after),
-            ["References", "Bookmarks", "Bookmarks"]
+            ["right"; 5].map(&mut after),
+            ["References", "Strings", "Bookmarks", "Changes", "Changes"]
         );
-        assert_eq!(after("left"), "References");
+        assert_eq!(after("left"), "Bookmarks");
         assert_eq!(
             after("escape secondary-j shift-tab"),
             "Decompile",
@@ -629,6 +694,138 @@ mod tests {
         assert_eq!(copied(cx, &Copy), "return 1;");
         let code = "int helper(void)\n  return 1;";
         assert_eq!(copied(cx, &CopyDecompilation), code);
+    }
+
+    #[gpui::test]
+    fn keys_pick_a_variable_in_the_code_to_rename_and_type(cx: &mut TestAppContext) {
+        use TokenKind::{Parameter, Plain, Type, Variable};
+        let line = |tokens: &[(&str, TokenKind)]| Line {
+            tokens: tokens
+                .iter()
+                .map(|&(text, kind)| Token {
+                    text: text.into(),
+                    kind,
+                })
+                .collect(),
+            addresses: Vec::new(),
+        };
+        let mut program = testing::demo_program();
+        program.functions[0].decompilation = Some(Decompilation::Succeeded {
+            signature: String::new(),
+            lines: vec![
+                line(&[
+                    ("int main(", Plain),
+                    ("char", Type),
+                    (" *", Plain),
+                    ("param_1", Parameter),
+                    (")", Plain),
+                ]),
+                line(&[
+                    ("  ", Plain),
+                    ("uint", Type),
+                    (" ", Plain),
+                    ("uVar1", Variable),
+                    (" [4];", Plain),
+                ]),
+                line(&[
+                    ("  ", Plain),
+                    ("uVar1", Variable),
+                    (" = ", Plain),
+                    ("param_1", Parameter),
+                    (";", Plain),
+                ]),
+            ],
+        });
+        let session = FakeSession::new(Vec::new());
+        let asked = session.asked();
+        let shown = show(cx, program, session);
+        let picked = |cx: &TestAppContext| {
+            let variable = cx.read(|cx| shown.1.read(cx).decompile.read(cx).variable());
+            variable.map(|(_, name, ty)| (name, ty))
+        };
+        let named = |name: &str, ty: &str| Some((name.to_owned(), ty.to_owned()));
+
+        cx.simulate_keystrokes(shown.0, "tab");
+        assert_eq!(picked(cx), None);
+        cx.simulate_keystrokes(shown.0, "down down right");
+        assert_eq!(picked(cx), named("uVar1", "uint[4]"));
+        cx.simulate_keystrokes(shown.0, "right right");
+        assert_eq!(picked(cx), named("param_1", "char *"));
+
+        for (key, text) in [("l", "path"), ("y", "void *")] {
+            cx.simulate_keystrokes(shown.0, key);
+            cx.run_until_parked();
+            cx.simulate_input(shown.0, text);
+            cx.simulate_keystrokes(shown.0, "enter");
+            cx.run_until_parked();
+        }
+        let change = |name: Option<&str>, ty: Option<&str>| Edit::Variables {
+            function: Address(0x1000),
+            changes: vec![VariableChange {
+                variable: "param_1".into(),
+                name: name.map(Into::into),
+                ty: ty.map(Into::into),
+            }],
+        };
+        let expected = [change(Some("path"), None), change(None, Some("void *"))];
+        assert_eq!(*asked.lock().unwrap(), expected);
+    }
+
+    #[gpui::test]
+    fn changes_are_listed_and_undone(cx: &mut TestAppContext) {
+        let shown = show(cx, testing::demo_program(), FakeSession::new(Vec::new()));
+        let doc = document(cx, &shown);
+        let ids = |cx: &TestAppContext| -> Vec<u64> {
+            let history = cx.read(|cx| doc.read(cx).program().history.clone());
+            history.iter().map(|entry| entry.id).collect()
+        };
+        for address in [0x1000, 0x1004, 0x1010, 0x1014] {
+            let bookmark = Edit::Bookmark {
+                address: Address(address),
+                on: true,
+            };
+            let session = cx.read(|cx| doc.read(cx).session().clone());
+            let doc = doc.clone();
+            drop(session.update(cx, |session, cx| session.edit(bookmark, doc, cx)));
+            cx.run_until_parked();
+        }
+        assert_eq!(ids(cx), [1, 2, 3, 4]);
+
+        cx.simulate_keystrokes(shown.0, "secondary-z");
+        cx.run_until_parked();
+        assert_eq!(ids(cx), [1, 2, 3], "the last one");
+
+        cx.simulate_keystrokes(shown.0, "tab tab right right right right");
+        assert_eq!(has_keys(cx, &shown), "Changes");
+        cx.simulate_keystrokes(shown.0, "down down down secondary-z");
+        cx.run_until_parked();
+        assert_eq!(ids(cx), [2, 3], "the picked one");
+    }
+
+    #[gpui::test]
+    fn a_string_leads_to_its_first_use(cx: &mut TestAppContext) {
+        let string = |address, text: &str| ProgramString {
+            address: Address(address),
+            text: text.into(),
+        };
+        let program = Program {
+            strings: vec![string(0x3000, "usage: %s"), string(0x3010, "unused")],
+            references: References::new(vec![
+                testing::reference(0x1014, 0x3000, ReferenceKind::Data),
+                testing::reference(0x1010, 0x3006, ReferenceKind::Data),
+            ]),
+            ..testing::demo_program()
+        };
+        let shown = show(cx, program, FakeSession::new(Vec::new()));
+        let doc = document(cx, &shown);
+        cx.simulate_keystrokes(shown.0, "tab tab right right down");
+        assert_eq!(has_keys(cx, &shown), "Strings");
+        cx.simulate_keystrokes(shown.0, "x");
+        assert_eq!(cx.read(|cx| doc.read(cx).address()), Address(0x1014));
+        let to = references(cx, &shown);
+        assert_eq!(to.as_deref(), Some(r#"to "usage: %s""#));
+        let rows = cx.read(|cx| shown.1.read(cx).references.read(cx).count());
+        assert_eq!(rows, 2, "one of them into the middle of the string");
     }
 
     #[gpui::test]

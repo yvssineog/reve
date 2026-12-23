@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use reve_model::{
-    Address, Changes, Decompilation, Edit, Function, Instruction, Program, ProgramStream, Steer,
+    Address, Changes, Decompilation, Edit, Function, HistoryEntry, Instruction, Program,
+    ProgramStream, Steer,
 };
 
 use crate::state::format;
@@ -19,6 +20,8 @@ pub enum DocumentEvent {
     AnnotationsChanged,
     /// Streamed decompilations arrived, or the stream ended.
     DecompilationsFilled,
+    /// An edit was made or undone.
+    HistoryChanged,
 }
 
 /// How functions are on screen, in the order the decompiler serves them.
@@ -204,8 +207,11 @@ impl Document {
     }
 
     pub fn label(&self, address: Address) -> String {
-        self.function_at(address)
-            .map_or_else(|| self.hex(address), |function| function.name.clone())
+        if let Some(function) = self.function_at(address) {
+            return function.name.clone();
+        }
+        let string = self.program.string_at(address);
+        string.map_or_else(|| self.hex(address), |string| format!("{:?}", string.text))
     }
 
     pub fn callee(&self, instruction: &Instruction) -> Option<&Function> {
@@ -278,6 +284,28 @@ impl Document {
         self.session.update(cx, |s, cx| s.edit(edit, document, cx))
     }
 
+    /// Takes back `entry`, or the last change without one.
+    pub fn undo(
+        &mut self,
+        entry: Option<HistoryEntry>,
+        cx: &mut Context<Self>,
+    ) -> Task<EditOutcome> {
+        let Some(entry) = entry.or_else(|| self.program.history.last().cloned()) else {
+            return Task::ready(Err("There is no change to undo.".into()));
+        };
+        let document = cx.entity();
+        self.session.update(cx, |s, cx| s.undo(entry, document, cx))
+    }
+
+    /// Where a change was made.
+    pub fn place(edit: &Edit) -> Address {
+        match edit {
+            Edit::Rename { entry, .. } => *entry,
+            Edit::Comment { address, .. } | Edit::Bookmark { address, .. } => *address,
+            Edit::Variables { function, .. } => *function,
+        }
+    }
+
     pub fn apply(&mut self, changes: &Changes, cx: &mut Context<Self>) {
         self.program.apply(changes);
         let Changes {
@@ -285,12 +313,16 @@ impl Document {
             comments,
             bookmarks,
             strings,
+            history,
         } = changes;
         if !functions.is_empty() {
             cx.emit(DocumentEvent::FunctionsRenamed);
         }
         if !(comments.is_empty() && bookmarks.is_empty() && strings.is_empty()) {
             cx.emit(DocumentEvent::AnnotationsChanged);
+        }
+        if history.is_some() {
+            cx.emit(DocumentEvent::HistoryChanged);
         }
     }
 
@@ -492,6 +524,7 @@ mod tests {
             functions: vec![FunctionChange {
                 entry: Address(0x1010),
                 name: "parse".into(),
+                signature: None,
                 decompilation: None,
             }],
             ..Changes::default()

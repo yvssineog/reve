@@ -4,10 +4,12 @@ use std::{
     path::Path,
 };
 
-use reve_model::{Address, Program};
+use reve_model::{Address, Edit, EditError, HistoryEntry, Program};
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 1;
+use crate::{declaration::FunctionDeclaration, history::Record};
+
+const VERSION: u32 = 2;
 
 #[derive(Deserialize)]
 struct Header {
@@ -38,6 +40,14 @@ pub(crate) struct EditStore {
     pub comments: BTreeMap<u64, String>,
     #[serde(default)]
     pub bookmarks: BTreeSet<u64>,
+    /// By function entry.
+    #[serde(default)]
+    pub declarations: BTreeMap<u64, FunctionDeclaration>,
+    #[serde(default)]
+    history: Vec<Record>,
+    /// How many edits were ever made, so that an undone one never gives its id to another.
+    #[serde(default)]
+    made: u64,
 }
 
 impl EditStore {
@@ -70,10 +80,49 @@ impl EditStore {
         fs::rename(&tmp, path)
     }
 
+    pub(crate) fn declaration(&self, function: Address) -> FunctionDeclaration {
+        let declared = self.declarations.get(&function.0);
+        declared.cloned().unwrap_or_default()
+    }
+
+    /// Puts `edit` in the history. `before` is the name or text it replaces.
+    pub(crate) fn record(&mut self, edit: &Edit, before: String) -> HistoryEntry {
+        self.made += 1;
+        let declaration = match edit {
+            Edit::Variables { function, .. } => self.declaration(*function),
+            _ => FunctionDeclaration::default(),
+        };
+        let record = Record::new(self.made, edit, before, declaration);
+        let entry = record.entry();
+        self.history.push(record);
+        entry
+    }
+
+    /// Takes an edit out of the history, to be undone.
+    pub(crate) fn take(&mut self, id: u64) -> Result<Record, EditError> {
+        let found = self.history.iter().position(|record| record.id == id);
+        let Some(ix) = found else {
+            return Err(EditError::Refused("This change is undone already.".into()));
+        };
+        let record = self.history.remove(ix);
+        let mut later = self.history[ix..].iter();
+        if later.any(|later| later.overlaps(&record)) {
+            let why = "Undo the later change to the same thing first.";
+            return Err(EditError::Refused(why.into()));
+        }
+        Ok(record)
+    }
+
     pub(crate) fn apply_to_program(&self, program: &mut Program) {
         for func in &mut program.functions {
             if let Some(name) = self.renames.get(&func.entry.0) {
                 func.name = name.clone();
+            }
+            if let Some(signature) = &mut func.signature
+                && let Some(declaration) = self.declarations.get(&func.entry.0)
+                && let Some(prototype) = &declaration.prototype
+            {
+                prototype.apply_to(signature);
             }
             for insn in &mut func.instructions {
                 if let Some(comment) = self.comments.get(&insn.address.0)
@@ -85,6 +134,7 @@ impl EditStore {
             }
         }
         program.bookmarks = self.bookmarks.iter().copied().map(Address).collect();
+        program.history = self.history.iter().map(Record::entry).collect();
     }
 }
 
@@ -149,7 +199,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .contains(r#""version": 1"#)
+                .contains(r#""version": 2"#)
         );
         assert_eq!(EditStore::load(&path).unwrap(), unversioned);
 
@@ -158,8 +208,8 @@ mod tests {
             EditStore::load(&path),
             Err(LoadError::Unparseable(_))
         ));
-        fs::write(&path, r#"{"version": 2, "bookmarks": {}}"#).unwrap();
-        assert!(matches!(EditStore::load(&path), Err(LoadError::Newer(2))));
+        fs::write(&path, r#"{"version": 3, "bookmarks": {}}"#).unwrap();
+        assert!(matches!(EditStore::load(&path), Err(LoadError::Newer(3))));
         assert!(matches!(
             EditStore::load(dir.path()),
             Err(LoadError::Unreadable(_))
@@ -246,6 +296,7 @@ mod tests {
             references: References::default(),
             imports: Imports::default(),
             start: Some(Address(0x1000)),
+            history: Vec::new(),
             strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),

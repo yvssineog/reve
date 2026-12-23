@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use reve_model::{
     Address, Changes, Decompilation, Edit, EditError, EngineSession, Function, FunctionChange,
-    Imports, Instruction, Line, Program, ProgramStream, Reference, ReferenceKind, References, Site,
-    Steer, Stopper, StreamOutcome, Token, TokenKind,
+    HistoryChange, HistoryEntry, Imports, Instruction, Line, Program, ProgramStream, Reference,
+    ReferenceKind, References, Site, Steer, Stopper, StreamOutcome, Token, TokenKind,
 };
 
 use crate::state::{Document, SessionController};
@@ -44,6 +44,7 @@ pub fn program(functions: Vec<Function>) -> Program {
         imports: Imports::default(),
         sha256: [0; 32],
         start: None,
+        history: Vec::new(),
         strings: Vec::new(),
         call_returns: Vec::new(),
         unbounded_switches: Vec::new(),
@@ -164,6 +165,7 @@ impl FakeSession {
                 functions: vec![FunctionChange {
                     entry,
                     name,
+                    signature: None,
                     decompilation: None,
                 }],
                 ..Changes::default()
@@ -176,6 +178,7 @@ impl FakeSession {
                 bookmarks: vec![(address, on)],
                 ..Changes::default()
             },
+            Edit::Variables { .. } => Changes::default(),
         }
     }
 }
@@ -186,9 +189,27 @@ impl EngineSession for FakeSession {
     }
 
     fn edit(&mut self, edit: &Edit) -> Result<Changes, EditError> {
-        self.asked.lock().unwrap().push(edit.clone());
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(edit.clone());
+        let entry = HistoryEntry {
+            id: asked.len() as u64,
+            edit: edit.clone(),
+            before: String::new(),
+        };
         let scripted = self.replies.pop_front();
-        scripted.unwrap_or_else(|| Ok(Self::carry_out(edit)))
+        scripted.unwrap_or_else(|| {
+            Ok(Changes {
+                history: Some(HistoryChange::Made(entry)),
+                ..Self::carry_out(edit)
+            })
+        })
+    }
+
+    fn undo(&mut self, id: u64) -> Result<Changes, EditError> {
+        Ok(Changes {
+            history: Some(HistoryChange::Undone(id)),
+            ..Changes::default()
+        })
     }
 
     fn stopper(&self) -> Arc<dyn Stopper> {

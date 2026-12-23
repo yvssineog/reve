@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
-use reve_model::{Address, Function, Import, Program};
+use reve_model::{Address, Function, Import, Program, ProgramString};
 
 use crate::app::actions::ShowReferencesTo;
 use crate::app::assets::AppAssets;
@@ -14,12 +14,13 @@ use crate::state::Document;
 
 const MAX_RESULTS: usize = 8;
 const RESERVED_FOR_IMPORTS: usize = 2;
+const RESERVED_FOR_STRINGS: usize = 2;
 
 pub fn open(document: Entity<Document>, focus: FocusHandle, window: &mut Window, cx: &mut App) {
     let font = cx.theme().mono_font_family.clone();
     QuickPicker::open(
-        "Address or symbol",
-        "No address, function or import by that name",
+        "Address, symbol or string",
+        "No address, function, import or string like that",
         font,
         move |query, cx| sections(&document, &focus, query, cx),
         window,
@@ -47,11 +48,23 @@ fn sections(
         })
         .into_iter()
         .collect();
+    let mut texts = matching_strings(doc.program(), query);
+    let room = MAX_RESULTS - address_rows.len();
     let (named, imported) = balance_results(
-        MAX_RESULTS - address_rows.len(),
+        room - texts.len().min(RESERVED_FOR_STRINGS),
         matching_functions(&doc.program().functions, query),
         matching_imports(doc.program(), query),
     );
+    texts.truncate(room - named.len() - imported.len());
+    let string_rows = texts
+        .into_iter()
+        .map(|string| PickerRow {
+            icon: AppAssets::icon("quotes-duotone", PICKER_GLYPH).text_color(colors.string),
+            label: format!("{:?}", string.text).into(),
+            note: PickerNote::Text(doc.hex(string.address).into()),
+            pick: show_references(focus, string.address),
+        })
+        .collect();
     let named_first = !explicit
         && named.first().is_some_and(|function| {
             function
@@ -95,6 +108,10 @@ fn sections(
         PickerSection {
             heading: "Imports",
             rows: import_rows,
+        },
+        PickerSection {
+            heading: "Strings",
+            rows: string_rows,
         },
     ];
     if named_first {
@@ -147,6 +164,10 @@ fn matching_imports<'a>(program: &'a Program, query: &str) -> Vec<(&'a Import, A
         .iter()
         .filter_map(|import| Some((import, program.import_target(import)?)));
     rank_matches(reachable, |&(import, _)| &import.name, query)
+}
+
+fn matching_strings<'a>(program: &'a Program, query: &str) -> Vec<&'a ProgramString> {
+    rank_matches(&program.strings, |string| &string.text, query)
 }
 
 fn rank_matches<'a, T>(
@@ -262,6 +283,7 @@ mod tests {
             }]),
             sha256: [0; 32],
             start: None,
+            history: Vec::new(),
             strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),
@@ -296,6 +318,7 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            history: Vec::new(),
             strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),
