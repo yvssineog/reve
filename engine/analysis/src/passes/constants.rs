@@ -4,6 +4,7 @@ use iced_x86::{
     FlowControl, Instruction as IcedInstruction, InstructionInfoFactory, Mnemonic, OpAccess,
     OpKind, Register,
 };
+use reve_model::{Reference, Site};
 
 use crate::{
     elf::ElfImage,
@@ -177,7 +178,12 @@ impl<'a> ConstantPropagator<'a> {
         }
     }
 
-    pub(crate) fn run(&mut self, function: &DecodedFunction) -> PropagationResult {
+    /// `cases` holds the switch cases known so far, which are where indirect jumps go on.
+    pub(crate) fn run(
+        &mut self,
+        function: &DecodedFunction,
+        cases: &[Reference],
+    ) -> PropagationResult {
         let decoded = function.instructions();
         if decoded.is_empty() {
             return PropagationResult::default();
@@ -188,7 +194,14 @@ impl<'a> ConstantPropagator<'a> {
             .enumerate()
             .map(|(i, insn)| (insn.ip(), i))
             .collect();
-        let block_starts = Self::build_block_starts(function, &addr_to_idx);
+        let mut cases_of: HashMap<u64, Vec<usize>> = HashMap::new();
+        for case in cases {
+            if let (Site::Memory(jump), Some(&idx)) = (case.from, addr_to_idx.get(&case.to.0)) {
+                cases_of.entry(jump.0).or_default().push(idx);
+            }
+        }
+        let block_starts =
+            Self::build_block_starts(function, &addr_to_idx, cases_of.values().flatten());
         let num_blocks = block_starts.len() - 1;
         let idx_to_block: HashMap<usize, usize> = block_starts[..num_blocks]
             .iter()
@@ -260,10 +273,12 @@ impl<'a> ConstantPropagator<'a> {
                         enqueue(t, &state);
                     }
                 }
-                FlowControl::Return
-                | FlowControl::IndirectBranch
-                | FlowControl::Exception
-                | FlowControl::Interrupt => {}
+                FlowControl::IndirectBranch => {
+                    for &case in cases_of.get(&last.ip()).into_iter().flatten() {
+                        enqueue(case, &state);
+                    }
+                }
+                FlowControl::Return | FlowControl::Exception | FlowControl::Interrupt => {}
                 _ => {
                     if falls_through {
                         enqueue(end, &state);
@@ -277,15 +292,19 @@ impl<'a> ConstantPropagator<'a> {
         out
     }
 
-    fn build_block_starts(
+    fn build_block_starts<'c>(
         function: &DecodedFunction,
         addr_to_idx: &HashMap<u64, usize>,
+        cases: impl Iterator<Item = &'c usize>,
     ) -> Vec<usize> {
         let decoded = function.instructions();
         let mut is_leader = vec![false; decoded.len()];
         is_leader[0] = true;
         if let Some(entry) = is_leader.get_mut(function.entry_index()) {
             *entry = true;
+        }
+        for &case in cases {
+            is_leader[case] = true;
         }
         for (i, insn) in decoded.iter().enumerate() {
             if i + 1 < decoded.len() && !function.runs_into_next(i) {
@@ -586,7 +605,7 @@ pub(crate) mod tests {
             .collect();
         let function = DecodedFunction::new(instructions, BASE, BASE + code.len() as u64);
         ConstantPropagator::new(&elf)
-            .run(&function)
+            .run(&function, &[])
             .computed_calls
             .into_iter()
             .map(|(_, target)| target)

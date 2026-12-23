@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::Path,
+};
 
 use object::{
     Endianness,
@@ -18,8 +22,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     elf::{
-        ElfError, ElfImage, MemorySegment, PIE_BASE, Section, Symbol, eh_frame::EhFrameParser,
-        plt::PltResolver,
+        Declaration, ElfError, ElfImage, MemorySegment, PIE_BASE, Section, Symbol, debug_info,
+        eh_frame::EhFrameParser, go_functions, plt::PltResolver,
     },
     symbols::{Demangler, ImportBuilder},
 };
@@ -95,7 +99,8 @@ impl<'a> ElfLoader<'a> {
         loader.apply_relative_relocations(&section_table, &mut segments);
         let parsed_sections = loader.parse_sections(&section_table, &segments);
         let needed_libraries = loader.parse_needed_libraries(program_headers, &section_table);
-        let parsed_symbols = loader.parse_symbols(&section_table);
+        let mut parsed_symbols = loader.parse_symbols(&section_table);
+        let declarations = loader.parse_debug_info(&section_table, &mut parsed_symbols.symbols);
         let relocs = loader.parse_relocations(&section_table, &parsed_symbols.dynsym_names);
 
         let fde_ranges = match parsed_sections.eh_frame {
@@ -126,6 +131,8 @@ impl<'a> ElfLoader<'a> {
             base,
             entry_point,
             segments,
+            go_functions: go_functions::find(&parsed_sections.sections),
+            declarations,
             sections: parsed_sections.sections,
             symbols: parsed_symbols.symbols,
             plt_thunks,
@@ -399,6 +406,42 @@ impl<'a> ElfLoader<'a> {
             dynsym_names,
             external_symbols,
         }
+    }
+
+    /// Adds a symbol for each function that only debug information names.
+    fn parse_debug_info(
+        &self,
+        section_table: &SectionTable<'a, FileHeader64<Endianness>>,
+        symbols: &mut Vec<Symbol>,
+    ) -> BTreeMap<Address, Declaration> {
+        let functions = debug_info::functions(self.base, |name| {
+            section_table
+                .section_by_name(self.endian, name.as_bytes())
+                .and_then(|(_, section)| section.data(self.endian, self.bytes).ok())
+                .unwrap_or(&[])
+        });
+        let named: HashSet<Address> = symbols
+            .iter()
+            .filter(|symbol| symbol.is_function)
+            .map(|symbol| symbol.address)
+            .collect();
+        let mut declarations = BTreeMap::new();
+        for (address, function) in functions {
+            if let Some(declaration) = function.declaration {
+                declarations.insert(address, declaration);
+            }
+            if !named.contains(&address) {
+                symbols.push(Symbol {
+                    address,
+                    size: function.size,
+                    demangled: Demangler::demangle(&function.name),
+                    raw_name: function.name,
+                    is_function: true,
+                    is_dynamic: false,
+                });
+            }
+        }
+        declarations
     }
 
     fn parse_relocations(

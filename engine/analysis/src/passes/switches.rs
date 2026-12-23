@@ -6,11 +6,13 @@ use reve_model::{Address, Reference, ReferenceKind, Site};
 use crate::{
     elf::ElfImage,
     passes::{constants::RegisterState, decoded_function::DecodedFunction},
-    x86::registers::{gpr_index, immediate_u64, stack_slot},
+    x86::registers::{gpr_index, immediate_u64},
 };
 
 const MAX_SWITCH_CASES: usize = 2048;
 const MAX_REGISTER_COPIES: usize = 16;
+/// How many instructions before a jump its target can be loaded.
+const MAX_TARGET_DISTANCE: usize = 48;
 
 #[derive(Clone, Copy, Debug)]
 enum TableKind {
@@ -29,7 +31,43 @@ struct TableSpec {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Tracked {
     Reg(usize),
-    Stack(bool, i64),
+    Memory {
+        base: Register,
+        index: Register,
+        scale: u32,
+        displacement: u64,
+    },
+}
+
+impl Tracked {
+    fn memory(insn: &IcedInstruction) -> Self {
+        Self::Memory {
+            base: insn.memory_base(),
+            index: insn.memory_index(),
+            scale: insn.memory_index_scale(),
+            displacement: insn.memory_displacement64(),
+        }
+    }
+
+    /// Whether the decompiler loses the link between a comparison and the jump: it follows
+    /// registers and the stack, not other memory.
+    fn is_opaque(self) -> bool {
+        matches!(self, Self::Memory { base, .. } if !matches!(base, Register::RBP | Register::RSP))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CaseCount {
+    count: usize,
+    is_opaque: bool,
+}
+
+/// The switches of one function: a reference to each case, and the jumps whose table has no size
+/// that a register comparison right before them checks.
+#[derive(Default)]
+pub(crate) struct Switches {
+    pub(crate) cases: Vec<Reference>,
+    pub(crate) unbounded: Vec<Address>,
 }
 
 pub(crate) struct SwitchAnalyzer<'a> {
@@ -45,9 +83,10 @@ impl<'a> SwitchAnalyzer<'a> {
         &self,
         function: &DecodedFunction,
         indirect_states: &HashMap<u64, RegisterState>,
-    ) -> Vec<Reference> {
+        has_known_size: bool,
+    ) -> Switches {
         let Some(entry) = function.body().first() else {
-            return Vec::new();
+            return Switches::default();
         };
         let decoded = function.instructions();
         let insn_addrs: BTreeSet<u64> = decoded.iter().map(|i| i.ip()).collect();
@@ -59,7 +98,13 @@ impl<'a> SwitchAnalyzer<'a> {
             .max()
             .unwrap_or(func_min);
 
-        let mut refs = Vec::new();
+        // The cases of a function without a size may not be decoded yet.
+        let is_case = |target: u64| {
+            insn_addrs.contains(&target)
+                || (!has_known_size && (func_min..func_max).contains(&target))
+        };
+
+        let mut switches = Switches::default();
         for (idx, insn) in decoded.iter().enumerate() {
             if insn.flow_control() != FlowControl::IndirectBranch {
                 continue;
@@ -68,8 +113,16 @@ impl<'a> SwitchAnalyzer<'a> {
             let Some(spec) = self.match_jump_table(decoded, idx, state) else {
                 continue;
             };
-            for target in self.resolve_targets(decoded, spec, &insn_addrs, func_min, func_max) {
-                refs.push(Reference {
+            let bound = Self::find_case_count(decoded, spec.load_idx, spec.index_reg);
+            let bounded = bound.and_then(|bound| self.bounded_targets(spec, bound.count));
+            let is_unbounded = bounded.is_none() || bound.is_some_and(|bound| bound.is_opaque);
+            let targets = bounded.unwrap_or_else(|| self.unbounded_targets(decoded, spec, is_case));
+            // The decompiler crashes on a switch without cases or that the entry never reaches.
+            if is_unbounded && state.is_some() && !targets.is_empty() {
+                switches.unbounded.push(Address(insn.ip()));
+            }
+            for target in targets {
+                switches.cases.push(Reference {
                     from: Site::Memory(Address(insn.ip())),
                     operand: 0,
                     to: Address(target),
@@ -77,7 +130,7 @@ impl<'a> SwitchAnalyzer<'a> {
                 });
             }
         }
-        refs
+        switches
     }
 
     fn match_jump_table(
@@ -109,7 +162,7 @@ impl<'a> SwitchAnalyzer<'a> {
         }
         let mut target_reg = gpr_index(jmp.op0_register())?;
         let mut rel_base: Option<u64> = None;
-        let start = jmp_idx.saturating_sub(16);
+        let start = jmp_idx.saturating_sub(MAX_TARGET_DISTANCE);
 
         for i in (start..jmp_idx).rev() {
             let insn = &decoded[i];
@@ -146,6 +199,9 @@ impl<'a> SwitchAnalyzer<'a> {
                         continue;
                     }
                     if insn.op1_kind() == OpKind::Memory {
+                        if insn.memory_index_scale() == 1 {
+                            return self.match_unscaled_load(decoded, i, insn, rel_base, state);
+                        }
                         let index_reg = gpr_index(insn.memory_index())?;
                         let table = self.resolve_table_base(decoded, i, insn, state)?;
                         let kind = match (insn.memory_index_scale(), rel_base) {
@@ -166,6 +222,46 @@ impl<'a> SwitchAnalyzer<'a> {
             }
         }
         None
+    }
+
+    /// GCC without optimization scales the index in its own `lea reg, [index*4]`.
+    fn match_unscaled_load(
+        &self,
+        decoded: &[IcedInstruction],
+        load_idx: usize,
+        load: &IcedInstruction,
+        rel_base: Option<u64>,
+        state: Option<&RegisterState>,
+    ) -> Option<TableSpec> {
+        let (first, second) = (load.memory_base(), load.memory_index());
+        [(first, second), (second, first)]
+            .into_iter()
+            .find_map(|(scaled, table)| {
+                let scaled = gpr_index(scaled)?;
+                let start = load_idx.saturating_sub(MAX_REGISTER_COPIES);
+                let scale_idx = (start..load_idx).rev().find(|&i| {
+                    decoded[i].op0_kind() == OpKind::Register
+                        && gpr_index(decoded[i].op0_register()) == Some(scaled)
+                })?;
+                let scale = &decoded[scale_idx];
+                if scale.mnemonic() != Mnemonic::Lea
+                    || scale.memory_base() != Register::None
+                    || scale.memory_displacement64() != 0
+                {
+                    return None;
+                }
+                let table = Self::resolve_register_const(decoded, load_idx, table, state)?;
+                let kind = match (scale.memory_index_scale(), rel_base) {
+                    (8, None) => TableKind::Abs64 { table },
+                    (4, Some(base)) => TableKind::Rel32 { table, base },
+                    _ => return None,
+                };
+                self.elf.is_readable_data(table).then_some(TableSpec {
+                    kind,
+                    index_reg: gpr_index(scale.memory_index())?,
+                    load_idx: scale_idx,
+                })
+            })
     }
 
     fn resolve_table_base(
@@ -229,48 +325,45 @@ impl<'a> SwitchAnalyzer<'a> {
         state.and_then(|st| st.get_reg(reg)?.singleton())
     }
 
-    fn resolve_targets(
+    fn bounded_targets(&self, spec: TableSpec, count: usize) -> Option<BTreeSet<u64>> {
+        (0..count)
+            .map(|i| {
+                self.read_table_entry(spec.kind, i)
+                    .filter(|&target| self.elf.is_executable(target))
+            })
+            .collect()
+    }
+
+    /// Reads a table up to the first entry that is no case, or to the next table of the function.
+    fn unbounded_targets(
         &self,
         decoded: &[IcedInstruction],
         spec: TableSpec,
-        insn_addrs: &BTreeSet<u64>,
-        func_min: u64,
-        func_max: u64,
-    ) -> Vec<u64> {
-        if let Some(count) = Self::find_case_count(decoded, spec.load_idx, spec.index_reg) {
-            let mut unique = BTreeSet::new();
-            let mut valid_all = true;
-            for i in 0..count {
-                let Some(target) = self.read_table_entry(spec.kind, i) else {
-                    valid_all = false;
-                    break;
-                };
-                if !self.elf.is_executable(target) {
-                    valid_all = false;
-                    break;
-                }
-                unique.insert(target);
-            }
-            if valid_all && !unique.is_empty() {
-                return unique.into_iter().collect();
-            }
-        }
-
-        let mut unique = BTreeSet::new();
-        for i in 0..MAX_SWITCH_CASES {
-            let Some(target) = self.read_table_entry(spec.kind, i) else {
-                break;
-            };
-            let inside = insn_addrs.contains(&target) || (target >= func_min && target < func_max);
-            if !self.elf.is_executable(target) || !inside {
-                break;
-            }
-            unique.insert(target);
-        }
-        if unique.len() >= 2 {
-            unique.into_iter().collect()
+        is_case: impl Fn(u64) -> bool,
+    ) -> BTreeSet<u64> {
+        let (table, entry_size) = match spec.kind {
+            TableKind::Abs64 { table } => (table, 8),
+            TableKind::Abs32 { table } | TableKind::Rel32 { table, .. } => (table, 4),
+        };
+        let max_cases = decoded
+            .iter()
+            .filter(|insn| insn.is_ip_rel_memory_operand())
+            .map(|insn| insn.ip_rel_memory_address())
+            .filter(|&other| other > table)
+            .min()
+            .map_or(MAX_SWITCH_CASES, |next| {
+                MAX_SWITCH_CASES.min(((next - table) / entry_size) as usize)
+            });
+        let targets: BTreeSet<u64> = (0..max_cases)
+            .map_while(|i| {
+                self.read_table_entry(spec.kind, i)
+                    .filter(|&target| self.elf.is_executable(target) && is_case(target))
+            })
+            .collect();
+        if targets.len() >= 2 {
+            targets
         } else {
-            Vec::new()
+            BTreeSet::new()
         }
     }
 
@@ -305,7 +398,7 @@ impl<'a> SwitchAnalyzer<'a> {
         decoded: &[IcedInstruction],
         load_idx: usize,
         index_reg: usize,
-    ) -> Option<usize> {
+    ) -> Option<CaseCount> {
         let mut tracked = Tracked::Reg(index_reg);
         let start = load_idx.saturating_sub(32);
 
@@ -331,7 +424,10 @@ impl<'a> SwitchAnalyzer<'a> {
                                     _ => continue,
                                 };
                                 if count >= 2 && count <= MAX_SWITCH_CASES as u64 {
-                                    return Some(count as usize);
+                                    return Some(CaseCount {
+                                        count: count as usize,
+                                        is_opaque: tracked.is_opaque(),
+                                    });
                                 }
                             }
                         }
@@ -345,7 +441,10 @@ impl<'a> SwitchAnalyzer<'a> {
                         && mask < MAX_SWITCH_CASES as u64
                         && (mask + 1).is_power_of_two()
                     {
-                        return Some((mask + 1) as usize);
+                        return Some(CaseCount {
+                            count: (mask + 1) as usize,
+                            is_opaque: tracked.is_opaque(),
+                        });
                     }
                 }
                 Mnemonic::Mov | Mnemonic::Movzx | Mnemonic::Movsx | Mnemonic::Movsxd
@@ -355,10 +454,8 @@ impl<'a> SwitchAnalyzer<'a> {
                         && let Some(src_reg) = gpr_index(insn.op1_register())
                     {
                         tracked = Tracked::Reg(src_reg);
-                    } else if insn.op1_kind() == OpKind::Memory
-                        && let Some((is_rbp, disp)) = stack_slot(insn)
-                    {
-                        tracked = Tracked::Stack(is_rbp, disp);
+                    } else if insn.op1_kind() == OpKind::Memory {
+                        tracked = Tracked::memory(insn);
                     }
                 }
                 _ => {}
@@ -370,9 +467,7 @@ impl<'a> SwitchAnalyzer<'a> {
     fn matches_tracked(insn: &IcedInstruction, op_idx: u32, tracked: Tracked) -> bool {
         match (tracked, insn.op_kind(op_idx)) {
             (Tracked::Reg(r), OpKind::Register) => gpr_index(insn.op_register(op_idx)) == Some(r),
-            (Tracked::Stack(is_rbp, disp), OpKind::Memory) => {
-                stack_slot(insn) == Some((is_rbp, disp))
-            }
+            (Tracked::Memory { .. }, OpKind::Memory) => tracked == Tracked::memory(insn),
             _ => false,
         }
     }
@@ -394,7 +489,10 @@ mod tests {
         let insns: Vec<IcedInstruction> = decoder.iter().collect();
         assert_eq!(
             SwitchAnalyzer::find_case_count(&insns, 3, gpr_index(Register::RAX).unwrap()),
-            Some(0x5c)
+            Some(CaseCount {
+                count: 0x5c,
+                is_opaque: false
+            })
         );
     }
 

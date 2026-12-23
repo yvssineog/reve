@@ -39,17 +39,6 @@ pub(crate) fn xmm_arg_index(reg: Register) -> Option<usize> {
     }
 }
 
-pub(crate) fn stack_slot(insn: &IcedInstruction) -> Option<(bool, i64)> {
-    if insn.memory_index() != Register::None {
-        return None;
-    }
-    match insn.memory_base() {
-        Register::RBP => Some((true, insn.memory_displacement64() as i64)),
-        Register::RSP => Some((false, insn.memory_displacement64() as i64)),
-        _ => None,
-    }
-}
-
 pub(crate) fn immediate_u64(insn: &IcedInstruction, op_idx: u32) -> Option<u64> {
     match insn.op_kind(op_idx) {
         OpKind::Immediate8

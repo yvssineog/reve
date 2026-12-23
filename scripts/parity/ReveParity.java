@@ -1,4 +1,4 @@
-// Writes one line per function: entry, body size, calling convention, name.
+// Writes one line per function: entry, body size, calling convention, whether it never returns, name.
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.listing.Function;
 import java.io.PrintWriter;
@@ -11,7 +11,8 @@ public class ReveParity extends GhidraScript {
                 if (f.getEntryPoint().getAddressSpace().isMemorySpace() && !isExternalBlock(f)) {
                     out.println(String.join("\t", Long.toHexString(f.getEntryPoint().getOffset()),
                         Long.toString(f.getBody().getNumAddresses()),
-                        f.getCallingConventionName(), f.getName()));
+                        f.getCallingConventionName(),
+                        Boolean.toString(f.hasNoReturn()), f.getName()));
                 }
             }
         }

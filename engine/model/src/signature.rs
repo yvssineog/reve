@@ -2,6 +2,9 @@
 pub struct Signature {
     pub thunk: bool,
     pub noreturn: bool,
+    /// Whether the types come from debug information or the user, so that the decompiler can rely
+    /// on them.
+    pub declared: bool,
     /// `None` when the return type is unknown.
     pub return_type: Option<String>,
     pub convention: Option<CallingConvention>,
@@ -92,6 +95,7 @@ mod tests {
         Signature {
             thunk,
             noreturn,
+            declared: false,
             return_type: return_type.map(str::to_owned),
             convention,
             parameters: parameters.map(|(items, varargs)| ParameterList {

@@ -274,6 +274,66 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
+    fn a_tail_call_is_shown_as_a_call_and_not_as_the_code_of_its_target() {
+        let dir = tempdir().unwrap();
+        let Some(engine) = test_engine(dir.path()) else {
+            return;
+        };
+        let sample = SAMPLE_ELF.replace("sample-nopie", "sample-pie");
+        let program = engine.analyze(sample).unwrap();
+
+        let caller = program
+            .functions
+            .iter()
+            .find(|function| function.name == "frame_dummy")
+            .unwrap();
+        let code = c_text(caller.decompilation.as_ref().unwrap());
+        assert!(code.contains("register_tm_clones();"), "{code}");
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
+    fn a_switch_shows_the_value_of_each_case() {
+        let dir = tempdir().unwrap();
+        let Some(engine) = test_engine(dir.path()) else {
+            return;
+        };
+        let program = engine.analyze(SAMPLE_ELF).unwrap();
+        let mut functions = program.functions.iter();
+        let mix = functions.find(|function| function.name == "mix").unwrap();
+        let code = c_text(mix.decompilation.as_ref().unwrap());
+        assert!(code.contains("case 0:"), "{code}");
+        assert!(code.contains("default:"), "{code}");
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
+    fn types_and_strings_reach_the_code_that_uses_them() {
+        let dir = tempdir().unwrap();
+        let Some(engine) = test_engine(dir.path()) else {
+            return;
+        };
+        let sample = SAMPLE_ELF.replace("sample-nopie", "sample-debug");
+        let program = engine.analyze(sample).unwrap();
+
+        let code = |name: &str| {
+            let mut functions = program.functions.iter();
+            let function = functions.find(|function| function.name == name).unwrap();
+            c_text(function.decompilation.as_ref().unwrap())
+        };
+        let shift = code("shift");
+        assert!(
+            shift.contains("long shift(point *self,uint flags,uint color)"),
+            "{shift}"
+        );
+        let main = code("main");
+        assert!(main.contains("int main(int argc,char **argv)"), "{main}");
+        assert!(main.contains("(point *)"), "{main}");
+        assert!(main.contains(r#"log_line("%s %ld %f %ld\n","#), "{main}");
+    }
+
+    #[test]
     fn second_session_on_a_binary_refuses_edits_until_the_first_closes() {
         let dir = tempdir().unwrap();
         let engine = workerless_engine(dir.path());

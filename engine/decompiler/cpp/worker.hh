@@ -1,8 +1,10 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -12,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include <unistd.h>
+#include <sys/time.h>
 
 #include "architecture.hh"
 #include "capability.hh"
@@ -27,6 +29,10 @@
 #include "target.hh"
 
 namespace reve {
+
+/// The host cuts longer strings here.
+constexpr size_t MAX_STRING_LEN = 512;
+constexpr size_t MAX_STRING_NAME = 24;
 
 class DecompileWorker {
 public:
@@ -125,6 +131,8 @@ private:
       }
     }
 
+    for (const auto &s : payload.strings) registerString(s);
+
     for (const auto &c : payload.comments) {
       if (!c.text.empty()) {
         arch_->commentdb->addComment(ghidra::Comment::user2,
@@ -132,6 +140,26 @@ private:
                                      ghidra::Address(code_space_, c.addr),
                                      c.text);
       }
+    }
+  }
+
+  /// Gives the string a symbol, which is how the decompiler tells its address from a number.
+  void registerString(const StringInit &string) {
+    try {
+      ghidra::Address addr(code_space_, string.addr);
+      arch_->strings().add(addr, string.text, string.text.size() >= MAX_STRING_LEN);
+      if (global_scope_->queryContainer(addr, 1, ghidra::Address()) != nullptr) return;
+      std::ostringstream name;
+      name << "s_";
+      for (char c : string.text.substr(0, MAX_STRING_NAME)) {
+        name << (std::isalnum(static_cast<unsigned char>(c)) != 0 ? c : '_');
+      }
+      name << '_' << std::hex << std::setw(8) << std::setfill('0') << string.addr;
+      ghidra::TypeFactory *tf = arch_->types;
+      ghidra::Datatype *type =
+          tf->getTypeArray(static_cast<ghidra::int4>(string.text.size()), tf->getTypeChar(1));
+      global_scope_->addSymbol(name.str(), type, addr, ghidra::Address());
+    } catch (const ghidra::LowlevelError &) {
     }
   }
 
@@ -165,6 +193,15 @@ private:
     ghidra::Funcdata *fd = fsym->getFunction();
     if (fd == nullptr) return;
 
+    for (uint64_t call : fn.call_returns) {
+      fd->getOverride().insertFlowOverride(ghidra::Address(code_space_, call), "callreturn");
+    }
+    for (const auto &sw : fn.unbounded_switches) {
+      std::vector<ghidra::Address> cases;
+      for (uint64_t target : sw.cases) cases.emplace_back(code_space_, target);
+      fd->installJumpTable(ghidra::Address(code_space_, sw.jump))
+          ->setOverride(cases, ghidra::Address(), 0, 0);
+    }
     if ((fn.flags & FUNC_NORETURN) != 0) {
       fd->getFuncProto().setNoReturn(true);
     }
@@ -204,27 +241,20 @@ private:
       while (!s.empty() && s.back() == ' ') s.pop_back();
     }
 
+    static const std::map<std::string, std::string> aliases = {
+        {"uchar", "byte"},      {"schar", "sbyte"},  {"longlong", "long"},
+        {"ulonglong", "ulong"}, {"size_t", "ulong"},
+    };
+    auto alias = aliases.find(s);
+    if (alias != aliases.end()) s = alias->second;
+
     ghidra::TypeFactory *tf = arch_->types;
-    ghidra::Datatype *base = nullptr;
-    if (s == "void") base = tf->getTypeVoid();
-    else if (s == "bool") base = tf->getBase(1, ghidra::TYPE_BOOL);
-    else if (s == "char") base = tf->getBase(1, ghidra::TYPE_INT, "char");
-    else if (s == "uchar" || s == "byte") base = tf->getBase(1, ghidra::TYPE_UINT);
-    else if (s == "schar" || s == "sbyte") base = tf->getBase(1, ghidra::TYPE_INT);
-    else if (s == "short") base = tf->getBase(2, ghidra::TYPE_INT);
-    else if (s == "ushort") base = tf->getBase(2, ghidra::TYPE_UINT);
-    else if (s == "int") base = tf->getBase(4, ghidra::TYPE_INT);
-    else if (s == "uint") base = tf->getBase(4, ghidra::TYPE_UINT);
-    else if (s == "long" || s == "longlong") base = tf->getBase(8, ghidra::TYPE_INT);
-    else if (s == "ulong" || s == "ulonglong" || s == "size_t")
-      base = tf->getBase(8, ghidra::TYPE_UINT);
-    else if (s == "float") base = tf->getBase(4, ghidra::TYPE_FLOAT);
-    else if (s == "double") base = tf->getBase(8, ghidra::TYPE_FLOAT);
-    else if (s == "undefined1") base = tf->getBase(1, ghidra::TYPE_UNKNOWN);
-    else if (s == "undefined2") base = tf->getBase(2, ghidra::TYPE_UNKNOWN);
-    else if (s == "undefined4") base = tf->getBase(4, ghidra::TYPE_UNKNOWN);
-    else if (s == "undefined8") base = tf->getBase(8, ghidra::TYPE_UNKNOWN);
-    else base = ptr_depth > 0 ? tf->getTypeVoid() : tf->getBase(8, ghidra::TYPE_UNKNOWN);
+    ghidra::Datatype *base = tf->findByName(s);
+    if (base == nullptr) {
+      if (ptr_depth == 0) base = tf->getBase(8, ghidra::TYPE_UNKNOWN);
+      else if (isIdentifier(s)) base = tf->getTypeStruct(s);
+      else base = tf->getTypeVoid();
+    }
 
     ghidra::AddrSpace *spc = arch_->getDefaultDataSpace();
     ghidra::uint4 wordsize = spc->getWordSize();
@@ -232,6 +262,18 @@ private:
       base = tf->getTypePointer(spc->getAddrSize(), base, wordsize);
     }
     return base;
+  }
+
+  static bool isIdentifier(const std::string &s) {
+    return !s.empty() && std::isdigit(static_cast<unsigned char>(s.front())) == 0 &&
+           std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isalnum(c) != 0 || c == '_'; });
+  }
+
+  /// Counts the time spent working and not waiting, so a busy machine does not fail functions.
+  static void limitProcessorTime(unsigned seconds) {
+    itimerval budget = {};
+    budget.it_value.tv_sec = seconds;
+    setitimer(ITIMER_PROF, &budget, nullptr);
   }
 
   bool handleDecompile() {
@@ -242,8 +284,8 @@ private:
     std::vector<std::pair<uint32_t, uint64_t>> op_addrs;
     uint8_t status = STATUS_ERR;
 
-    // SIGALRM's default action ends the worker; the host reports the function as timed out.
-    alarm(budget_seconds_);
+    // SIGPROF's default action ends the worker; the host reports the function as timed out.
+    limitProcessorTime(budget_seconds_);
     try {
       ghidra::Funcdata *fd = nullptr;
       auto it = func_map_.find(entry);
@@ -274,6 +316,7 @@ private:
             }
           }
 
+          dropOverrideWarnings(fd->getAddress());
           std::ostringstream ss;
           arch_->print->setOutputStream(&ss);
           arch_->print->setMarkup(true);
@@ -296,7 +339,7 @@ private:
     } catch (const std::exception &e) {
       payload = e.what();
     }
-    alarm(0);
+    limitProcessorTime(0);
 
     if (!channel_.writeU8(status) || !channel_.writeString(payload)) return false;
     if (!channel_.writeU32(static_cast<uint32_t>(op_addrs.size()))) return false;
@@ -305,6 +348,18 @@ private:
     }
     channel_.flush();
     return true;
+  }
+
+  /// The decompiler notes each switch whose cases it was given, which no user has overridden here.
+  void dropOverrideWarnings(const ghidra::Address &entry) {
+    std::vector<ghidra::Comment *> notes;
+    for (auto it = arch_->commentdb->beginComment(entry); it != arch_->commentdb->endComment(entry);
+         ++it) {
+      if ((*it)->getText().find("Switch is manually overridden") != std::string::npos) {
+        notes.push_back(*it);
+      }
+    }
+    for (ghidra::Comment *note : notes) arch_->commentdb->deleteComment(note);
   }
 
   bool handleRename() {

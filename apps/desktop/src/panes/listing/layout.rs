@@ -147,6 +147,9 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            strings: Vec::new(),
+            call_returns: Vec::new(),
+            unbounded_switches: Vec::new(),
         }
     }
 
@@ -232,6 +235,7 @@ mod tests {
         program.functions[1].signature = Some(Signature {
             thunk: false,
             noreturn: false,
+            declared: false,
             return_type: Some("void".into()),
             convention: None,
             parameters: None,

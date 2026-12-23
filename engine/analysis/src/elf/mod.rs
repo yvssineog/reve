@@ -1,4 +1,6 @@
+pub(crate) mod debug_info;
 pub(crate) mod eh_frame;
+pub(crate) mod go_functions;
 mod loader;
 pub(crate) mod plt;
 
@@ -8,8 +10,8 @@ use reve_model::{Address, Imports};
 
 use crate::symbols::DemangledSymbol;
 
-pub(crate) use self::eh_frame::FdeRange;
 use self::loader::ElfLoader;
+pub(crate) use self::{debug_info::Declaration, eh_frame::FdeRange, go_functions::GoFunction};
 
 pub(crate) const PIE_BASE: u64 = 0x0010_0000;
 pub(crate) const X86_64_ARCH_ID: &str = "x86:LE:64:default";
@@ -121,6 +123,9 @@ pub struct ElfImage {
     pub imports: Imports,
     pub(crate) fde_ranges: Vec<FdeRange>,
     pub(crate) landing_pads: Vec<Address>,
+    pub(crate) go_functions: Vec<GoFunction>,
+    /// What debug information says functions take and return.
+    pub(crate) declarations: BTreeMap<Address, Declaration>,
     pub(crate) irelative_targets: Vec<Address>,
 }
 

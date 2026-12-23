@@ -156,7 +156,7 @@ fn relocated_pointers_reference_their_targets_when_the_linker_left_the_slots_zer
 }
 
 #[test]
-fn constructor_is_discovered_through_init_array_alone() {
+fn functions_without_unwind_entries_are_found_through_pointers_to_them() {
     let mut bytes = fixture("sample-pie-stripped");
     zero_pointer_slots(&mut bytes);
     // A zero length where the first CIE starts terminates `.eh_frame`, so no FDE names a function.
@@ -165,8 +165,10 @@ fn constructor_is_discovered_through_init_array_alone() {
     let program = analyze(&bytes);
 
     let entries: Vec<u64> = program.functions.iter().map(|f| f.entry.0).collect();
-    assert!(!entries.contains(&(PIE_BASE + 0x1220)), "an FDE survived");
-    assert!(entries.contains(&(PIE_BASE + 0x10b0)), "{entries:#x?}");
+    // `on_load` from `.init_array`, then `twice`, `negate` and `square` from `table`.
+    for entry in [0x10b0, 0x1220, 0x1230, 0x1240] {
+        assert!(entries.contains(&(PIE_BASE + entry)), "{entries:#x?}");
+    }
 }
 
 #[test]
@@ -335,5 +337,35 @@ fn stripped_pie_entry_points_are_named_as_ghidra_names_them() {
             ("_INIT_0", 0x101210),
             ("_DT_FINI", 0x1012c8),
         ]
+    );
+}
+
+#[test]
+fn debug_information_names_functions_and_types_their_parameters() {
+    let program = analyze(&fixture("sample-debug"));
+    let declared = |name: &str| {
+        let function = program
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .expect(name);
+        let signature = function.signature.as_ref().unwrap();
+        (signature.declared, signature.declaration(name))
+    };
+    for declaration in [
+        "long shift(point * self, uint flags, uint color)",
+        "double scale(point * from, double by, ulong times)",
+        "int log_line(char * format, ...)",
+        "int main(int argc, char * * argv)",
+    ] {
+        let name = declaration[..declaration.find('(').unwrap()]
+            .rsplit(' ')
+            .next()
+            .unwrap();
+        assert_eq!(declared(name), (true, declaration.to_owned()));
+    }
+    assert!(
+        !declared("by_value").0,
+        "a struct takes more than one register"
     );
 }

@@ -44,6 +44,9 @@ pub fn program(functions: Vec<Function>) -> Program {
         imports: Imports::default(),
         sha256: [0; 32],
         start: None,
+        strings: Vec::new(),
+        call_returns: Vec::new(),
+        unbounded_switches: Vec::new(),
     }
 }
 

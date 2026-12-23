@@ -128,6 +128,7 @@ mod tests {
         Signature {
             thunk,
             noreturn: false,
+            declared: false,
             return_type: return_type.map(str::to_owned),
             convention,
             parameters: parameters.map(|items| ParameterList {
@@ -236,6 +237,9 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            strings: Vec::new(),
+            call_returns: Vec::new(),
+            unbounded_switches: Vec::new(),
         };
         assert_eq!(super::address_digits(&program), 8);
         program.functions[0].instructions[0].address = Address(0xffff_8000_0000_1020);

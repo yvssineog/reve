@@ -67,6 +67,7 @@ impl SignatureAnalyzer {
         let unknown = Signature {
             thunk: discovered.is_thunk,
             noreturn: is_noreturn,
+            declared: false,
             return_type: None,
             convention: None,
             parameters: None,

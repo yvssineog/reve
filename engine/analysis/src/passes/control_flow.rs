@@ -5,7 +5,7 @@ use reve_model::Address;
 
 use crate::{
     elf::{ElfImage, MemorySegment},
-    passes::{decoded_function::DecodedFunction, in_ranges},
+    passes::{decoded_function::DecodedFunction, in_ranges, noreturn::Noreturn},
 };
 
 struct DecodeState {
@@ -38,7 +38,7 @@ pub(crate) struct FunctionDecoder<'a> {
     elf: &'a ElfImage,
     all_entries: &'a BTreeSet<Address>,
     sized_ranges: &'a [(u64, u64)],
-    noreturn: &'a BTreeSet<Address>,
+    noreturn: &'a Noreturn,
 }
 
 impl<'a> FunctionDecoder<'a> {
@@ -46,7 +46,7 @@ impl<'a> FunctionDecoder<'a> {
         elf: &'a ElfImage,
         all_entries: &'a BTreeSet<Address>,
         sized_ranges: &'a [(u64, u64)],
-        noreturn: &'a BTreeSet<Address>,
+        noreturn: &'a Noreturn,
     ) -> Self {
         Self {
             elf,
@@ -93,7 +93,7 @@ impl<'a> FunctionDecoder<'a> {
 
     pub(crate) fn falls_through(&self, instr: &IcedInstruction) -> bool {
         match instr.flow_control() {
-            FlowControl::Call => !self.noreturn.contains(&Address(instr.near_branch_target())),
+            FlowControl::Call | FlowControl::IndirectCall => !self.noreturn.is_dead_call(instr),
             FlowControl::Return
             | FlowControl::UnconditionalBranch
             | FlowControl::IndirectBranch
@@ -166,7 +166,11 @@ impl<'a> FunctionDecoder<'a> {
                 let target = instr.near_branch_target();
                 state.by_addr.insert(ip, instr);
                 match flow {
-                    FlowControl::Call if self.noreturn.contains(&Address(target)) => break,
+                    FlowControl::Call | FlowControl::IndirectCall
+                        if self.noreturn.is_dead_call(&instr) =>
+                    {
+                        break;
+                    }
                     FlowControl::ConditionalBranch => {
                         if target >= state.entry && target < state.bound_end {
                             if queued.insert(target) {
@@ -226,7 +230,11 @@ impl<'a> FunctionDecoder<'a> {
                 let target = instr.near_branch_target();
                 state.by_addr.insert(ip, instr);
                 match flow {
-                    FlowControl::Call if self.noreturn.contains(&Address(target)) => break,
+                    FlowControl::Call | FlowControl::IndirectCall
+                        if self.noreturn.is_dead_call(&instr) =>
+                    {
+                        break;
+                    }
                     FlowControl::ConditionalBranch => {
                         if self.is_unowned_cold(state, target) {
                             state.queue_cold(target);
@@ -266,7 +274,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let (entries, noreturn) = (BTreeSet::new(), BTreeSet::new());
+        let (entries, noreturn) = (BTreeSet::new(), Noreturn::default());
         let decoder = FunctionDecoder::new(&elf, &entries, &[], &noreturn);
 
         let decoded = decoder.decode(&elf.segments[0], 0x1000, 0x1005, true, &BTreeSet::new());

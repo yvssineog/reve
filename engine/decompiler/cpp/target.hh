@@ -89,6 +89,21 @@ private:
   ghidra::AddrSpace *code_space_ = nullptr;
 };
 
+constexpr ghidra::int4 MAX_LITERAL_CHARS = 2048;
+
+/// Knows where strings without a NUL end.
+class KnownStrings : public ghidra::StringManagerUnicode {
+public:
+  using ghidra::StringManagerUnicode::StringManagerUnicode;
+
+  void add(const ghidra::Address &addr, const std::string &text, bool is_cut) {
+    StringData &known = stringMap[addr];
+    known.isTruncated = is_cut;
+    known.byteData.assign(text.begin(), text.end());
+    known.byteData.push_back(0);
+  }
+};
+
 class SleighTarget : public ghidra::SleighArchitecture {
 public:
   SleighTarget(const std::string &fname,
@@ -100,6 +115,8 @@ public:
         init_segments_(std::move(segs)),
         init_readonly_(std::move(ro)) {}
 
+  KnownStrings &strings() { return *strings_; }
+
 protected:
   void buildLoader(ghidra::DocumentStorage & /*store*/) override {
     collectSpecFiles(*errorstream);
@@ -107,6 +124,11 @@ protected:
         getFilename(), std::move(init_segments_), std::move(init_readonly_));
     load_image_ = ldr.get();
     loader = ldr.release();
+  }
+
+  void buildStringManager(ghidra::DocumentStorage & /*store*/) override {
+    strings_ = new KnownStrings(this, MAX_LITERAL_CHARS);
+    stringManager = strings_;
   }
 
   void resolveArchitecture(void) override {
@@ -156,6 +178,7 @@ private:
   std::vector<Segment> init_segments_;
   std::vector<AddrRange> init_readonly_;
   MemoryLoadImage *load_image_ = nullptr;
+  KnownStrings *strings_ = nullptr;
 };
 
 } // namespace reve

@@ -246,6 +246,9 @@ mod tests {
             references: References::default(),
             imports: Imports::default(),
             start: Some(Address(0x1000)),
+            strings: Vec::new(),
+            call_returns: Vec::new(),
+            unbounded_switches: Vec::new(),
             sha256: [0; 32],
         };
 

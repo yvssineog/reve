@@ -6,3 +6,4 @@ target/
 node_modules/
 .nx/
 dist/
+__pycache__/

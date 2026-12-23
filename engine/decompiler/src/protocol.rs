@@ -4,7 +4,7 @@ use std::{
 };
 
 use reve_analysis::ElfImage;
-use reve_model::{Address, CallingConvention, Function, Program};
+use reve_model::{Address, CallingConvention, Function, Program, ReferenceKind};
 
 use crate::{edits::EditStore, index::ProgramIndex};
 
@@ -52,8 +52,37 @@ impl WorkerPayload {
         }
 
         Self::write_u32_vec(&mut buf, program.functions.len() as u32);
+        let call_returns = index.by_function(&program.call_returns);
+        let unbounded_switches = index.by_function(&program.unbounded_switches);
+        let inlined = index.inlined(program);
         for func in &program.functions {
+            let shown = || {
+                let inlined = inlined.get(&func.entry).into_iter().flatten();
+                std::iter::once(&func.entry).chain(inlined)
+            };
+            let calls: Vec<Address> = shown()
+                .filter_map(|entry| call_returns.get(entry))
+                .flatten()
+                .copied()
+                .collect();
+            let jumps: Vec<Address> = shown()
+                .filter_map(|entry| unbounded_switches.get(entry))
+                .flatten()
+                .copied()
+                .collect();
             Self::write_function(&mut buf, func);
+            Self::write_addresses(&mut buf, &calls);
+            Self::write_u32_vec(&mut buf, jumps.len() as u32);
+            for jump in jumps {
+                let cases: Vec<Address> = program
+                    .references
+                    .from(jump)
+                    .filter(|r| r.kind == ReferenceKind::ComputedJump)
+                    .map(|r| r.to)
+                    .collect();
+                Self::write_u64_vec(&mut buf, jump.0);
+                Self::write_addresses(&mut buf, &cases);
+            }
         }
 
         let globals: Vec<(u64, u32, &str)> = elf
@@ -73,6 +102,12 @@ impl WorkerPayload {
             Self::write_u64_vec(&mut buf, addr);
             Self::write_u32_vec(&mut buf, size);
             Self::write_str_vec(&mut buf, name);
+        }
+
+        Self::write_u32_vec(&mut buf, program.strings.len() as u32);
+        for string in &program.strings {
+            Self::write_u64_vec(&mut buf, string.address.0);
+            Self::write_str_vec(&mut buf, &string.text);
         }
 
         let comments: Vec<(u64, u64, &str)> = edits
@@ -121,8 +156,9 @@ impl WorkerPayload {
         let noreturn = signature.is_some_and(|s| s.noreturn);
         let thunk = signature.is_some_and(|s| s.thunk);
         let thiscall = signature.is_some_and(|s| s.convention == Some(CallingConvention::Thiscall));
-        let prototype =
-            signature.filter(|s| s.thunk && (s.return_type.is_some() || s.parameters.is_some()));
+        let prototype = signature.filter(|s| {
+            (s.thunk || s.declared) && (s.return_type.is_some() || s.parameters.is_some())
+        });
         let parameters = prototype.and_then(|s| s.parameters.as_ref());
         let varargs = parameters.is_some_and(|list| list.varargs);
         let flags = [
@@ -160,6 +196,13 @@ impl WorkerPayload {
 
     fn write_u64_vec(buf: &mut Vec<u8>, v: u64) {
         buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn write_addresses(buf: &mut Vec<u8>, addresses: &[Address]) {
+        Self::write_u32_vec(buf, addresses.len() as u32);
+        for address in addresses {
+            Self::write_u64_vec(buf, address.0);
+        }
     }
 
     fn write_str_vec(buf: &mut Vec<u8>, s: &str) {
@@ -230,6 +273,7 @@ mod tests {
         let unknown = Signature {
             thunk: true,
             noreturn: false,
+            declared: false,
             return_type: None,
             convention: None,
             parameters: None,

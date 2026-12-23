@@ -37,8 +37,8 @@ impl ProgramIndex {
 
         let mut caller_sets: HashMap<Address, BTreeSet<Address>> = HashMap::new();
         for r in program.references.iter() {
-            if r.kind.is_call()
-                && let Site::Memory(from) = r.from
+            if let Site::Memory(from) = r.from
+                && (r.kind.is_call() || program.call_returns.binary_search(&from).is_ok())
                 && let Some(&caller_entry) = insn_to_func.get(&from)
                 && caller_entry != r.to
             {
@@ -69,6 +69,43 @@ impl ProgramIndex {
 
     pub(crate) fn function_of(&self, insn: Address) -> Option<Address> {
         self.insn_to_func.get(&insn).copied()
+    }
+
+    pub(crate) fn by_function(&self, insns: &[Address]) -> HashMap<Address, Vec<Address>> {
+        let mut by_function: HashMap<Address, Vec<Address>> = HashMap::new();
+        for &insn in insns {
+            if let Some(entry) = self.function_of(insn) {
+                by_function.entry(entry).or_default().push(insn);
+            }
+        }
+        by_function
+    }
+
+    /// For each function that jumps into others, all functions whose code the decompiler shows as
+    /// part of it. Jumps in `call_returns` are calls instead.
+    pub(crate) fn inlined(&self, program: &Program) -> HashMap<Address, BTreeSet<Address>> {
+        let mut next: HashMap<Address, BTreeSet<Address>> = HashMap::new();
+        for r in program.references.iter().filter(|r| r.kind.is_jump()) {
+            if let Site::Memory(from) = r.from
+                && program.call_returns.binary_search(&from).is_err()
+                && let (Some(source), Some(target)) =
+                    (self.function_of(from), self.function_of(r.to))
+                && source != target
+            {
+                next.entry(source).or_default().insert(target);
+            }
+        }
+        next.keys()
+            .map(|&entry| {
+                let mut inlined = BTreeSet::new();
+                let mut work = vec![entry];
+                while let Some(targets) = work.pop().map(|function| next.get(&function)) {
+                    let targets = targets.into_iter().flatten();
+                    work.extend(targets.filter(|&&to| to != entry && inlined.insert(to)));
+                }
+                (entry, inlined)
+            })
+            .collect()
     }
 
     pub(crate) fn original_strings(&self, insn: Address) -> Vec<String> {

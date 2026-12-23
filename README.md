@@ -42,7 +42,7 @@ Run `cargo run -p reve-desktop` to start the GPUI application. Run `scripts/boot
 Press `I` on the home screen to pick a binary, drop one on the window, or name it on the command line (`cargo run -p reve-desktop -- path/to/elf`). Several files open in a window each. The workspace opens immediately after static analysis completes, placing the cursor at the binary's starting symbol (`main` first, else the first executable instruction). Worker threads then decompile every function in parallel and stream each function's C as it completes, prioritizing the cursor's function and functions in view. The workspace shows:
 
 - Listing: instructions with address, bytes, mnemonic, operands, EOL comments, and automatic string previews (`= "…"`, hidden while a manual comment is set). Code runs in address order, and a piece of a function placed away from its entry says which function it is part of. Function headers show plate comments, signatures, simplified template names, and clickable `XREF[n]:` lists; calls resolve qualified names and highlight imports. Navigate with arrows or `j`/`k`, page keys, `ctrl-d`/`ctrl-u`, and `enter` or double-click to follow references. A gutter bar marks bookmarks.
-- Decompile: the cursor's function as decompiled C, colored by syntax class. Lines corresponding to the cursor's instruction are highlighted and scrolled into view; clicking a line moves the cursor to its instruction. Functions still in flight show "Decompiling…" until ready.
+- Decompile: the cursor's function as decompiled C, colored by syntax class, with the program's strings in it. Parameters have the names and types that debug information gives them. Lines corresponding to the cursor's instruction are highlighted and scrolled into view; clicking a line moves the cursor to its instruction. Functions still in flight show "Decompiling…" until ready.
 - Symbol Tree: Imports (grouped by library and namespace, showing original names and opening References on click) and Functions (grouped by namespace, with unnamed `FUN_<address>` muted).
 - Functions: every function in address order with its address, signature once decompiled, and size.
 - References, in a tab between Functions and Bookmarks: press `X` or `⌘⇧F` to list references to the cursor's target, instruction, or function, with source location, function, instruction, and Ref Type.
@@ -84,7 +84,16 @@ rêve's analysis should find what Ghidra finds. With Ghidra 12.2 unzipped in `.t
 python3 scripts/parity/compare.py path/to/elf
 ```
 
-It reports the function set, names, calling conventions and bodies, and exits with 1 when they differ. Ghidra's side is cached, so only the first run on a file is slow.
+It reports the function set, names, calling conventions, functions that never return and bodies, and exits with 1 when they differ. Ghidra's side is cached, so only the first run on a file is slow.
+
+Two scripts use ten pinned binaries, from Debian and from Ghidra's own release: C, C++, Go and Rust, stripped and static. They download what is missing into `.tools/corpus/`, and only read those files.
+
+```sh
+python3 scripts/parity/corpus.py            # the comparison, one line per binary
+python3 scripts/parity/benchmark.py         # how long each side takes
+```
+
+Both take names, such as `corpus.py sshd rg`, to use fewer.
 
 ## Run the website
 
