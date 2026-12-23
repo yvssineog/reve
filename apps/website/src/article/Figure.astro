@@ -1,0 +1,15 @@
+---
+interface Props {
+  number: number;
+  caption: string;
+}
+const { number, caption } = Astro.props;
+---
+
+<figure class="my-10">
+  <div class="tile p-10 max-lg:p-6 max-sm:p-4"><slot /></div>
+  <figcaption class="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 text-caption text-ink-muted">
+    <span class="font-mono text-code leading-5 text-ink">Fig {number}</span>
+    <span class="max-w-[34rem]">{caption}</span>
+  </figcaption>
+</figure>

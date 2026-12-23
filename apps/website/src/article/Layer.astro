@@ -1,0 +1,16 @@
+---
+interface Props {
+  name: string;
+  path: string;
+  runs: string;
+}
+const { name, path, runs } = Astro.props;
+---
+
+<section class="layer">
+  <header class="mb-3 flex flex-wrap items-baseline justify-between gap-x-4">
+    <h3 class="text-item">{name} <span class="text-ink-muted">{runs}</span></h3>
+    <code class="font-mono text-code text-ink-muted">{path}</code>
+  </header>
+  <slot />
+</section>

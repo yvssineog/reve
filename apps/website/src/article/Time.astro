@@ -1,0 +1,110 @@
+---
+import Figure from "./Figure.astro";
+import { work } from "@/lib/engine";
+import { conditions, total } from "@/lib/ghidra";
+
+const { analysis, decompilation, ghidra, firstFunction } = work;
+const axis = [0, 100, 200, 300, 400];
+const width = (value: number) => `width:${(100 * value) / axis[axis.length - 1]}%`;
+const jobs = [
+  { job: "Analysis by rêve", ...analysis },
+  { job: "Decompilation in rêve", ...decompilation },
+  { job: "Analysis by Ghidra", ...ghidra },
+];
+---
+
+<p>
+  The decompiler is the same C++ on both sides. rêve’s lead comes from the analysis: {analysis.elapsed}{" "}
+  seconds, where Ghidra takes {total.ghidra}.
+</p>
+<Figure number={6} caption={`Nine programs, one after the other. ${conditions}`}>
+  <dl class="mb-8 flex flex-wrap gap-x-6 gap-y-2 text-caption text-ink-muted">
+    <div><dt class="bg-lavender"></dt><dd>Analysis by rêve</dd></div>
+    <div><dt class="bg-indigo"></dt><dd>Decompilation, by Ghidra’s decompiler in rêve</dd></div>
+    <div><dt class="bg-ink-faint"></dt><dd>Analysis by Ghidra</dd></div>
+  </dl>
+  <div class="font-mono text-code tabular-nums">
+    <div class="race-row text-ink-muted" aria-hidden="true">
+      <span class="col-start-2 flex justify-between max-sm:col-start-1">
+        {axis.map((tick) => <span class="w-0 whitespace-nowrap last:flex last:justify-end max-sm:even:invisible">{tick} s</span>)}
+      </span>
+    </div>
+    <ul class="mt-3 flex flex-col gap-4">
+      <li class="race-row" data-reveal>
+        <span class="max-sm:col-span-full">rêve</span>
+        <span class="race-track flex" aria-hidden="true">
+          <span class="race-bar rounded-none bg-lavender" style={`${width(analysis.elapsed)};--for:120ms`}></span>
+          <span class="race-bar bg-indigo" style={`${width(total.reve - analysis.elapsed)};--for:${total.reve * 3}ms`}></span>
+        </span>
+        <span class="text-right">{total.reve} s</span>
+      </li>
+      <li class="race-row" data-reveal>
+        <span class="max-sm:col-span-full">Ghidra</span>
+        <span class="race-track" aria-hidden="true">
+          <span class="race-bar bg-ink-faint" style={`${width(total.ghidra)};--for:${total.ghidra * 3}ms`}></span>
+        </span>
+        <span class="text-right text-ink-muted">{total.ghidra} s</span>
+      </li>
+    </ul>
+  </div>
+</Figure>
+
+<h3>Each fact costs less</h3>
+<p>
+  The gap is not about cores. On a single one, rêve’s analysis still takes only {analysis.processor} seconds.
+  Ghidra’s takes {ghidra.processor} seconds of processor time.
+</p>
+<Figure number={7} caption="The same nine programs. Processor time adds up the work of all cores.">
+  <table>
+    <thead><tr><th>Job</th><th class="num">Processor time</th><th class="num">Cores busy</th></tr></thead>
+    <tbody>
+      {
+        jobs.map(({ job, processor, cores }) => (
+          <tr><td>{job}</td><td class="num">{processor} s</td><td class="num">{cores}</td></tr>
+        ))
+      }
+    </tbody>
+  </table>
+</Figure>
+<p>
+  No single step slows Ghidra down: the longest of its analyzers takes {ghidra.longestAnalyzer}% of the time. What they
+  share is a project database that every fact is written to. In a profile of two of the programs, about half of the
+  time went there. The rest is work, and <a class="link" href="#limits">some of it</a> rêve does not do.
+</p>
+<p>
+  That database lets Ghidra undo, share a project and open programs larger than memory. rêve keeps plain lists in
+  memory instead, and analyzes the file again each time you open it. Only your edits are saved.
+</p>
+
+<h3>Functions are decompiled side by side</h3>
+<p>
+  rêve cannot make Ghidra’s decompiler faster, so it runs up to eight of them. That keeps {decompilation.cores} of this
+  Mac’s 10 cores busy.
+</p>
+
+<h3>You do not wait for the rest</h3>
+<p>
+  The function you land on goes to the front of the queue. Its C is ready {firstFunction.fastest} to{" "}
+  {firstFunction.slowest} seconds after rêve opens these files, while the others are still being decompiled. A Ghidra run
+  spends about {ghidra.aroundAnalysis} seconds on starting Java, importing the file and saving the project.
+</p>
+
+<style>
+  h3 {
+    margin-top: 2.75rem;
+    margin-bottom: 0.6rem;
+    font-size: 1.0625rem;
+    line-height: 1.4;
+    letter-spacing: -0.01em;
+  }
+  dl > div {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  dt {
+    width: 1rem;
+    height: 0.5rem;
+    border-radius: 2px;
+  }
+</style>

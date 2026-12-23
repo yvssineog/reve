@@ -1,0 +1,110 @@
+<!-- Step 1 runs once. The bracket repeats the other three. -->
+<ol class="steps">
+  <li>
+    <h3>Start from what the file states</h3>
+    <p>Symbols, import stubs, the unwind table, start-up code, and the function table that Go adds.</p>
+  </li>
+  <li class="loop">
+    <ol>
+      <li>
+        <h3>Follow the calls</h3>
+        <p>Each call leads to a function. A function with no way back, such as <code>exit</code>, ends the code before it.</p>
+      </li>
+      <li>
+        <h3>Read each function</h3>
+        <p>Several at once, one per core. A solved switch or pointer can lead to more code.</p>
+      </li>
+      <li>
+        <h3>Search what is left</h3>
+        <p>In code that no function covers, look for places that data points to, or that begin the way compilers begin a function.</p>
+      </li>
+    </ol>
+    <p class="again"><span class="bracket" aria-hidden="true"></span>Repeat 2 to 4 until a round finds nothing new.</p>
+  </li>
+</ol>
+
+<style>
+  .steps {
+    counter-reset: step;
+    display: grid;
+    gap: 1.75rem;
+  }
+  .steps ol {
+    display: grid;
+    gap: 1.75rem;
+  }
+  .steps li:not(.loop) {
+    counter-increment: step;
+    display: grid;
+    grid-template-columns: 1.5rem minmax(0, 30rem);
+    column-gap: 0.75rem;
+  }
+  .steps li:not(.loop)::before {
+    content: counter(step);
+    grid-row: span 2;
+    font-family: var(--font-mono);
+    font-size: var(--text-code);
+    line-height: 1.5rem;
+    color: var(--lavender);
+  }
+  h3 {
+    font-size: 1rem;
+    line-height: 1.5rem;
+  }
+  li p {
+    margin-top: 0.25rem;
+    font-size: var(--text-caption);
+    line-height: 1.45;
+    color: var(--ink-muted);
+  }
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.93em;
+    color: var(--ink-2);
+  }
+
+  .loop {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 11rem;
+    column-gap: 2rem;
+  }
+  .again {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+  }
+  .bracket {
+    position: relative;
+    flex: none;
+    align-self: stretch;
+    width: 1.5rem;
+    margin-block: 0.75rem;
+    border: solid var(--line);
+    border-width: 1px 1px 1px 0;
+    border-radius: 0 10px 10px 0;
+  }
+  .bracket::before {
+    content: "";
+    position: absolute;
+    top: -4px;
+    left: 0;
+    width: 7px;
+    height: 7px;
+    border: solid var(--line);
+    border-width: 0 0 1px 1px;
+    transform: rotate(45deg);
+  }
+  @media (width < 48rem) {
+    .loop {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 1.25rem;
+    }
+    .again {
+      padding-left: 2.25rem;
+      color: var(--lavender);
+    }
+    .bracket {
+      display: none;
+    }
+  }
+</style>

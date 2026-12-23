@@ -9,9 +9,10 @@ interface Props {
   /** Structured data for search engines. */
   schema?: object;
   index?: boolean;
+  type?: "website" | "article";
 }
 
-const { title, description, schema, index = true } = Astro.props;
+const { title, description, schema, index = true, type = "website" } = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
 const image = new URL(og.src, Astro.site);
 const imageAlt = "rêve, Reverse Engineering Visual Environment, next to its window with the function main open";
@@ -31,7 +32,7 @@ const imageAlt = "rêve, Reverse Engineering Visual Environment, next to its win
     <meta name="theme-color" content="#100e0e" />
     <meta name="color-scheme" content="dark" />
 
-    <meta property="og:type" content="website" />
+    <meta property="og:type" content={type} />
     <meta property="og:site_name" content="rêve" />
     <meta property="og:url" content={canonical} />
     <meta property="og:title" content={title} />

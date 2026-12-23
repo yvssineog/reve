@@ -6,10 +6,11 @@ import {
 } from "@/components/ui/navigation-menu"
 
 const links = [
-  { href: "#speed", label: "Speed" },
-  { href: "#panes", label: "Panes" },
-  { href: "#features", label: "Features" },
-  { href: "#build", label: "Build" },
+  { href: "/how-it-works/", label: "How it works" },
+  { href: "/#speed", label: "Speed" },
+  { href: "/#panes", label: "Panes" },
+  { href: "/#features", label: "Features" },
+  { href: "/#build", label: "Build" },
 ]
 
 // Rendered to static HTML: plain links need no script.

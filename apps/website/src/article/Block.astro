@@ -1,0 +1,36 @@
+---
+import { owners, type Owner } from "@/lib/engine";
+
+interface Props {
+  owner: Owner;
+  name: string;
+}
+const { owner, name } = Astro.props;
+---
+
+<li class="block" data-owner={owner}>
+  <p class="flex items-baseline justify-between gap-3">
+    <span class="text-item">{name}</span>
+    <span class="owner font-mono text-[0.75rem]">{owners[owner]}</span>
+  </p>
+  <p class="mt-1.5 text-caption text-ink-2"><slot /></p>
+</li>
+
+<style>
+  .block {
+    border-radius: 10px;
+    padding: 0.875rem 1rem 1rem;
+    background: var(--from-ghidra);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+    transition: opacity 150ms ease;
+  }
+  .owner {
+    color: var(--ink-muted);
+  }
+  [data-owner="reve"] {
+    background: var(--from-reve);
+  }
+  [data-owner="reve"] .owner {
+    color: var(--lavender);
+  }
+</style>

@@ -28,7 +28,8 @@ const end = axis[axis.length - 1];
         <dd class="text-ink-muted">analysis only</dd>
       </dl>
       <p class="mt-8 max-w-[34em] text-caption text-ink-muted">{conditions}</p>
-      <p class="mt-8">
+      <p class="mt-8 flex flex-wrap gap-3">
+        <a href="/how-it-works/#speed" class={buttonVariants({ size: "lg" })}>See why</a>
         <a href={benchmark} class={cn(buttonVariants({ variant: "secondary", size: "lg" }), "pr-[0.9em]")}>
           Run it yourself
           <ArrowRightIcon aria-hidden className="size-[0.9em]" />

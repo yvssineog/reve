@@ -1,0 +1,295 @@
+---
+import Layout from "@/layouts/Layout.astro";
+import Header from "@/sections/Header.astro";
+import Footer from "@/sections/Footer.astro";
+import Contents from "@/article/Contents.astro";
+import Discovery from "@/article/Discovery.astro";
+import Figure from "@/article/Figure.astro";
+import Layers from "@/article/Layers.astro";
+import Time from "@/article/Time.astro";
+import { buttonVariants } from "@/components/ui/button";
+import { facts, folders, passes, work } from "@/lib/engine";
+import { agreement, functions, total } from "@/lib/ghidra";
+import { benchmark, ghidra, repo, source } from "@/lib/links";
+
+const title = "How rêve works, and why it is faster than Ghidra";
+const description =
+  "The parts of rêve, which of them come from Ghidra, how a Linux program becomes readable C, and where the time goes.";
+const published = "2026-12-23";
+
+const schema = {
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  headline: title,
+  description,
+  datePublished: published,
+  mainEntityOfPage: new URL(Astro.url.pathname, Astro.site),
+  about: { "@type": "SoftwareApplication", name: "rêve", url: Astro.site },
+};
+
+const sections = [
+  { id: "idea", title: "The idea" },
+  { id: "parts", title: "The parts" },
+  { id: "analysis", title: "Analysis" },
+  { id: "decompiler", title: "Decompiler" },
+  { id: "speed", title: "Why it is faster" },
+  { id: "limits", title: "Limits" },
+];
+const share = (label: string) => `${agreement.find((row) => row.label === label)!.share}%`;
+const lines = (count: number) => count.toLocaleString("en-US");
+---
+
+<Layout title={title} description={description} schema={schema} type="article">
+  <Header shown />
+  <main class="article relative px-[calc(var(--gap-tile)+var(--inset))] pt-40 pb-16 max-lg:pt-28">
+    <div class="columns">
+      <header class="lg:col-start-2">
+        <h1 class="text-display">
+          How rêve works
+          <span class="block text-ink-muted">Ghidra’s decompiler, with a new analysis in front of it.</span>
+        </h1>
+        <p class="mt-8 flex flex-wrap gap-x-8 gap-y-1 font-mono text-code text-ink-muted">
+          <time datetime={published}>December 23, 2026</time>
+          <a class="link" href={repo}>Source code</a>
+        </p>
+      </header>
+    </div>
+
+    <div class="columns mt-20 max-lg:mt-14">
+      <Contents sections={sections} />
+      <article class="prose">
+        <section id="idea">
+          <h2>The idea</h2>
+          <p>
+            Turning a program into readable C takes two jobs. <b>Analysis</b> finds the functions, calls and
+            strings in the file. <b>Decompilation</b> then turns each function into C.
+          </p>
+          <p>
+            Ghidra does the first in Java and the second in C++. rêve does the first with its own code, written
+            in Rust. It keeps the second exactly as Ghidra wrote it.
+          </p>
+          <p>
+            Nine programs take Ghidra {total.ghidra} seconds to analyze. rêve takes {work.analysis.elapsed}, then spends
+            the rest of its {total.reve} seconds decompiling every function.
+          </p>
+        </section>
+
+        <section id="parts">
+          <h2>The parts</h2>
+          <p>
+            rêve has three layers, and each has one job. Facts go down, from the file to the screen. Only your
+            edits come back up.
+          </p>
+          <Figure number={1} caption="What runs when you open a program. Ghidra’s parts are compiled from its 12.2 release, without changes.">
+            <Layers />
+          </Figure>
+          <p>
+            Most of the code is still <a class="link" href={ghidra}>Ghidra’s</a>, which is open source under the Apache 2.0
+            license. rêve wraps it, feeds it and shows what it says.
+          </p>
+          <Figure number={2} caption="Lines of source code that end up in the app, without tests. Libraries are left out.">
+            <table>
+              <thead><tr><th>Folder</th><th class="max-sm:hidden">Job</th><th>From</th><th class="num">Lines</th></tr></thead>
+              <tbody>
+                {
+                  folders.map(({ path, job, owner, count }) => (
+                    <tr>
+                      <td><code>{path.split("/")[0]}/<wbr />{path.split("/")[1]}</code></td>
+                      <td class="text-ink-muted max-sm:hidden">{job}</td>
+                      <td class={owner === "rêve" ? "text-lavender" : "text-ink-muted"}>{owner}</td>
+                      <td class="num">{lines(count)}</td>
+                    </tr>
+                  ))
+                }
+              </tbody>
+            </table>
+          </Figure>
+        </section>
+
+        <section id="analysis">
+          <h2>Analysis</h2>
+          <p>
+            A program does not come with a full list of its functions. rêve starts from what the file states, then
+            follows the code until there is nothing left to follow.
+          </p>
+          <Figure number={3} caption="How rêve finds functions.">
+            <Discovery />
+          </Figure>
+          <p>
+            Step 3 does most of the reading. It asks the same questions of every function, and each question has its
+            own file.
+          </p>
+          <Figure number={4} caption="The passes over one function. The next pass uses what the last one found.">
+            <table>
+              <thead><tr><th>Question</th><th class="num">File</th></tr></thead>
+              <tbody>
+                {passes.map(({ question, file }) => (
+                  <tr>
+                    <td>{question}</td>
+                    <td class="num"><a class="link" href={source(`engine/analysis/src/passes/${file}`)}><code>{file}</code></a></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Figure>
+        </section>
+
+        <section id="decompiler">
+          <h2>Decompiler</h2>
+          <p>
+            Ghidra’s decompiler reads one function at a time. It knows nothing about the rest of the program unless
+            it is told. So each worker first gets the program’s bytes and everything the analysis found.
+          </p>
+          <Figure number={5} caption="What the analysis changes in the C.">
+            <table>
+              <thead><tr><th>rêve tells it</th><th>So the C shows</th></tr></thead>
+              <tbody>
+                {facts.map(({ told, shows }) => (
+                  <tr><td>{told}</td><td class="text-ink-muted">{shows}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </Figure>
+          <p>
+            Workers are separate processes, up to eight of them. A function that crashes one, or takes over 30
+            seconds of processor time, costs that function and nothing else.
+          </p>
+          <p>
+            When you rename a function, rêve decompiles that function and its callers again. The rest stays as it is.
+          </p>
+        </section>
+
+        <section id="speed">
+          <h2>Why it is faster</h2>
+          <Time />
+        </section>
+
+        <section id="limits">
+          <h2>Limits</h2>
+          <p>
+            rêve opens Linux programs for x86-64 and nothing else yet. Ghidra opens many formats and processors, and its
+            analysis fills in more, such as data types and tables of addresses. Part of its time pays for that.
+          </p>
+          <p>
+            The two do not always agree. rêve finds {functions.found} of the {functions.ghidra} functions that Ghidra
+            finds in the nine programs. For {share("Same calling convention")} of them it gives the same calling
+            convention, and for {share("Same size")} the same size. The largest gap is <code>rg</code>, written in Rust, where
+            38% of the sizes match.
+          </p>
+          <p class="mt-8 flex flex-wrap gap-3">
+            <a href={benchmark} class={buttonVariants({ variant: "secondary", size: "lg" })}>Run the benchmark</a>
+            <a href={repo} class={buttonVariants({ variant: "secondary", size: "lg" })}>Read the code</a>
+          </p>
+        </section>
+      </article>
+    </div>
+  </main>
+  <Footer />
+</Layout>
+
+<style>
+  /* A trace of the logo's hue behind the title, and neutral from there on. */
+  .article {
+    isolation: isolate;
+  }
+  .article::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: -1;
+    height: 36rem;
+    background: radial-gradient(60% 100% at 50% 0% in oklch, oklch(0.593 0.162 280.7 / 0.2), oklch(0.5 0.1 286 / 0.07) 55%, transparent);
+    pointer-events: none;
+  }
+  .columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @media (width >= 64rem) {
+    .columns {
+      grid-template-columns: minmax(10rem, 1fr) minmax(0, 54rem) minmax(0, 1fr);
+      column-gap: 2rem;
+    }
+  }
+
+  .prose section {
+    scroll-margin-top: 6rem;
+  }
+  .prose section + section {
+    margin-top: 5rem;
+  }
+  .prose :global(h2) {
+    margin-bottom: 1.25rem;
+    font-size: 1.5rem;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+  }
+  .prose section > :global(p) {
+    max-width: 38rem;
+    font-size: 1.0625rem;
+    line-height: 1.6;
+    color: var(--ink-2);
+  }
+  .prose section > :global(p + p) {
+    margin-top: 1.1rem;
+  }
+  .prose :global(b) {
+    font-weight: 400;
+    color: var(--ink);
+  }
+  .prose :global(code) {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+  }
+  .article :global(.link) {
+    text-decoration: underline;
+    text-decoration-color: oklch(0.93 0.003 17.4 / 0.35);
+    text-underline-offset: 0.18em;
+    transition: text-decoration-color 150ms ease;
+  }
+  /* Taller to tap than the text, where a link stands on its own. */
+  .article :global(:is(td, header) .link) {
+    position: relative;
+  }
+  .article :global(:is(td, header) .link)::before {
+    content: "";
+    position: absolute;
+    inset: -0.65rem -0.5rem;
+  }
+  .article :global(.link:hover) {
+    text-decoration-color: currentColor;
+  }
+
+  .prose :global(table) {
+    width: 100%;
+    font-size: var(--text-caption);
+    line-height: 1.45;
+  }
+  .prose :global(:is(th, td)) {
+    padding: 0.625rem 1.5rem 0.625rem 0;
+    text-align: left;
+    vertical-align: baseline;
+    border-bottom: 1px solid var(--rule);
+  }
+  @media (width < 40rem) {
+    .prose :global(:is(th, td)) {
+      padding-right: 0.875rem;
+    }
+  }
+  .prose :global(:is(th, td):last-child) {
+    padding-right: 0;
+  }
+  .prose :global(tbody tr:last-child td) {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .prose :global(th) {
+    padding-top: 0;
+    font-weight: 400;
+    color: var(--ink-muted);
+  }
+  .prose :global(.num) {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+</style>
