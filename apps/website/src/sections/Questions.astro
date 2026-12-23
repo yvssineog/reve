@@ -1,0 +1,18 @@
+---
+import { Card } from "@/components/ui/card";
+import { questions } from "@/lib/questions";
+---
+
+<Card className="px-(--inset) py-[clamp(3.5rem,6vw,5.4rem)]">
+  <h2 id="questions" class="scroll-mt-24 text-title">Questions</h2>
+  <dl class="mt-10 grid gap-x-(--inset) gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
+    {
+      questions.map(({ question, answer }) => (
+        <div class="text-item">
+          <dt>{question}</dt>
+          <dd class="mt-1.5 max-w-[30em] text-pretty text-ink-muted">{answer}</dd>
+        </div>
+      ))
+    }
+  </dl>
+</Card>
