@@ -87,6 +87,10 @@ export const became: Record<string, number[]> = {
   "004238d0": [13],
 }
 
+// main's own 71 bytes, 0x423890 to 0x4238d7, read from the same binary.
+export const main =
+  "48 83 ec 08 be 90 d8 4d 00 bf 0b 00 00 00 e8 5d 01 fe ff e8 c8 15 0e 00 e8 d3 16 0e 00 e8 fe 10 03 00 66 0f 1f 44 00 00 be 60 8c 86 00 bf 80 8d 86 00 e8 c9 af 0b 00 85 c0 74 ed e8 40 a5 0b 00 31 c0 48 83 c4 08 c3"
+
 export const symbols: { name: string; address: string }[] = [
   { name: "loadParameters", address: "569f60" },
   { name: "loadParameters", address: "4de6c0" },

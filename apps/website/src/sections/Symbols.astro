@@ -5,10 +5,11 @@ import { functions, symbols } from "@/lib/program";
 ---
 
 <!-- Symbol Tree and Functions, rebuilt from the screenshot at close-up size. -->
-<div class="grid grid-cols-[minmax(0,1fr)] gap-(--gap-tile) lg:grid-cols-2">
-  <Card className="lg:min-h-(--card-h)">
-    <div class="grid flex-1 place-items-center px-(--inset) pt-(--inset) pb-10" aria-hidden="true">
-      <div class="w-full max-w-[23rem] overflow-clip rounded-[12px] bg-tile-raised text-[15px] window-shadow">
+<!-- Both tiles share two rows, so that their captions start on one line. -->
+<div class="grid grid-cols-[minmax(0,1fr)] gap-(--gap-tile) lg:min-h-(--card-h) lg:grid-cols-2 lg:grid-rows-[1fr_auto] lg:*:row-span-2 lg:*:grid lg:*:grid-cols-[minmax(0,1fr)] lg:*:grid-rows-subgrid lg:*:gap-y-0">
+  <Card>
+    <div class="grid flex-1 items-end px-(--inset) pt-(--inset) pb-10" aria-hidden="true">
+      <div class="w-full overflow-clip rounded-[12px] bg-tile-raised text-[15px] window-shadow">
         <div class="flex h-10 items-center gap-2 px-4 text-[13px]">
           <TreeStructureIcon weight="duotone" className="size-4 text-syn-symbol" />
           Symbol Tree
@@ -41,8 +42,8 @@ import { functions, symbols } from "@/lib/program";
     </div>
   </Card>
 
-  <Card className="lg:min-h-(--card-h)">
-    <div class="grid flex-1 place-items-center py-(--inset) pb-10 pl-(--inset) max-lg:pr-0" aria-hidden="true">
+  <Card>
+    <div class="grid flex-1 items-end pt-(--inset) pb-10 pl-(--inset)" aria-hidden="true">
       <div class="w-full overflow-clip rounded-[12px] bg-tile text-[14px] window-shadow lg:rounded-r-none">
         <div class="flex h-10 items-center gap-2 px-4">
           <FunctionIcon weight="duotone" className="size-4 text-syn-symbol" />

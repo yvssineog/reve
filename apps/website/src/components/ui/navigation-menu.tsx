@@ -128,8 +128,8 @@ function NavigationMenuLink({
     <NavigationMenuPrimitive.Link
       data-slot="navigation-menu-link"
       className={cn(
-        // The reference's header links: 14px light ink that dims on hover.
-        "relative flex items-center gap-1 rounded-md text-caption font-light text-ink outline-none transition-opacity duration-150 hover:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring before:absolute before:-inset-x-2 before:-inset-y-3 before:content-[''] [&_svg:not([class*='size-'])]:size-3",
+        // The reference's header links: 14px ink that dims on hover.
+        "relative flex items-center gap-1 rounded-md text-caption text-ink outline-none transition-opacity duration-150 hover:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring before:absolute before:-inset-x-2 before:-inset-y-3 before:content-[''] [&_svg:not([class*='size-'])]:size-3",
         className
       )}
       {...props}

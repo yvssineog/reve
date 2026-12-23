@@ -181,7 +181,6 @@ function DemoWindow({ cursor, moveTo, step, light }: PaneProps & { light: boolea
                   key={i}
                   type="button"
                   onClick={() => moveTo(source)}
-                  aria-label={`Move the cursor to ${source}`}
                   className={cn(lineClass, "cursor-pointer outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring", !marked.includes(i) && "hover:bg-syn-fg/4")}
                 >
                   <Tokens tokens={line} />

@@ -1,0 +1,18 @@
+---
+import Layout from "@/layouts/Layout.astro";
+import logo from "@reve/brand/reve.svg?url";
+import { buttonVariants } from "@/components/ui/button";
+---
+
+<Layout title="Page not found: rêve" description="This page does not exist." index={false}>
+  <main class="grid min-h-svh p-(--gap-tile)">
+    <div class="tile flex flex-col justify-end px-(--inset) pb-(--inset)">
+      <img src={logo} alt="" width="64" height="64" class="size-16" />
+      <h1 class="mt-[2.4rem] text-display font-normal">
+        <span class="block">Page not found</span>
+        <span class="block text-ink-muted">Nothing is at this address.</span>
+      </h1>
+      <p class="mt-7"><a href="/" class={buttonVariants({ size: "xl" })}>Go to the home page</a></p>
+    </div>
+  </main>
+</Layout>

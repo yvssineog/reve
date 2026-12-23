@@ -1,17 +1,20 @@
 ---
 import "@/styles/global.css";
-import logo from "@reve/brand/reve.svg?url";
+import font from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
 import og from "@reve/brand/og.png";
 
 interface Props {
   title: string;
   description: string;
+  /** Structured data for search engines. */
+  schema?: object;
+  index?: boolean;
 }
 
-const { title, description } = Astro.props;
+const { title, description, schema, index = true } = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
 const image = new URL(og.src, Astro.site);
-const imageAlt = "rêve with main open in the Symbol Tree, Listing, Decompile and Functions panes";
+const imageAlt = "rêve, Reverse Engineering Visual Environment, next to its window with the function main open";
 ---
 
 <!doctype html>
@@ -21,8 +24,10 @@ const imageAlt = "rêve with main open in the Symbol Tree, Listing, Decompile an
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
-    <link rel="canonical" href={canonical} />
-    <link rel="icon" type="image/svg+xml" href={logo} />
+    {index ? <link rel="canonical" href={canonical} /> : <meta name="robots" content="noindex" />}
+    <link rel="preload" as="font" type="font/woff2" href={font} crossorigin />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="theme-color" content="#100e0e" />
     <meta name="color-scheme" content="dark" />
 
@@ -37,11 +42,8 @@ const imageAlt = "rêve with main open in the Symbol Tree, Listing, Decompile an
     <meta property="og:image:alt" content={imageAlt} />
 
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content={title} />
-    <meta name="twitter:description" content={description} />
-    <meta name="twitter:image" content={image} />
-    <meta name="twitter:image:alt" content={imageAlt} />
 
+    {schema && <script is:inline type="application/ld+json" set:html={JSON.stringify(schema)} />}
     <script is:inline>document.documentElement.classList.add("js");</script>
   </head>
   <body>

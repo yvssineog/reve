@@ -3,30 +3,63 @@ import Layout from "@/layouts/Layout.astro";
 import Header from "@/sections/Header.astro";
 import Hero from "@/sections/Hero.astro";
 import About from "@/sections/About.astro";
+import Speed from "@/sections/Speed.astro";
 import { ListingDecompile } from "@/sections/ListingDecompile";
 import Symbols from "@/sections/Symbols.astro";
 import Engine from "@/sections/Engine.astro";
 import Features from "@/sections/Features.astro";
+import Questions from "@/sections/Questions.astro";
 import Build from "@/sections/Build.astro";
 import Footer from "@/sections/Footer.astro";
+import { license, repo } from "@/lib/links";
+import { questions } from "@/lib/questions";
 
-const title = "rêve: Reverse Engineering Visual Environment";
+const title = "rêve: open-source decompiler for Linux x86-64 binaries";
 const description =
-  "rêve is an open-source reverse engineering app. It pairs pure Rust static analysis with a native C++ SLEIGH decompiler in a fast GPUI desktop app.";
+  "Open-source reverse engineering app for macOS and Linux. Read a Linux x86-64 binary as disassembly and decompiled C, side by side. No Java needed.";
+
+const schema = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      name: "rêve",
+      alternateName: ["reve", "Reverse Engineering Visual Environment"],
+      description,
+      url: Astro.site,
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "macOS, Linux",
+      license,
+      sameAs: repo,
+      isAccessibleForFree: true,
+      offers: { "@type": "Offer", price: 0, priceCurrency: "USD" },
+    },
+    {
+      "@type": "FAQPage",
+      mainEntity: questions.map(({ question, answer }) => ({
+        "@type": "Question",
+        name: question,
+        acceptedAnswer: { "@type": "Answer", text: answer },
+      })),
+    },
+  ],
+};
 ---
 
-<Layout title={title} description={description}>
+<Layout title={title} description={description} schema={schema}>
   <Header />
   <main>
     <Hero />
     <div class="relative z-10 flex flex-col gap-(--gap-tile) bg-page px-(--gap-tile) pb-(--gap-tile)">
       <About />
+      <Speed />
+      <Engine />
       <section id="panes" class="scroll-mt-16">
         <ListingDecompile client:visible />
       </section>
       <Symbols />
-      <Engine />
       <Features />
+      <Questions />
       <Build />
     </div>
   </main>
