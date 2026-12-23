@@ -274,6 +274,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
     fn a_tail_call_is_shown_as_a_call_and_not_as_the_code_of_its_target() {
         let dir = tempdir().unwrap();
         let Some(engine) = test_engine(dir.path()) else {
@@ -292,6 +293,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
     fn a_switch_shows_the_value_of_each_case() {
         let dir = tempdir().unwrap();
         let Some(engine) = test_engine(dir.path()) else {
@@ -306,6 +308,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
     fn types_and_strings_reach_the_code_that_uses_them() {
         let dir = tempdir().unwrap();
         let Some(engine) = test_engine(dir.path()) else {
