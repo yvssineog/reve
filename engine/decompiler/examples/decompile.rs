@@ -19,9 +19,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let elf = args
         .next()
         .ok_or("usage: decompile <elf> [<file for the C>]")?;
+    let not_built = "the decompiler worker is not built here";
     let engine = Engine::new(EngineConfig {
-        worker_bin: env!("REVE_SLEIGH_WORKER").into(),
-        sleigh_home: env!("REVE_SLEIGH_HOME").into(),
+        worker_bin: option_env!("REVE_SLEIGH_WORKER").ok_or(not_built)?.into(),
+        sleigh_home: option_env!("REVE_SLEIGH_HOME").ok_or(not_built)?.into(),
         edits_dir: None,
         workers: thread::available_parallelism()?.get().min(8),
     });
