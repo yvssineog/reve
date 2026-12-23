@@ -6,7 +6,8 @@
     "dev": "bun --bun astro dev",
     "build": "bun --bun astro build",
     "preview": "bun --bun astro preview",
-    "lint": "bun --bun astro check"
+    "lint": "bun --bun astro check",
+    "deploy": "bun run build && env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID bunx wrangler@4 deploy"
   },
   "nx": {
     "tags": ["web"],
