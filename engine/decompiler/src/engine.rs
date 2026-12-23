@@ -292,6 +292,20 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_shows_the_value_of_each_case() {
+        let dir = tempdir().unwrap();
+        let Some(engine) = test_engine(dir.path()) else {
+            return;
+        };
+        let program = engine.analyze(SAMPLE_ELF).unwrap();
+        let mut functions = program.functions.iter();
+        let mix = functions.find(|function| function.name == "mix").unwrap();
+        let code = c_text(mix.decompilation.as_ref().unwrap());
+        assert!(code.contains("case 0:"), "{code}");
+        assert!(code.contains("default:"), "{code}");
+    }
+
+    #[test]
     fn types_and_strings_reach_the_code_that_uses_them() {
         let dir = tempdir().unwrap();
         let Some(engine) = test_engine(dir.path()) else {

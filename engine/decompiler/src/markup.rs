@@ -92,7 +92,7 @@ impl<'a> MarkupParser<'a> {
                     self.stmt_addr_stack.pop();
                 }
                 "variable" | "op" | "funcname" | "type" | "field" | "bitfield" | "comment"
-                | "label" | "syntax" => {
+                | "label" | "syntax" | "value" => {
                     self.in_token = false;
                     self.current_color = TokenKind::Plain;
                     self.current_addr = None;
@@ -145,7 +145,7 @@ impl<'a> MarkupParser<'a> {
                 }
             }
             "variable" | "op" | "funcname" | "type" | "field" | "bitfield" | "comment"
-            | "label" | "syntax" => {
+            | "label" | "syntax" | "value" => {
                 let color = Self::find_attr(attrs, "color")
                     .and_then(Self::parse_u32_auto)
                     .map(Self::color_to_token_kind)
