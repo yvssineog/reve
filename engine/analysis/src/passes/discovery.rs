@@ -6,7 +6,7 @@ use reve_model::Address;
 
 use crate::{
     elf::{DiscoveredFunction, ElfImage, Symbol, default_function_name},
-    passes::in_ranges,
+    passes::{in_ranges, sized_ranges},
     symbols::Demangler,
     x86::noreturn::NoreturnTable,
 };
@@ -208,36 +208,34 @@ impl<'a> FunctionDiscoverer<'a> {
     }
 
     fn seed_entry_and_init_arrays(&self, by_entry: &mut BTreeMap<Address, DiscoveredFunction>) {
-        let mut extra_entries: Vec<(Address, Option<&str>)> =
-            vec![(self.elf.entry_point, Some("_start"))];
+        // Names Ghidra gives entry points no symbol names. All but the first need a dynamic table.
+        let is_dynamic = self.elf.sections.iter().any(|sec| sec.name == ".dynamic");
+        let named = |name: String| is_dynamic.then_some(name);
+        let mut extra_entries = vec![(self.elf.entry_point, Some("entry".to_owned()))];
         for sec in &self.elf.sections {
-            match sec.name.as_str() {
-                ".init" => extra_entries.push((Address(sec.vaddr), Some("_init"))),
-                ".fini" => extra_entries.push((Address(sec.vaddr), Some("_fini"))),
-                ".init_array" | ".fini_array" => {
-                    for &chunk in sec.data.as_chunks::<8>().0 {
-                        let raw = u64::from_le_bytes(chunk);
-                        let ptr = if raw != 0 && raw != u64::MAX {
-                            if self.elf.base != 0 && raw < self.elf.base {
-                                raw.wrapping_add(self.elf.base)
-                            } else {
-                                raw
-                            }
-                        } else {
-                            0
-                        };
-                        if ptr != 0 && self.elf.segment_exec(ptr) {
-                            extra_entries.push((Address(ptr), None));
-                        }
-                    }
+            let array = match sec.name.as_str() {
+                ".init" => {
+                    extra_entries.push((Address(sec.vaddr), named("_DT_INIT".into())));
+                    continue;
                 }
-                _ => {}
+                ".fini" => {
+                    extra_entries.push((Address(sec.vaddr), named("_DT_FINI".into())));
+                    continue;
+                }
+                ".preinit_array" => "_PREINIT_",
+                ".init_array" => "_INIT_",
+                ".fini_array" => "_FINI_",
+                _ => continue,
+            };
+            for (index, &chunk) in sec.data.as_chunks::<8>().0.iter().enumerate() {
+                extra_entries.push((
+                    Address(u64::from_le_bytes(chunk)),
+                    named(format!("{array}{index}")),
+                ));
             }
         }
         for &target in &self.elf.irelative_targets {
-            if self.elf.segment_exec(target.0) {
-                extra_entries.push((target, None));
-            }
+            extra_entries.push((target, None));
         }
 
         let label_names: HashMap<Address, &Symbol> = self
@@ -252,7 +250,7 @@ impl<'a> FunctionDiscoverer<'a> {
             if !self.elf.segment_exec(entry.0) {
                 continue;
             }
-            by_entry.entry(entry).or_insert_with(|| {
+            let function = by_entry.entry(entry).or_insert_with(|| {
                 if let Some(sym) = label_names.get(&entry) {
                     let (namespace, name, raw_name) = Self::symbol_parts(sym);
                     DiscoveredFunction {
@@ -268,9 +266,7 @@ impl<'a> FunctionDiscoverer<'a> {
                     DiscoveredFunction {
                         entry,
                         size: 0,
-                        name: fallback
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| default_function_name(entry)),
+                        name: default_function_name(entry),
                         raw_name: None,
                         namespace: Vec::new(),
                         demangled: None,
@@ -278,6 +274,12 @@ impl<'a> FunctionDiscoverer<'a> {
                     }
                 }
             });
+            if let Some(fallback) = fallback
+                && !label_names.contains_key(&entry)
+                && function.name == default_function_name(entry)
+            {
+                function.name = fallback;
+            }
         }
 
         for func in by_entry.values_mut() {
@@ -305,11 +307,7 @@ impl<'a> FunctionDiscoverer<'a> {
         let mut uncond_jumps = Vec::new();
         let mut all_calls = BTreeSet::new();
 
-        let sized_ranges: Vec<(u64, u64)> = functions
-            .values()
-            .filter(|f| f.size > 0)
-            .map(|f| (f.entry.0, f.entry.0.saturating_add(f.size)))
-            .collect();
+        let sized_ranges = sized_ranges(functions.values());
 
         let mut to_scan: Vec<(Address, u64)> =
             functions.values().map(|f| (f.entry, f.size)).collect();
@@ -482,7 +480,7 @@ impl<'a> FunctionDiscoverer<'a> {
                 continue;
             };
             let b_end = if block_ip >= entry.0 && block_ip < bound_end {
-                end_off
+                end_off.min(bseg.data.len())
             } else {
                 bseg.data.len()
             };
@@ -574,5 +572,40 @@ impl<'a> FunctionDiscoverer<'a> {
             demangled: None,
             is_thunk: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elf::MemorySegment;
+
+    fn exec_segment(vaddr: u64, data: Vec<u8>) -> MemorySegment {
+        MemorySegment {
+            vaddr,
+            mem_size: data.len() as u64,
+            data,
+            read: true,
+            write: false,
+            exec: true,
+        }
+    }
+
+    #[test]
+    fn block_in_an_overlapping_shorter_segment_is_scanned_within_its_bytes() {
+        let mut outer = vec![0x90; 0x3000];
+        outer[..5].copy_from_slice(&[0xe9, 0xfb, 0x0f, 0x00, 0x00]);
+        let elf = ElfImage {
+            entry_point: Address(0x1000),
+            segments: vec![
+                exec_segment(0x1000, outer),
+                exec_segment(0x2000, vec![0xc3; 16]),
+            ],
+            ..Default::default()
+        };
+
+        let (functions, _) = FunctionDiscoverer::new(&elf).discover();
+
+        assert!(functions.contains_key(&Address(0x1000)));
     }
 }

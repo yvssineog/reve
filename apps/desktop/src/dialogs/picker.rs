@@ -14,6 +14,7 @@ use crate::app::theme::{ThemeColors, key_badge};
 
 const CONTEXT: &str = "CommandMenu";
 pub const PICKER_GLYPH: Pixels = px(16.);
+const NOTE_SHARE: f32 = 0.6;
 
 pub type PickAction = Rc<dyn Fn(&mut Window, &mut App)>;
 type SearchFn = Box<dyn Fn(&str, &App) -> Vec<PickerSection>>;
@@ -188,11 +189,14 @@ impl QuickPicker {
         colors: &ThemeColors,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let ink = cx.theme().foreground;
         let note = match &row.note {
             PickerNote::None => None,
             PickerNote::Text(text) => Some(
                 div()
                     .flex_none()
+                    .max_w(relative(NOTE_SHARE))
+                    .truncate()
                     .text_size(px(12.))
                     .text_color(colors.fg_3)
                     .child(text.clone()),
@@ -208,12 +212,10 @@ impl QuickPicker {
             .font_family(self.font.clone())
             .text_size(px(13.))
             .text_color(colors.fg)
-            .when(ix == self.selected, |el| {
-                el.bg(cx.theme().foreground.opacity(0.08))
-            })
+            .when(ix == self.selected, |el| el.bg(ink.opacity(0.08)))
             .on_mouse_move(cx.listener(move |picker, _, _, cx| picker.select(ix, cx)))
             .on_click(cx.listener(move |picker, _, window, cx| picker.pick(ix, window, cx)))
-            .child(row.icon.clone())
+            .child(div().text_color(ink.opacity(0.64)).child(row.icon.clone()))
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
             .children(note)
     }
@@ -239,7 +241,13 @@ impl QuickPicker {
                 rows: section
                     .rows
                     .iter()
-                    .filter(|row| row.label.to_lowercase().contains(&query))
+                    .filter(|row| {
+                        let noted = match &row.note {
+                            PickerNote::Text(note) => note.to_lowercase().contains(&query),
+                            PickerNote::None | PickerNote::Key(_) => false,
+                        };
+                        noted || row.label.to_lowercase().contains(&query)
+                    })
                     .cloned()
                     .collect(),
             })
@@ -303,5 +311,40 @@ impl Render for QuickPicker {
                     .child(key_badge("Esc", cx)),
             )
             .children(body.map(|body| body.border_t_1().border_color(colors.hairline)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::{PICKER_GLYPH, PickerNote, PickerRow, PickerSection, QuickPicker};
+    use crate::app::assets::AppAssets;
+
+    #[test]
+    fn rows_filter_by_label_or_text_note() {
+        let row = |label: &'static str, note| PickerRow {
+            icon: AppAssets::icon("cpu-duotone", PICKER_GLYPH),
+            label: label.into(),
+            note,
+            pick: Rc::new(|_, _| {}),
+        };
+        let sections = [PickerSection {
+            heading: "Files",
+            rows: vec![
+                row("Open a.out", PickerNote::Text("/opt/Samples".into())),
+                row("Open b.elf", PickerNote::None),
+            ],
+        }];
+        let found = |query| -> Vec<_> {
+            QuickPicker::filter_sections(&sections, query)
+                .into_iter()
+                .flat_map(|section| section.rows)
+                .map(|row| row.label)
+                .collect()
+        };
+        assert_eq!(found("samples"), ["Open a.out"]);
+        assert_eq!(found("B.ELF"), ["Open b.elf"]);
+        assert_eq!(found("open"), ["Open a.out", "Open b.elf"]);
     }
 }

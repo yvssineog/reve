@@ -2,21 +2,25 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::base::{ScrollBounce, Tree, TreeEntry, TreeItem, TreeState};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::input::Copy;
+use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use reve_model::{Address, Function, Library, LibraryEntry, Program};
 
-use crate::app::actions::ShowReferencesTo;
+use crate::app::actions::{CopyAddress, GoToListing, ShowReferencesTo};
 use crate::app::assets::AppAssets;
 use crate::app::theme::ThemeColors;
-use crate::state::Document;
+use crate::panes::{self, Step};
+use crate::state::{Document, DocumentEvent};
 
+const ROW_HEIGHT: Pixels = px(24.);
 const SETTLE_DELAY: Duration = Duration::from_millis(50);
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum SymbolLeaf {
     Function(Address),
     Import {
@@ -25,59 +29,82 @@ enum SymbolLeaf {
     },
 }
 
+impl SymbolLeaf {
+    fn address(&self) -> Option<Address> {
+        match self {
+            Self::Function(entry) => Some(*entry),
+            Self::Import { target, .. } => *target,
+        }
+    }
+
+    fn open(&self, document: &Entity<Document>, window: &mut Window, cx: &mut App) {
+        match (self, self.address()) {
+            (Self::Function(_), Some(to)) => document.update(cx, |doc, cx| doc.go_to(to, cx)),
+            (_, Some(to)) => window.dispatch_action(Box::new(ShowReferencesTo { to }), cx),
+            (_, None) => {}
+        }
+    }
+}
+
 pub struct SymbolsPane {
     document: Entity<Document>,
     tree: Entity<TreeState>,
     leaves: Rc<HashMap<SharedString, SymbolLeaf>>,
     current: Address,
-    edits: usize,
     pending_mark: Option<Task<()>>,
-    _sync: Subscription,
+    _events: Subscription,
 }
 
 impl SymbolsPane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
-        let (items, leaves, entry, edits) = {
-            let doc = document.read(cx);
-            let (items, leaves) = SymbolTreeBuilder::build(doc.program(), &HashMap::new());
-            (items, leaves, doc.function().entry, doc.edits())
-        };
+        let doc = document.read(cx);
+        let entry = doc.function().entry;
+        let (items, leaves) = SymbolTreeBuilder::build(doc.program(), &HashMap::new());
         let tree = cx.new(|cx| {
             let mut tree = TreeState::new(cx).items(items);
             SymbolTreeBuilder::select_entry(&mut tree, &leaves, entry, cx);
+            if let Some(ix) = tree.selected_index() {
+                tree.scroll_to_item(ix, ScrollStrategy::Center);
+            }
             tree
         });
-        let sync = cx.observe(&document, |this, document, cx| {
-            let doc = document.read(cx);
-            let entry = doc.function().entry;
-            if doc.edits() != this.edits {
-                this.edits = doc.edits();
-                let open = SymbolTreeBuilder::expanded_folders(this.tree.read(cx));
-                let (items, leaves) = SymbolTreeBuilder::build(doc.program(), &open);
-                this.leaves = leaves.into();
-                let marked = this.current;
-                let leaves = &this.leaves;
-                this.tree.update(cx, |tree, cx| {
-                    tree.set_items(items, cx);
-                    SymbolTreeBuilder::select_entry(tree, leaves, marked, cx);
-                });
-            }
-            if entry != this.current {
-                this.current = entry;
-                this.pending_mark = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(SETTLE_DELAY).await;
-                    this.update(cx, |this, cx| this.select_current(cx)).ok();
-                }));
-            }
-        });
+        let events = cx.subscribe(&document, Self::on_document_event);
         Self {
             document,
             tree,
             leaves: leaves.into(),
             current: entry,
-            edits,
             pending_mark: None,
-            _sync: sync,
+            _events: events,
+        }
+    }
+
+    fn on_document_event(
+        &mut self,
+        document: Entity<Document>,
+        event: &DocumentEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = document.read(cx);
+        match event {
+            DocumentEvent::CursorMoved(_) => {
+                let entry = doc.function().entry;
+                if entry != self.current {
+                    self.current = entry;
+                    self.pending_mark = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(SETTLE_DELAY).await;
+                        this.update(cx, |this, cx| this.select_current(cx)).ok();
+                    }));
+                }
+            }
+            DocumentEvent::FunctionsRenamed => {
+                let open = SymbolTreeBuilder::expanded_folders(self.tree.read(cx));
+                let (items, leaves) = SymbolTreeBuilder::build(doc.program(), &open);
+                self.leaves = leaves.into();
+                self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
+                self.select_current(cx);
+            }
+            DocumentEvent::AnnotationsChanged | DocumentEvent::DecompilationsFilled => {}
         }
     }
 
@@ -87,6 +114,54 @@ impl SymbolsPane {
         self.tree.update(cx, |tree, cx| {
             SymbolTreeBuilder::select_entry(tree, leaves, entry, cx)
         });
+    }
+
+    fn step(&mut self, step: &Step, _: &mut Window, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| {
+            let count = (0..).map_while(|ix| tree.entry(ix)).count();
+            let (selected, scroll) = (tree.selected_index(), tree.scroll_handle());
+            if let Some(ix) = step.target(selected, count, scroll, ROW_HEIGHT) {
+                tree.scroll_to_item(ix, ScrollStrategy::Nearest);
+                tree.set_selected_index(Some(ix), cx);
+            }
+        });
+    }
+
+    /// Runs before the tree's own handler, which then opens and closes the folders.
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(leaf) = self.selected_leaf(cx).cloned() {
+            window.dispatch_action(GoToListing.boxed_clone(), cx);
+            leaf.open(&self.document, window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// The selected symbol, if it leads to an address.
+    fn selected_leaf(&self, cx: &App) -> Option<&SymbolLeaf> {
+        let item = self.tree.read(cx).selected_item()?;
+        let leaf = self.leaves.get(&item.id);
+        leaf.filter(|leaf| leaf.address().is_some())
+    }
+
+    fn go_to_pick(&mut self, cx: &mut Context<Self>) {
+        let picked = self.selected_leaf(cx).and_then(SymbolLeaf::address);
+        if let Some(to) = picked.filter(|&to| to != self.current) {
+            self.document.update(cx, |doc, cx| doc.go_to(to, cx));
+        }
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(item) = self.tree.read(cx).selected_item() {
+            cx.write_to_clipboard(ClipboardItem::new_string(item.label.to_string()));
+        }
+    }
+
+    fn copy_address(&mut self, _: &CopyAddress, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(address) = self.selected_leaf(cx).and_then(SymbolLeaf::address) else {
+            return cx.propagate();
+        };
+        let address = self.document.read(cx).hex(address);
+        cx.write_to_clipboard(ClipboardItem::new_string(address));
     }
 
     fn render_row(
@@ -133,26 +208,15 @@ impl SymbolsPane {
                     .map(|original| faint().min_w_0().truncate().child(original)),
             ),
         };
-        let selection = if theme.list.active_highlight {
-            theme.list_active
-        } else {
-            theme.accent
-        };
 
-        h_flex()
+        let row = h_flex()
             .id(ix)
-            .h(px(24.))
+            .h(ROW_HEIGHT)
             .px(px(6.))
             .rounded(px(6.))
             .text_size(px(13.))
-            .text_color(theme.foreground)
-            .map(|row| {
-                if selected {
-                    row.bg(selection)
-                } else {
-                    row.hover(|row| row.bg(theme.tokens.list_hover))
-                }
-            })
+            .text_color(theme.foreground);
+        panes::pressable(row, selected, &colors)
             .child(
                 h_flex()
                     .w_full()
@@ -165,21 +229,17 @@ impl SymbolsPane {
                     .child(div().min_w_0().truncate().child(item.label.clone()))
                     .children(note),
             )
-            .map(|row| match leaf {
-                Some(&SymbolLeaf::Function(entry)) => {
-                    let document = document.clone();
-                    row.on_click(move |_, _, cx| {
-                        document.update(cx, |doc, cx| doc.go_to(entry, cx))
-                    })
-                }
-                Some(&SymbolLeaf::Import {
-                    target: Some(to), ..
-                }) => row.on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(ShowReferencesTo { to }), cx)
-                }),
-                _ => row,
+            .when_some(leaf.cloned(), |row, leaf| {
+                let document = document.clone();
+                row.on_click(move |_, window, cx| leaf.open(&document, window, cx))
             })
             .into_any_element()
+    }
+}
+
+impl Focusable for SymbolsPane {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.tree.focus_handle(cx)
     }
 }
 
@@ -188,17 +248,29 @@ impl Render for SymbolsPane {
         let scroll = self.tree.read(cx).scroll_handle().clone();
         let document = self.document.clone();
         let leaves = self.leaves.clone();
+        let (focus, current) = (self.focus_handle(cx), SymbolLeaf::Function(self.current));
         let tree = Tree::new(&self.tree)
-            .item(move |ix, entry, state, _, cx| {
-                Self::render_row(ix, entry, state.is_selected(), &document, &leaves, cx)
+            .item(move |ix, entry, state, window, cx| {
+                let marked = if focus.is_focused(window) {
+                    state.is_selected()
+                } else {
+                    leaves.get(&entry.item().id) == Some(&current)
+                };
+                Self::render_row(ix, entry, marked, &document, &leaves, cx)
             })
             .list_style(StyleRefinement::default().flex_grow_1().size_full())
             .relative()
             .size_full();
-        div()
+        panes::act_on_pick(div(), Self::go_to_pick, cx)
             .id("symbols")
             .size_full()
-            .px(px(6.))
+            .key_context(panes::CONTEXT)
+            .on_action(cx.listener(Self::step))
+            .capture_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::copy_address))
+            .pl(px(6.))
+            .pr(Scrollbar::width())
             .child(ScrollBounce::new("symbols-bounce", &scroll, tree))
             .vertical_scrollbar(&scroll)
     }
@@ -286,9 +358,6 @@ impl SymbolTreeBuilder {
                             target: program.import_target(import),
                         },
                     ),
-                    LibraryEntry::Symbol { name, address } => {
-                        (name, SymbolLeaf::Function(*address))
-                    }
                 };
                 let id = SharedString::from(format!("{id}#{ix}"));
                 leaves.insert(id.clone(), leaf);
@@ -338,14 +407,21 @@ impl SymbolTreeBuilder {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::rc::Rc;
 
     use gpui_kit::base::TreeState;
-    use gpui_kit::{AppContext as _, Entity, SharedString, TestAppContext};
+    use gpui_kit::{
+        AppContext as _, Entity, Focusable as _, ScrollStrategy, SharedString, TestAppContext,
+        WindowOptions,
+    };
     use reve_model::{
-        Address, Function, Import, Imports, Instruction, Library, LibraryEntry, Program, References,
+        Address, Changes, Function, FunctionChange, Import, Imports, Instruction, Library,
+        LibraryEntry, Program, References,
     };
 
-    use super::{SymbolLeaf, SymbolTreeBuilder};
+    use super::{SymbolLeaf, SymbolTreeBuilder, SymbolsPane};
+    use crate::panes;
+    use crate::state::testing;
 
     fn function(name: &str, namespace: &[&str], entry: u64) -> Function {
         Function {
@@ -363,9 +439,7 @@ mod tests {
     fn program(functions: Vec<Function>, imports: Imports) -> Program {
         Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions,
             bookmarks: Vec::new(),
             references: References::default(),
@@ -487,10 +561,6 @@ mod tests {
                             entries: vec![import("compare", Some("_ZNKSs7compareEPKc"), &[])],
                         }),
                         import("strlen", None, &[0x1000]),
-                        LibraryEntry::Symbol {
-                            name: "probe_name".into(),
-                            address: Address(0x1000),
-                        },
                     ],
                 },
                 Library {
@@ -533,12 +603,11 @@ mod tests {
                 "    std Imports/<EXTERNAL>::std",
                 "      compare Imports/<EXTERNAL>::std#0",
                 "    strlen Imports/<EXTERNAL>#2",
-                "    probe_name Imports/<EXTERNAL>#3",
                 "  libc.so.6 Imports/libc.so.6",
                 "Functions Functions/",
             ],
         );
-        assert!(cx.read(|cx| !tree.read(cx).entry(7).unwrap().is_folder()));
+        assert!(cx.read(|cx| !tree.read(cx).entry(6).unwrap().is_folder()));
         let import = |original: Option<&str>, target: Option<u64>| SymbolLeaf::Import {
             original: original.map(SharedString::from),
             target: target.map(Address),
@@ -550,10 +619,6 @@ mod tests {
                 import(Some("_ZNKSs7compareEPKc"), None),
             ),
             ("Imports/<EXTERNAL>#2".into(), import(None, Some(0x1000))),
-            (
-                "Imports/<EXTERNAL>#3".into(),
-                SymbolLeaf::Function(Address(0x1000)),
-            ),
             ("00001000".into(), SymbolLeaf::Function(Address(0x1000))),
             ("00002000".into(), SymbolLeaf::Function(Address(0x2000))),
         ]);
@@ -573,15 +638,90 @@ mod tests {
             cx.read(|cx| tree.read(cx).selected_item().map(|item| item.id.clone())),
             Some("00001000".into()),
         );
+    }
 
-        tree.update(cx, |tree, cx| {
-            let ix = tree.index_of(&SharedString::from("Imports/<EXTERNAL>#3"));
-            tree.set_selected_index(ix, cx);
-            SymbolTreeBuilder::select_entry(tree, &leaves, Address(0x1000), cx);
+    #[gpui::test]
+    fn the_tree_opens_around_the_cursors_function(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let pane = cx.update(|cx| cx.new(|cx| SymbolsPane::new(document, cx)));
+        let shown = cx.read(|cx| {
+            let tree = pane.read(cx).tree.read(cx);
+            let to = tree.scroll_handle().0.borrow().deferred_scroll_to_item;
+            to.map(|to| (to.item_index, to.strategy))
         });
+        assert_eq!(shown, Some((3, ScrollStrategy::Center)), "main");
+    }
+
+    #[gpui::test]
+    fn keys_pick_a_symbol_and_enter_goes_there_or_folds(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let (window, pane) = cx
+            .update(|cx| {
+                gpui_kit::init(cx);
+                panes::init(cx);
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    let pane = cx.new(|cx| SymbolsPane::new(document.clone(), cx));
+                    window.focus(&pane.focus_handle(cx), cx);
+                    pane
+                })
+            })
+            .unwrap();
+        let after = |cx: &mut TestAppContext, keys: &str| {
+            cx.simulate_keystrokes(window, keys);
+            cx.read(|cx| {
+                let tree = pane.read(cx).tree.read(cx);
+                let picked = tree.selected_item().map(|item| item.label.to_string());
+                (picked.unwrap(), document.read(cx).address().0)
+            })
+        };
+
+        assert_eq!(after(cx, "down j"), ("main".into(), 0x1000), "the last");
+        assert_eq!(after(cx, "up"), ("helper".into(), 0x1000));
+        assert_eq!(after(cx, "enter"), ("helper".into(), 0x1010));
+        assert_eq!(after(cx, "pageup k"), ("Imports".into(), 0x1010));
+        assert_eq!(after(cx, "j enter"), ("Functions".into(), 0x1010));
+        let tree = cx.read(|cx| pane.read(cx).tree.clone());
+        let folded = ["Imports Imports/", "Functions Functions/"];
+        assert_eq!(shown(cx, &tree), folded);
+    }
+
+    #[gpui::test]
+    fn only_a_rename_rebuilds_the_tree(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let pane = cx.update(|cx| cx.new(|cx| SymbolsPane::new(document.clone(), cx)));
+        let leaves = |cx: &TestAppContext| cx.read(|cx| pane.read(cx).leaves.clone());
+        let built = leaves(cx);
+
+        let annotations = Changes {
+            comments: vec![(Address(0x1000), Some("entry".into()))],
+            bookmarks: vec![(Address(0x1004), true)],
+            ..Changes::default()
+        };
+        document.update(cx, |doc, cx| doc.apply(&annotations, cx));
+        assert!(
+            Rc::ptr_eq(&built, &leaves(cx)),
+            "a comment or bookmark leaves the tree as built"
+        );
+
+        let rename = Changes {
+            functions: vec![FunctionChange {
+                entry: Address(0x1010),
+                name: "parse".into(),
+                decompilation: None,
+            }],
+            ..Changes::default()
+        };
+        document.update(cx, |doc, cx| doc.apply(&rename, cx));
+        assert!(!Rc::ptr_eq(&built, &leaves(cx)));
+        let tree = cx.read(|cx| pane.read(cx).tree.clone());
         assert_eq!(
-            cx.read(|cx| tree.read(cx).selected_item().map(|item| item.id.clone())),
-            Some("Imports/<EXTERNAL>#3".into()),
+            shown(cx, &tree),
+            [
+                "Imports Imports/",
+                "Functions Functions/",
+                "  main 00001000",
+                "  parse 00001010",
+            ],
         );
     }
 }

@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
-use reve_model::{Address, Decompilation, DecompilationStatus, Line, Token, TokenKind};
+use reve_model::{Address, Decompilation, Line, Token, TokenKind};
 
 #[derive(Default)]
 struct LineBuilder {
@@ -147,7 +147,7 @@ impl<'a> MarkupParser<'a> {
             "variable" | "op" | "funcname" | "type" | "field" | "bitfield" | "comment"
             | "label" | "syntax" => {
                 let color = Self::find_attr(attrs, "color")
-                    .and_then(|v| v.parse::<u32>().ok())
+                    .and_then(Self::parse_u32_auto)
                     .map(Self::color_to_token_kind)
                     .unwrap_or(TokenKind::Plain);
                 let addr = Self::find_attr(attrs, "opref")
@@ -199,23 +199,9 @@ impl<'a> MarkupParser<'a> {
             self.lines.remove(0);
         }
 
-        let model_lines: Vec<Line> = self.lines.into_iter().map(LineBuilder::finish).collect();
-        let mut c_code = String::new();
-        for (idx, line) in model_lines.iter().enumerate() {
-            if idx > 0 {
-                c_code.push('\n');
-            }
-            for tok in &line.tokens {
-                c_code.push_str(&tok.text);
-            }
-        }
-
-        Decompilation {
-            status: DecompilationStatus::Succeeded,
+        Decompilation::Succeeded {
             signature: Self::collapse_spaces(self.signature_parts.trim()),
-            c_code,
-            error_message: None,
-            lines: model_lines,
+            lines: self.lines.into_iter().map(LineBuilder::finish).collect(),
         }
     }
 
@@ -366,26 +352,42 @@ impl<'a> MarkupParser<'a> {
 }
 
 #[cfg(test)]
+pub(crate) fn c_text(decompilation: &Decompilation) -> String {
+    let Decompilation::Succeeded { lines, .. } = decompilation else {
+        panic!("not decompiled: {decompilation:?}");
+    };
+    let texts = |line: &Line| {
+        line.tokens
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect()
+    };
+    lines.iter().map(texts).collect::<Vec<String>>().join("\n")
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parses_clang_markup_tokens_signature_and_line_addresses() {
-        let xml = r#"<clang_document><function><break indent="0"/><funcproto><type color="2">int</type><syntax> </syntax><funcname color="3">main</funcname><syntax>(</syntax><type color="2">int</type><syntax> </syntax><variable color="6">argc</variable><syntax>)</syntax></funcproto><break indent="0"/><syntax>{</syntax><break indent="2"/><statement opref="0x10"><op color="0" opref="0x10">return</op><syntax> </syntax><variable color="6" opref="0x10">argc</variable><syntax> </syntax><op opref="0x11">&lt;&lt;</op><syntax> </syntax><variable color="5">1</variable><syntax>;</syntax></statement><break indent="0"/><syntax>}</syntax></function></clang_document>"#;
+        let xml = r#"<clang_document><function><break indent="0"/><funcproto><type color="0x2">int</type><syntax> </syntax><funcname color="0x3">main</funcname><syntax>(</syntax><type color="0x2">int</type><syntax> </syntax><variable color="0x6">argc</variable><syntax>)</syntax></funcproto><break indent="0"/><syntax>{</syntax><break indent="2"/><statement opref="0x10"><op color="0x0" opref="0x10">return</op><syntax> </syntax><variable color="0x6" opref="0x10">argc</variable><syntax> </syntax><op opref="0x11">&lt;&lt;</op><syntax> </syntax><variable color="0x5">1</variable><syntax>;</syntax></statement><break indent="0"/><syntax>}</syntax></function></clang_document>"#;
         let ops = HashMap::from([(0x10u32, 0x401004u64), (0x11u32, 0x401008u64)]);
         let decomp = MarkupParser::parse(xml, &ops);
 
-        assert_eq!(decomp.status, DecompilationStatus::Succeeded);
-        assert_eq!(decomp.signature, "int main(int argc)");
         assert_eq!(
-            decomp.c_code,
+            c_text(&decomp),
             "int main(int argc)\n{\n  return argc << 1;\n}"
         );
-        assert_eq!(decomp.lines.len(), 4);
-        assert_eq!(decomp.lines[0].tokens[0].kind, TokenKind::Type);
-        assert_eq!(decomp.lines[0].tokens[2].kind, TokenKind::Function);
+        let Decompilation::Succeeded { signature, lines } = decomp else {
+            unreachable!()
+        };
+        assert_eq!(signature, "int main(int argc)");
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].tokens[0].kind, TokenKind::Type);
+        assert_eq!(lines[0].tokens[2].kind, TokenKind::Function);
         assert_eq!(
-            decomp.lines[2].addresses,
+            lines[2].addresses,
             vec![Address(0x401004), Address(0x401008)]
         );
     }

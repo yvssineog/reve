@@ -10,10 +10,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use reve_model::{
-    Address, Decompilation, DecompilationStatus, ProgramStream, ProgramUpdate, Steer, Stopper,
-    StreamOutcome,
-};
+use reve_model::{Address, Decompilation, ProgramStream, Steer, Stopper, StreamOutcome};
 
 use crate::{protocol::WorkerPayload, worker::WorkerProcess};
 
@@ -37,6 +34,7 @@ pub(crate) struct WorkerSpawnSpec {
     pub worker_bin: PathBuf,
     pub sleigh_home: PathBuf,
     pub arch_id: String,
+    pub budget_secs: u32,
     pub payload: WorkerPayload,
 }
 
@@ -46,6 +44,7 @@ impl WorkerSpawnSpec {
             &self.worker_bin,
             &self.sleigh_home,
             &self.arch_id,
+            self.budget_secs,
             &self.payload,
         )
     }
@@ -259,13 +258,7 @@ impl WorkerPool {
             let decomp = match worker.decompile(entry) {
                 Ok(d) => d,
                 Err(err) => {
-                    let failed = Decompilation {
-                        status: DecompilationStatus::Failed,
-                        signature: String::new(),
-                        c_code: String::new(),
-                        error_message: Some(format!("Decompiler worker error: {err}")),
-                        lines: Vec::new(),
-                    };
+                    let failed = Decompilation::Failed(err.to_string());
                     if tx.send(WorkerMessage::Done(entry, failed)).is_err() || queue.is_cancelled()
                     {
                         break;
@@ -314,7 +307,7 @@ impl ProgramStream for WorkerPool {
         })
     }
 
-    fn next_update(&mut self) -> Option<ProgramUpdate> {
+    fn next_update(&mut self) -> Option<Vec<(Address, Decompilation)>> {
         let mut batch = Vec::new();
         match self.rx.recv() {
             Ok(WorkerMessage::Done(entry, decomp)) => {
@@ -362,7 +355,7 @@ impl ProgramStream for WorkerPool {
             self.delivered_first = true;
         }
 
-        Some(ProgramUpdate::Decompiled(batch))
+        Some(batch)
     }
 
     fn outcome(&self) -> Option<&StreamOutcome> {

@@ -12,7 +12,6 @@ pub(crate) use self::eh_frame::FdeRange;
 use self::loader::ElfLoader;
 
 pub(crate) const PIE_BASE: u64 = 0x0010_0000;
-pub(crate) const ELF_FORMAT_NAME: &str = "Executable and Linking Format (ELF)";
 pub(crate) const X86_64_ARCH_ID: &str = "x86:LE:64:default";
 
 #[derive(Debug)]
@@ -71,6 +70,7 @@ pub struct Section {
     pub name: String,
     pub vaddr: u64,
     pub size: u64,
+    pub entsize: u64,
     pub exec: bool,
     pub write: bool,
     pub data: Vec<u8>,
@@ -84,7 +84,6 @@ pub struct Symbol {
     pub demangled: Option<DemangledSymbol>,
     pub is_function: bool,
     pub is_dynamic: bool,
-    pub is_external: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -108,7 +107,7 @@ pub(crate) struct DiscoveredFunction {
 }
 
 /// Parsed Linux ELF64 x86-64 binary image ready for static analysis and decompilation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ElfImage {
     pub name: String,
     pub sha256: [u8; 32],

@@ -35,6 +35,11 @@ const STD_CHAR_ALIASES: &[(&str, &str)] = &[
     ("basic_ios<char, std::char_traits<char> >", "ios"),
 ];
 
+const GLOBAL_PREFIXES: [&str; 2] = ["_GLOBAL__sub_I_", "_GLOBAL__sub_D_"];
+
+/// The import tree nests one level per namespace segment, and everything that walks it recurses.
+const MAX_NAMESPACE_DEPTH: usize = 64;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DemangledSymbol {
     pub namespace: Vec<String>,
@@ -83,14 +88,23 @@ impl Demangler {
     }
 
     pub(crate) fn demangle(mangled: &str) -> Option<DemangledSymbol> {
-        for prefix in ["_GLOBAL__sub_I_", "_GLOBAL__sub_D_"] {
-            if let Some(inner) = mangled.strip_prefix(prefix) {
-                let mut d = Self::demangle(inner)?;
-                d.name = format!("{prefix}{}", d.name);
-                return Some(d);
-            }
+        let mut inner = mangled;
+        while let Some(rest) = GLOBAL_PREFIXES
+            .iter()
+            .find_map(|prefix| inner.strip_prefix(prefix))
+        {
+            inner = rest;
         }
+        let mut d = Self::demangle_unprefixed(inner)?;
+        if d.namespace.len() > MAX_NAMESPACE_DEPTH {
+            return None;
+        }
+        d.name
+            .insert_str(0, &mangled[..mangled.len() - inner.len()]);
+        Some(d)
+    }
 
+    fn demangle_unprefixed(mangled: &str) -> Option<DemangledSymbol> {
         let (base, suffix) = Self::split_compiler_suffix(mangled);
         if let Some(rust) = Self::try_rust(base) {
             return Some(rust);
@@ -390,6 +404,21 @@ mod tests {
         let d = Demangler::demangle("_GLOBAL__sub_I__ZN6ghidra12ATTRIB_FIRSTE").unwrap();
         assert_eq!(d.namespace, ["ghidra"]);
         assert_eq!(d.name, "_GLOBAL__sub_I_ATTRIB_FIRST");
+    }
+
+    #[test]
+    fn repeated_global_prefixes_do_not_overflow_the_stack() {
+        let mangled = format!(
+            "{}_GLOBAL__sub_D__ZN6ghidra12ATTRIB_FIRSTE",
+            "_GLOBAL__sub_I_".repeat(200_000)
+        );
+        let d = Demangler::demangle(&mangled).unwrap();
+        assert_eq!(d.namespace, ["ghidra"]);
+        assert!(d.name.starts_with("_GLOBAL__sub_I__GLOBAL__sub_I_"));
+        assert!(
+            d.name
+                .ends_with("_GLOBAL__sub_I__GLOBAL__sub_D_ATTRIB_FIRST")
+        );
     }
 
     #[test]

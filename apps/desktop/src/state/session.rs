@@ -1,23 +1,42 @@
-use std::mem;
 use std::sync::Arc;
+use std::{io, mem};
 
 use gpui_kit::*;
 use reve_model::{
-    Address, Changes, Edit, EditError, EngineSession, Program, ProgramStream, ProgramUpdate, Steer,
-    Stopper, StreamOutcome,
+    Address, Changes, Edit, EditError, EngineSession, Program, ProgramStream, Steer, Stopper,
+    StreamOutcome,
 };
 
 use crate::state::Document;
 
-const SESSION_LOST: &str = "Engine session lost; reopen the binary to edit it.";
+const BUSY: &str = "An edit is already in progress.";
+const CLOSED: &str = "Engine session is not available for edits.";
+
+pub type EditOutcome = Result<(), SharedString>;
+
+/// The engine session died; carries what to tell the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionLost(pub SharedString);
+
+/// Lets an edit run to its end when the caller stops waiting for the outcome.
+struct Unabandoned(Option<Task<EditOutcome>>);
+
+impl Drop for Unabandoned {
+    fn drop(&mut self) {
+        if let Some(edit) = self.0.take() {
+            edit.detach();
+        }
+    }
+}
 
 enum SessionState {
     Idle(Box<dyn EngineSession>),
     Editing {
         stopper: Arc<dyn Stopper>,
-        lost: bool,
+        lost: Option<SharedString>,
     },
-    Gone,
+    Lost(SharedString),
+    Closed,
 }
 
 pub enum SessionStatus {
@@ -35,7 +54,7 @@ pub struct SessionController {
 impl SessionController {
     pub fn new(session: Option<Box<dyn EngineSession>>) -> Self {
         Self {
-            state: session.map_or(SessionState::Gone, SessionState::Idle),
+            state: session.map_or(SessionState::Closed, SessionState::Idle),
             status: SessionStatus::Ready,
         }
     }
@@ -44,17 +63,22 @@ impl SessionController {
         &self.status
     }
 
-    pub fn is_ready(&self) -> bool {
-        matches!(self.state, SessionState::Idle(_))
+    /// Why no edit can be made here any more, or `None` while the session is alive.
+    pub fn unavailable(&self) -> Option<SharedString> {
+        match &self.state {
+            SessionState::Idle(_) | SessionState::Editing { .. } => None,
+            SessionState::Lost(why) => Some(why.clone()),
+            SessionState::Closed => Some(CLOSED.into()),
+        }
     }
 
     pub fn close(&mut self) {
-        match mem::replace(&mut self.state, SessionState::Gone) {
+        match mem::replace(&mut self.state, SessionState::Closed) {
             SessionState::Idle(session) => {
                 let _ = session.close();
             }
             SessionState::Editing { stopper, .. } => stopper.stop(),
-            SessionState::Gone => {}
+            SessionState::Lost(_) | SessionState::Closed => {}
         }
     }
 
@@ -69,58 +93,46 @@ impl SessionController {
             let mut updates = updates;
             loop {
                 let next = cx.background_spawn(async move {
-                    let item = updates.next_update();
-                    (updates, item)
+                    let batch = updates.next_update();
+                    (updates, batch)
                 });
-                let item;
-                (updates, item) = next.await;
-                let Some(item) = item else {
+                let batch;
+                (updates, batch) = next.await;
+                let Some(batch) = batch else {
                     break;
                 };
-                match item {
-                    ProgramUpdate::Program(program) => {
-                        document
-                            .update(cx, |doc, cx| doc.replace(*program, cx))
-                            .ok();
-                    }
-                    ProgramUpdate::Decompiled(batch) => {
-                        document.update(cx, |doc, cx| doc.fill(batch, cx)).ok();
-                    }
-                }
+                document.update(cx, |doc, cx| doc.fill(batch, cx)).ok();
             }
             document.update(cx, |doc, cx| doc.finish_stream(cx)).ok();
             if let Some(StreamOutcome::Lost(why)) = updates.outcome() {
-                eprintln!("decompiling: {why}");
-                this.update(cx, |this, cx| this.mark_lost(cx)).ok();
+                let why = Self::describe_loss(why);
+                this.update(cx, |this, cx| this.mark_lost(why, cx)).ok();
             }
         })
         .detach();
         steer
     }
 
+    /// Starts `edit` and resolves with what became of it; the edit finishes even if the task is dropped.
     pub fn edit(
         &mut self,
         edit: Edit,
         document: Entity<Document>,
         cx: &mut Context<Self>,
-    ) -> Result<(), SharedString> {
-        let mut session = match mem::replace(&mut self.state, SessionState::Gone) {
+    ) -> Task<EditOutcome> {
+        let mut session = match mem::replace(&mut self.state, SessionState::Closed) {
             SessionState::Idle(session) => session,
             state => {
                 self.state = state;
-                return Err(match &self.status {
-                    SessionStatus::Editing(_) => "An edit is already in progress.".into(),
-                    SessionStatus::Failed(why) => why.clone(),
-                    SessionStatus::Ready | SessionStatus::Edited(_) => {
-                        "Engine session is not available for edits.".into()
-                    }
-                });
+                // ponytail: one edit at a time, later ones are turned away; queue them here if that grates.
+                let why = self.unavailable().unwrap_or_else(|| BUSY.into());
+                return Task::ready(Err(why));
             }
         };
         self.status = SessionStatus::Editing(Self::describe_pending(&edit));
         self.state = SessionState::Editing {
             stopper: session.stopper(),
-            lost: false,
+            lost: None,
         };
         cx.notify();
 
@@ -129,27 +141,33 @@ impl SessionController {
             let changes = session.edit(&edit);
             (session, edit, changes)
         });
-        cx.spawn(async move |this, cx| {
+        let finished = cx.spawn(async move |this, cx| {
             let (session, edit, changes) = made.await;
             this.update(cx, |this, cx| {
                 this.finish_edit(session, &edit, changes, &document, cx)
             })
-            .ok();
+            .unwrap_or_else(|_| Err(CLOSED.into()))
+        });
+        let mut finished = Unabandoned(Some(finished));
+        cx.spawn(async move |_, _| {
+            let edit = finished.0.as_mut().expect("held until dropped");
+            edit.await
         })
-        .detach();
-        Ok(())
     }
 
-    fn mark_lost(&mut self, cx: &mut Context<Self>) {
+    fn mark_lost(&mut self, why: SharedString, cx: &mut Context<Self>) {
         match &mut self.state {
-            SessionState::Idle(_) => {
-                self.state = SessionState::Gone;
-                self.status = SessionStatus::Failed(SESSION_LOST.into());
-                cx.notify();
-            }
-            SessionState::Editing { lost, .. } => *lost = true,
-            SessionState::Gone => {}
+            SessionState::Idle(_) => self.lose(why, cx),
+            SessionState::Editing { lost, .. } => *lost = Some(why),
+            SessionState::Lost(_) | SessionState::Closed => {}
         }
+    }
+
+    fn lose(&mut self, why: SharedString, cx: &mut Context<Self>) {
+        self.state = SessionState::Lost(why.clone());
+        self.status = SessionStatus::Failed(why.clone());
+        cx.emit(SessionLost(why));
+        cx.notify();
     }
 
     fn finish_edit(
@@ -159,38 +177,36 @@ impl SessionController {
         changes: Result<Changes, EditError>,
         document: &WeakEntity<Document>,
         cx: &mut Context<Self>,
-    ) {
-        let SessionState::Editing { lost, .. } = self.state else {
-            return;
+    ) -> EditOutcome {
+        let SessionState::Editing { lost, .. } = &mut self.state else {
+            return Err(CLOSED.into());
         };
-        let summary = changes.map(|changes| {
-            document
+        let mut lost = lost.take();
+        let said = match changes {
+            Ok(changes) => Ok(document
                 .update(cx, |doc, cx| {
-                    let summary = Self::describe_result(edit, &changes, doc.program());
+                    let said = Self::describe_result(edit, &changes, doc.program());
                     doc.apply(&changes, cx);
-                    summary
+                    said
                 })
-                .unwrap_or_default()
-        });
-        (self.state, self.status) = match summary {
-            _ if lost => (
-                SessionState::Gone,
-                SessionStatus::Failed(SESSION_LOST.into()),
-            ),
-            Ok(lines) => (SessionState::Idle(session), SessionStatus::Edited(lines)),
-            Err(EditError::Refused(why)) => (
-                SessionState::Idle(session),
-                SessionStatus::Failed(why.into()),
-            ),
-            Err(error) => {
-                eprintln!("editing: {error}");
-                (
-                    SessionState::Gone,
-                    SessionStatus::Failed(SESSION_LOST.into()),
-                )
+                .unwrap_or_default()),
+            Err(EditError::Refused(why)) => Err(SharedString::from(why)),
+            Err(EditError::Lost(error)) => {
+                let why = lost.get_or_insert(Self::describe_loss(&error));
+                Err(why.clone())
             }
         };
+        if let Some(why) = lost {
+            self.lose(why, cx);
+            return said.map(|_| ());
+        }
+        self.state = SessionState::Idle(session);
+        self.status = match &said {
+            Ok(lines) => SessionStatus::Edited(lines.clone()),
+            Err(why) => SessionStatus::Failed(why.clone()),
+        };
         cx.notify();
+        said.map(|_| ())
     }
 
     fn function_name(program: &Program, entry: Address) -> &str {
@@ -198,6 +214,10 @@ impl SessionController {
             .functions
             .binary_search_by_key(&entry, |function| function.entry)
             .map_or("", |ix| &program.functions[ix].name)
+    }
+
+    fn describe_loss(why: &io::Error) -> SharedString {
+        format!("Engine session lost: {why}. Reopen the binary to edit it.").into()
     }
 
     fn describe_pending(edit: &Edit) -> SharedString {
@@ -252,11 +272,202 @@ impl Drop for SessionController {
     }
 }
 
+impl EventEmitter<SessionLost> for SessionController {}
+
 #[cfg(test)]
 mod tests {
-    use reve_model::{Address, Changes, Decompilation, Edit, Function, FunctionChange, Program};
+    use std::io;
 
-    use super::SessionController;
+    use gpui_kit::{AppContext as _, Entity, Task, TestAppContext};
+    use reve_model::{
+        Address, Changes, Decompilation, Edit, EditError, Function, FunctionChange, Program,
+        StreamOutcome,
+    };
+
+    use super::{EditOutcome, SessionController, SessionLost, SessionState, SessionStatus};
+    use crate::state::Document;
+    use crate::state::testing::{self, FakeSession, FakeStream};
+
+    const LOST: &str = "Engine session lost: worker exited. Reopen the binary to edit it.";
+
+    const BOOKMARK: Edit = Edit::Bookmark {
+        address: Address(0x1004),
+        on: true,
+    };
+
+    fn rename(name: &str) -> Edit {
+        Edit::Rename {
+            entry: Address(0x1010),
+            name: name.into(),
+        }
+    }
+
+    fn open(cx: &mut TestAppContext, session: Box<FakeSession>) -> Entity<Document> {
+        testing::open_editable(cx, testing::demo_program(), session)
+    }
+
+    type EditTask = Task<EditOutcome>;
+
+    fn request(cx: &mut TestAppContext, document: &Entity<Document>, edit: Edit) -> EditTask {
+        let session = cx.read(|cx| document.read(cx).session().clone());
+        let document = document.clone();
+        session.update(cx, |session, cx| session.edit(edit, document, cx))
+    }
+
+    async fn outcome(_: &mut TestAppContext, requested: EditTask) -> Result<(), String> {
+        requested.await.map_err(|why| why.to_string())
+    }
+
+    fn status(cx: &TestAppContext, document: &Entity<Document>) -> (bool, String) {
+        cx.read(|cx| {
+            let session = document.read(cx).session().read(cx);
+            let said = match session.status() {
+                SessionStatus::Ready => "ready".to_owned(),
+                SessionStatus::Editing(doing) => format!("editing: {doing}"),
+                SessionStatus::Edited(lines) => format!("edited: {}", lines.join("; ")),
+                SessionStatus::Failed(why) => format!("failed: {why}"),
+            };
+            (matches!(session.state, SessionState::Idle(_)), said)
+        })
+    }
+
+    fn worker_exited() -> io::Error {
+        io::Error::other("worker exited")
+    }
+
+    #[gpui::test]
+    async fn an_edit_that_succeeds_changes_the_document(cx: &mut TestAppContext) {
+        let document = open(cx, FakeSession::new(Vec::new()));
+
+        let saved = request(cx, &document, BOOKMARK);
+        assert_eq!(
+            status(cx, &document),
+            (false, "editing: Saving bookmark".into())
+        );
+        assert_eq!(outcome(cx, saved).await, Ok(()));
+
+        assert!(cx.read(|cx| document.read(cx).is_bookmarked(Address(0x1004))));
+        assert_eq!(
+            status(cx, &document),
+            (true, "edited: Bookmarked 00001004".into())
+        );
+    }
+
+    #[gpui::test]
+    async fn a_refused_edit_says_why_and_leaves_the_session_usable(cx: &mut TestAppContext) {
+        let refusal = || EditError::Refused("Function names cannot contain whitespace.".into());
+        let document = open(cx, FakeSession::new(vec![Err(refusal())]));
+
+        let renamed = request(cx, &document, rename("two words"));
+        assert_eq!(outcome(cx, renamed).await, Err(refusal().to_string()));
+        assert_eq!(
+            cx.read(|cx| document.read(cx).label(Address(0x1010))),
+            "helper"
+        );
+        assert_eq!(
+            status(cx, &document),
+            (
+                true,
+                "failed: Function names cannot contain whitespace.".into()
+            )
+        );
+
+        let renamed = request(cx, &document, rename("parse"));
+        assert_eq!(outcome(cx, renamed).await, Ok(()));
+        assert_eq!(
+            cx.read(|cx| document.read(cx).label(Address(0x1010))),
+            "parse"
+        );
+    }
+
+    #[gpui::test]
+    async fn an_edit_that_loses_the_session_fails_and_ends_editing(cx: &mut TestAppContext) {
+        let broken = EditError::Lost(worker_exited());
+        let document = open(cx, FakeSession::new(vec![Err(broken)]));
+        let session = cx.read(|cx| document.read(cx).session().clone());
+        let mut lost = cx.events(&session);
+
+        let saved = request(cx, &document, BOOKMARK);
+        assert_eq!(outcome(cx, saved).await, Err(LOST.to_owned()));
+        assert_eq!(status(cx, &document), (false, format!("failed: {LOST}")));
+        assert_eq!(lost.try_recv().ok(), Some(SessionLost(LOST.into())));
+
+        let again = request(cx, &document, BOOKMARK);
+        assert_eq!(outcome(cx, again).await, Err(LOST.to_owned()));
+        assert!(lost.try_recv().is_err(), "the loss is announced once");
+    }
+
+    #[gpui::test]
+    async fn a_lost_stream_ends_editing_and_says_why(cx: &mut TestAppContext) {
+        let stream = FakeStream::new(Vec::new(), StreamOutcome::Lost(worker_exited()));
+        let document = cx.update(|cx| {
+            let session = FakeSession::new(Vec::new());
+            let session = cx.new(|_| SessionController::new(Some(session)));
+            cx.new(|cx| Document::new(testing::demo_program(), session, Some(stream), cx))
+        });
+        let session = cx.read(|cx| document.read(cx).session().clone());
+        let mut lost = cx.events(&session);
+
+        cx.run_until_parked();
+        assert_eq!(lost.try_recv().ok(), Some(SessionLost(LOST.into())));
+        assert_eq!(status(cx, &document), (false, format!("failed: {LOST}")));
+
+        let saved = request(cx, &document, BOOKMARK);
+        assert_eq!(outcome(cx, saved).await, Err(LOST.to_owned()));
+    }
+
+    #[gpui::test]
+    async fn a_session_lost_while_editing_keeps_the_edit_and_ends_editing(cx: &mut TestAppContext) {
+        let document = open(cx, FakeSession::new(Vec::new()));
+
+        let session = cx.read(|cx| document.read(cx).session().clone());
+        let mut lost = cx.events(&session);
+
+        let saved = request(cx, &document, BOOKMARK);
+        session.update(cx, |session, cx| session.mark_lost(LOST.into(), cx));
+        assert!(lost.try_recv().is_err(), "not while the edit is running");
+        assert_eq!(outcome(cx, saved).await, Ok(()));
+
+        assert!(cx.read(|cx| document.read(cx).is_bookmarked(Address(0x1004))));
+        assert_eq!(status(cx, &document), (false, format!("failed: {LOST}")));
+        assert_eq!(lost.try_recv().ok(), Some(SessionLost(LOST.into())));
+    }
+
+    #[gpui::test]
+    fn an_edit_nobody_waits_for_still_finishes(cx: &mut TestAppContext) {
+        let document = open(cx, FakeSession::new(Vec::new()));
+
+        drop(request(cx, &document, BOOKMARK));
+        cx.run_until_parked();
+
+        assert!(cx.read(|cx| document.read(cx).is_bookmarked(Address(0x1004))));
+        assert_eq!(
+            status(cx, &document),
+            (true, "edited: Bookmarked 00001004".into())
+        );
+    }
+
+    #[gpui::test]
+    async fn an_edit_requested_during_another_is_turned_away(cx: &mut TestAppContext) {
+        let fake = FakeSession::new(Vec::new());
+        let asked = fake.asked();
+        let document = open(cx, fake);
+
+        let renamed = request(cx, &document, rename("parse"));
+        let saved = request(cx, &document, BOOKMARK);
+        assert_eq!(
+            outcome(cx, saved).await,
+            Err("An edit is already in progress.".to_owned())
+        );
+        assert_eq!(outcome(cx, renamed).await, Ok(()));
+
+        assert_eq!(*asked.lock().unwrap(), [rename("parse")]);
+        assert!(!cx.read(|cx| document.read(cx).is_bookmarked(Address(0x1004))));
+        assert_eq!(
+            status(cx, &document),
+            (true, "edited: Renamed helper to parse".into())
+        );
+    }
 
     #[test]
     fn renames_report_both_names_and_redecompiled_count() {
@@ -272,9 +483,7 @@ mod tests {
         };
         let program = Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions: vec![function("main", 0x1000), function("FUN_00001010", 0x1010)],
             bookmarks: Vec::new(),
             references: reve_model::References::default(),
@@ -285,7 +494,10 @@ mod tests {
         let change = |name: &str, entry| FunctionChange {
             entry: Address(entry),
             name: name.into(),
-            decompilation: Some(Decompilation::default()),
+            decompilation: Some(Decompilation::Succeeded {
+                signature: String::new(),
+                lines: Vec::new(),
+            }),
         };
         let changes = Changes {
             functions: vec![change("parse", 0x1010), change("main", 0x1000)],

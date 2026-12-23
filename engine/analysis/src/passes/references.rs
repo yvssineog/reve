@@ -100,9 +100,10 @@ impl<'a> ReferenceCollector<'a> {
         if let Some(first_seg) = self.elf.segments.first()
             && first_seg.slice(first_seg.vaddr, 4) == Some(b"\x7fELF")
             && func_entries.contains(&self.elf.entry_point)
+            && let Some(e_entry_field) = first_seg.vaddr.checked_add(0x18)
         {
             out.push(Reference {
-                from: Site::Memory(Address(first_seg.vaddr + 0x18)),
+                from: Site::Memory(Address(e_entry_field)),
                 operand: 0,
                 to: self.elf.entry_point,
                 kind: ReferenceKind::Data,
@@ -117,17 +118,13 @@ impl<'a> ReferenceCollector<'a> {
                 continue;
             }
             let align_pad = ((8 - (sec.vaddr % 8)) % 8) as usize;
-            if align_pad >= sec.data.len() {
+            if align_pad >= sec.data.len() || sec.vaddr.checked_add(sec.data.len() as u64).is_none()
+            {
                 continue;
             }
             let aligned_vaddr = sec.vaddr + align_pad as u64;
             for (idx, chunk) in sec.data[align_pad..].as_chunks::<8>().0.iter().enumerate() {
-                let raw = u64::from_le_bytes(*chunk);
-                let target = if self.elf.base != 0 && raw != 0 && raw < self.elf.base {
-                    raw.wrapping_add(self.elf.base)
-                } else {
-                    raw
-                };
+                let target = u64::from_le_bytes(*chunk);
                 if func_entries.contains(&Address(target)) {
                     out.push(Reference {
                         from: Site::Memory(Address(aligned_vaddr + (idx as u64) * 8)),
@@ -157,5 +154,75 @@ impl<'a> ReferenceCollector<'a> {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elf::{MemorySegment, Section};
+
+    const ENTRY: Address = Address(0x1000);
+
+    fn data_and_entry_refs(elf: &ElfImage) -> Vec<Reference> {
+        let mut refs = Vec::new();
+        ReferenceCollector::new(elf)
+            .collect_data_and_entry_refs(&BTreeSet::from([ENTRY]), &mut refs);
+        refs
+    }
+
+    fn data_section(vaddr: u64, words: usize) -> Section {
+        Section {
+            name: ".data".into(),
+            vaddr,
+            size: (words * 8) as u64,
+            entsize: 0,
+            exec: false,
+            write: true,
+            data: ENTRY.0.to_le_bytes().repeat(words),
+        }
+    }
+
+    #[test]
+    fn header_at_the_top_of_the_address_space_yields_no_header_reference() {
+        let elf = ElfImage {
+            entry_point: ENTRY,
+            segments: vec![MemorySegment {
+                vaddr: u64::MAX - 7,
+                mem_size: 8,
+                data: b"\x7fELF\0\0\0\0".to_vec(),
+                read: true,
+                write: false,
+                exec: false,
+            }],
+            ..Default::default()
+        };
+        let refs = data_and_entry_refs(&elf);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].from, Site::EntryPoint);
+    }
+
+    #[test]
+    fn sections_that_wrap_the_address_space_are_skipped() {
+        for vaddr in [u64::MAX - 3, u64::MAX - 15] {
+            let elf = ElfImage {
+                sections: vec![data_section(vaddr, 3)],
+                ..Default::default()
+            };
+            assert!(data_and_entry_refs(&elf).is_empty(), "{vaddr:#x}");
+        }
+    }
+
+    #[test]
+    fn pointers_in_data_sections_become_data_references() {
+        let elf = ElfImage {
+            sections: vec![data_section(0x4000, 2)],
+            ..Default::default()
+        };
+        let froms: Vec<Site> = data_and_entry_refs(&elf).iter().map(|r| r.from).collect();
+        assert_eq!(
+            froms,
+            [Site::Memory(Address(0x4000)), Site::Memory(Address(0x4008))]
+        );
     }
 }

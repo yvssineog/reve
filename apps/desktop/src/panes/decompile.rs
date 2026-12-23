@@ -1,13 +1,15 @@
 use std::ops::Range;
 
+use gpui_kit::base::actions::Confirm;
+use gpui_kit::component::input::Copy;
 use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use reve_model::{Address, Decompilation, DecompilationStatus, TokenKind};
+use reve_model::{Address, Decompilation, TokenKind};
 
+use crate::app::actions::GoToListing;
 use crate::app::theme::ThemeColors;
-use crate::panes::{GUTTER, PaneChrome, ROW_HEIGHT};
-use crate::state::Document;
+use crate::panes::{self, GUTTER, ROW_HEIGHT, Step};
+use crate::state::{Document, DocumentEvent};
 
 #[derive(Debug, PartialEq)]
 struct DecompileLine {
@@ -47,75 +49,122 @@ impl DecompileLine {
 
 pub struct DecompilePane {
     document: Entity<Document>,
+    focus: FocusHandle,
     entry: Address,
     address: Address,
-    edits: usize,
     name: SharedString,
     code: Result<Vec<DecompileLine>, SharedString>,
+    /// The line the keys are on. Several lines can hold the cursor's instruction, or none.
+    line: usize,
     waiting: bool,
     scroll: UniformListScrollHandle,
-    _sync: Subscription,
+    _events: Subscription,
 }
 
 impl DecompilePane {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
-        let sync = cx.observe(&document, |this, _, cx| this.sync(cx));
+        let events = cx.subscribe(&document, Self::on_document_event);
         let doc = document.read(cx);
         let function = doc.function();
         let waiting = function.decompilation.is_none() && doc.decompiling();
-        Self {
+        let mut this = Self {
             entry: function.entry,
             address: doc.address(),
-            edits: doc.edits(),
             name: function.name.clone().into(),
             code: Self::build_lines(function.decompilation.as_ref(), waiting),
+            line: 0,
             waiting,
             document,
+            focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
-            _sync: sync,
-        }
+            _events: events,
+        };
+        this.show_cursor();
+        this
     }
 
     pub fn name(&self) -> SharedString {
         self.name.clone()
     }
 
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let doc = self.document.read(cx);
-        let (function, address, edits) = (doc.function(), doc.address(), doc.edits());
-        let moved = function.entry != self.entry;
+    /// The whole function, or why there is none.
+    pub fn text(&self) -> Result<String, SharedString> {
+        let lines = self.code.as_deref().map_err(SharedString::clone)?;
+        let lines: Vec<_> = lines.iter().map(|line| line.text.as_ref()).collect();
+        Ok(lines.join("\n"))
+    }
+
+    fn on_document_event(
+        &mut self,
+        document: Entity<Document>,
+        event: &DocumentEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = document.read(cx);
+        let function = doc.function();
         let waiting = function.decompilation.is_none() && doc.decompiling();
-        let arrived = self.waiting && !waiting;
-        if !moved && address == self.address && edits == self.edits && !arrived {
-            return;
-        }
-        if moved || edits != self.edits || arrived {
-            (self.entry, self.edits, self.waiting) = (function.entry, edits, waiting);
+        let moved = function.entry != self.entry;
+        let reload = match event {
+            DocumentEvent::CursorMoved(_) => moved,
+            DocumentEvent::FunctionsRenamed => true,
+            DocumentEvent::DecompilationsFilled if self.waiting && !waiting => true,
+            DocumentEvent::DecompilationsFilled | DocumentEvent::AnnotationsChanged => return,
+        };
+        if reload {
+            (self.entry, self.waiting) = (function.entry, waiting);
             self.name = function.name.clone().into();
             self.code = Self::build_lines(function.decompilation.as_ref(), waiting);
         }
         if moved {
+            self.line = 0;
             self.scroll
                 .0
                 .borrow()
                 .base_handle
                 .set_offset(Point::default());
         }
-        self.address = address;
-        let lines = self.code.as_deref().unwrap_or_default();
-        if let Some(ix) = lines.iter().position(|line| line.contains(address)) {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-        }
+        self.address = doc.address();
+        self.show_cursor();
         cx.notify();
     }
 
-    fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_cursor(&mut self) {
+        let lines = self.code.as_deref().unwrap_or_default();
+        let holds = |line: &DecompileLine| line.contains(self.address);
+        let held = if lines.get(self.line).is_some_and(holds) {
+            Some(self.line)
+        } else {
+            lines.iter().position(holds)
+        };
+        if let Some(ix) = held {
+            self.line = ix;
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn step(&mut self, step: &Step, _: &mut Window, cx: &mut Context<Self>) {
+        let count = self.code.as_ref().map_or(0, Vec::len);
+        if let Some(ix) = step.target(Some(self.line), count, &self.scroll, ROW_HEIGHT) {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            self.pick(ix, cx);
+        }
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let lines = self.code.as_deref().unwrap_or_default();
+        if let Some(line) = lines.get(self.line) {
+            let text = line.text.trim().to_owned();
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.line = ix;
+        cx.notify();
         let lines = self.code.as_deref().unwrap_or_default();
         if let Some(address) = lines.get(ix).and_then(|line| line.target(self.address)) {
             self.document.update(cx, |doc, cx| doc.move_to(address, cx));
         }
-        let focus = self.document.read(cx).focus_handle();
-        window.focus(&focus, cx);
     }
 
     fn token_hue(kind: TokenKind, colors: &ThemeColors) -> Option<Hsla> {
@@ -143,9 +192,12 @@ impl DecompilePane {
                 "No decompilation.".into()
             });
         };
+        let lines = match decompilation {
+            Decompilation::Succeeded { lines, .. } => lines,
+            Decompilation::Failed(why) => return Err(why.clone().into()),
+        };
         let is_blank =
             |line: &reve_model::Line| line.tokens.iter().all(|t| t.text.trim().is_empty());
-        let lines = &decompilation.lines;
         let start = lines
             .iter()
             .position(|line| !is_blank(line))
@@ -155,39 +207,22 @@ impl DecompilePane {
             .rposition(|line| !is_blank(line))
             .map_or(start, |end| end + 1);
         let lines = &lines[start..end];
-        let diagnostic = |fallback: &str| {
-            decompilation
-                .error_message
-                .as_deref()
-                .unwrap_or(fallback)
-                .to_owned()
-                .into()
-        };
-        match decompilation.status {
-            DecompilationStatus::Succeeded if !lines.is_empty() => {
-                Ok(lines.iter().map(DecompileLine::from_model).collect())
-            }
-            DecompilationStatus::Failed => Err(diagnostic("Could not decompile this function.")),
-            DecompilationStatus::TimedOut => Err(diagnostic("Decompilation timed out.")),
-            DecompilationStatus::NotAttempted => Err("Not decompiled.".into()),
-            _ => Err("No decompilation.".into()),
+        if lines.is_empty() {
+            return Err("No decompilation.".into());
         }
+        Ok(lines.iter().map(DecompileLine::from_model).collect())
     }
-}
 
-impl Render for DecompilePane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_code(&self, cx: &Context<Self>) -> AnyElement {
         let lines = match &self.code {
             Ok(lines) => lines,
             Err(why) => {
-                return PaneChrome::note(why.clone(), cx)
-                    .size_full()
-                    .into_any_element();
+                return panes::note(why.clone(), cx).into_any_element();
             }
         };
         let longest = (0..lines.len()).max_by_key(|&ix| lines[ix].text.len());
 
-        PaneChrome::monospace(cx)
+        panes::monospace(cx)
             .size_full()
             .whitespace_nowrap()
             .text_color(ThemeColors::of(cx).fg)
@@ -195,35 +230,32 @@ impl Render for DecompilePane {
                 uniform_list(
                     "decompile",
                     lines.len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
+                    cx.processor(|this, range: Range<usize>, window, cx| {
+                        let focused = this.focus.is_focused(window);
                         let colors = ThemeColors::of(cx);
                         let lines = this.code.as_deref().unwrap_or_default();
                         range
                             .map(|ix| {
                                 let line = &lines[ix];
                                 let spans = line.spans.iter().filter_map(|(span, kind)| {
-                                    Some((span.clone(), Self::token_hue(*kind, &colors)?.into()))
+                                    Some((
+                                        span.clone(),
+                                        panes::ink(Self::token_hue(*kind, &colors)?),
+                                    ))
                                 });
                                 let text =
                                     StyledText::new(line.text.clone()).with_highlights(spans);
-                                div()
-                                    .id(ix)
-                                    .h(ROW_HEIGHT)
-                                    .w_full()
-                                    .px(GUTTER)
-                                    .when(!line.addresses.is_empty(), |row| {
-                                        PaneChrome::pressable(
-                                            row,
-                                            line.contains(this.address),
-                                            &colors,
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.pick(ix, window, cx)
-                                            }),
-                                        )
-                                    })
+                                let marked = if focused {
+                                    ix == this.line
+                                } else {
+                                    line.contains(this.address)
+                                };
+                                let row = div().id(ix).h(ROW_HEIGHT).w_full().px(GUTTER);
+                                panes::pressable(row, marked, &colors)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| this.pick(ix, cx)),
+                                    )
                                     .child(text)
                                     .into_any_element()
                             })
@@ -242,12 +274,38 @@ impl Render for DecompilePane {
     }
 }
 
+impl Focusable for DecompilePane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for DecompilePane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .key_context(panes::CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::step))
+            .on_action(|_: &Confirm, window, cx| {
+                window.dispatch_action(GoToListing.boxed_clone(), cx);
+            })
+            .child(self.render_code(cx))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui_kit::SharedString;
-    use reve_model::{Address, Decompilation, DecompilationStatus, Token, TokenKind};
+    use gpui_kit::{AppContext as _, Focusable as _, SharedString, TestAppContext, WindowOptions};
+    use reve_model::{
+        Address, Changes, Decompilation, FunctionChange, StreamOutcome, Token, TokenKind,
+    };
 
     use super::{DecompileLine, DecompilePane};
+    use crate::panes;
+    use crate::state::testing::{self, FakeStream};
+    use crate::state::{Document, SessionController};
 
     fn line(tokens: &[(&str, TokenKind)]) -> reve_model::Line {
         reve_model::Line {
@@ -262,35 +320,25 @@ mod tests {
         }
     }
 
-    fn decompilation(
-        status: DecompilationStatus,
-        lines: &[&str],
-        error_message: Option<&str>,
-    ) -> Decompilation {
-        Decompilation {
-            status,
+    fn succeeded(lines: &[&str]) -> Decompilation {
+        Decompilation::Succeeded {
+            signature: String::new(),
             lines: lines
                 .iter()
                 .map(|text| line(&[(text, TokenKind::Plain)]))
                 .collect(),
-            error_message: error_message.map(Into::into),
-            ..Decompilation::default()
         }
     }
 
     #[test]
-    fn statuses_map_to_code_or_reason() {
-        let mapped = |status, lines: &[&str], error_message| {
-            DecompilePane::build_lines(Some(&decompilation(status, lines, error_message)), false)
+    fn decompilations_map_to_code_or_reason() {
+        let mapped = |decompilation: Decompilation| {
+            DecompilePane::build_lines(Some(&decompilation), false)
                 .map(|lines| lines.into_iter().map(|line| line.text).collect::<Vec<_>>())
         };
         let reason = |text: &str| Err(SharedString::from(text.to_owned()));
         assert_eq!(
-            mapped(
-                DecompilationStatus::Succeeded,
-                &["", "", "int f(void)", "{", "", "}", " ", ""],
-                None
-            ),
+            mapped(succeeded(&["", "", "int f(void)", "{", "", "}", " ", ""])),
             Ok(vec![
                 "int f(void)".into(),
                 "{".into(),
@@ -299,12 +347,8 @@ mod tests {
             ]),
         );
         assert_eq!(
-            mapped(DecompilationStatus::Failed, &[], Some("Low-level Error")),
+            mapped(Decompilation::Failed("Low-level Error".into())),
             reason("Low-level Error"),
-        );
-        assert_eq!(
-            mapped(DecompilationStatus::TimedOut, &[], None),
-            reason("Decompilation timed out."),
         );
         assert_eq!(
             DecompilePane::build_lines(None, false).map(|_| vec![]),
@@ -315,7 +359,7 @@ mod tests {
             reason("Decompiling…"),
         );
         assert_eq!(
-            mapped(DecompilationStatus::Succeeded, &[" ", "", " "], None),
+            mapped(succeeded(&[" ", "", " "])),
             reason("No decompilation."),
         );
     }
@@ -351,6 +395,102 @@ mod tests {
                 (8..9, TokenKind::Plain),
                 (9..10, TokenKind::Parameter),
             ]
+        );
+    }
+
+    fn shown(cx: &TestAppContext, pane: &gpui_kit::Entity<DecompilePane>) -> (String, String) {
+        cx.read(|cx| {
+            let pane = pane.read(cx);
+            let code = match &pane.code {
+                Ok(lines) => lines.iter().map(|line| &*line.text).collect(),
+                Err(why) => why.to_string(),
+            };
+            (pane.name().to_string(), code)
+        })
+    }
+
+    #[gpui::test]
+    fn the_pane_shows_what_the_stream_fills_and_what_it_never_reaches(cx: &mut TestAppContext) {
+        let stream = FakeStream::new(
+            vec![vec![(
+                Address(0x1000),
+                testing::decompiled("int main(void)"),
+            )]],
+            StreamOutcome::Whole,
+        );
+        let document = cx.update(|cx| {
+            let session = cx.new(|_| SessionController::new(None));
+            cx.new(|cx| Document::new(testing::demo_program(), session, Some(stream), cx))
+        });
+        let pane = cx.update(|cx| cx.new(|cx| DecompilePane::new(document.clone(), cx)));
+        assert_eq!(shown(cx, &pane), ("main".into(), "Decompiling…".into()));
+
+        cx.run_until_parked();
+        assert_eq!(shown(cx, &pane), ("main".into(), "int main(void)".into()));
+
+        document.update(cx, |doc, cx| doc.go_to(Address(0x1010), cx));
+        assert_eq!(
+            shown(cx, &pane),
+            ("helper".into(), "No decompilation.".into())
+        );
+    }
+
+    #[gpui::test]
+    fn keys_step_over_every_line_and_take_the_cursor_along(cx: &mut TestAppContext) {
+        let text = ["int main(void)", "  a();", "  b();", "  a();", "}"];
+        let mut code = succeeded(&text);
+        if let Decompilation::Succeeded { lines, .. } = &mut code {
+            for (ix, address) in [(1, 0x1004), (2, 0x1000), (3, 0x1004)] {
+                lines[ix].addresses = vec![Address(address)];
+            }
+        }
+        let mut program = testing::demo_program();
+        program.functions[0].decompilation = Some(code);
+        let document = testing::open(cx, program);
+        let (window, pane) = cx
+            .update(|cx| {
+                gpui_kit::init(cx);
+                panes::init(cx);
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    let pane = cx.new(|cx| DecompilePane::new(document.clone(), cx));
+                    window.focus(&pane.focus_handle(cx), cx);
+                    pane
+                })
+            })
+            .unwrap();
+        let after = |cx: &mut TestAppContext, keys: &str| {
+            cx.simulate_keystrokes(window, keys);
+            cx.read(|cx| (pane.read(cx).line, document.read(cx).address().0))
+        };
+
+        assert_eq!(after(cx, "k"), (1, 0x1004), "opens on the cursor's line");
+        assert_eq!(after(cx, "k"), (0, 0x1004), "a line without code");
+        assert_eq!(after(cx, "j j"), (2, 0x1000));
+        assert_eq!(after(cx, "j"), (3, 0x1004), "not back on the first a()");
+        assert_eq!(after(cx, "j down"), (4, 0x1004), "the last");
+        assert_eq!(after(cx, "pageup"), (0, 0x1004));
+
+        document.update(cx, |doc, cx| doc.move_to(Address(0x1000), cx));
+        assert_eq!(after(cx, "k"), (1, 0x1004), "from the cursor's line");
+    }
+
+    #[gpui::test]
+    fn a_rename_reloads_the_name_and_code(cx: &mut TestAppContext) {
+        let document = testing::open(cx, testing::demo_program());
+        let pane = cx.update(|cx| cx.new(|cx| DecompilePane::new(document.clone(), cx)));
+
+        let rename = Changes {
+            functions: vec![FunctionChange {
+                entry: Address(0x1000),
+                name: "start".into(),
+                decompilation: Some(testing::decompiled("void start(void)")),
+            }],
+            ..Changes::default()
+        };
+        document.update(cx, |doc, cx| doc.apply(&rename, cx));
+        assert_eq!(
+            shown(cx, &pane),
+            ("start".into(), "void start(void)".into())
         );
     }
 }

@@ -34,6 +34,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # build.rs only compiles the C++ decompiler worker when the SLEIGH sources are present.
+      - if: runner.os != 'Windows'
+        uses: actions/cache@v6
+        with:
+          path: .tools/sleigh
+          key: sleigh-${{ runner.os }}-${{ hashFiles('scripts/bootstrap.py') }}
+      - if: runner.os != 'Windows'
+        run: python3 scripts/bootstrap.py
       - if: runner.os == 'Linux'
         run: cargo fmt --all --check
       - run: bunx nx affected -t lint test --exclude=tag:web

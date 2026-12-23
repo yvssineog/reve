@@ -1,13 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use iced_x86::{
-    Code, Decoder, DecoderOptions, FlowControl, Instruction as IcedInstruction, Mnemonic,
-};
+use iced_x86::{Code, Decoder, DecoderOptions, FlowControl, Instruction as IcedInstruction};
 use reve_model::Address;
 
 use crate::{
     elf::{ElfImage, MemorySegment},
-    passes::in_ranges,
+    passes::{decoded_function::DecodedFunction, in_ranges},
 };
 
 struct DecodeState {
@@ -58,32 +56,51 @@ impl<'a> FunctionDecoder<'a> {
         }
     }
 
+    /// `cases` are switch targets to decode as well as what direct branches reach.
     pub(crate) fn decode(
         &self,
         seg: &MemorySegment,
         entry: u64,
         bound_end: u64,
         has_known_size: bool,
-    ) -> Vec<IcedInstruction> {
+        cases: &BTreeSet<u64>,
+    ) -> DecodedFunction {
         if entry >= bound_end {
-            return Vec::new();
+            return DecodedFunction::default();
         }
         let start_off = usize::try_from(entry.saturating_sub(seg.vaddr)).unwrap_or(seg.data.len());
         let end_off = usize::try_from(bound_end.saturating_sub(seg.vaddr))
             .unwrap_or(seg.data.len())
             .min(seg.data.len());
         if start_off >= end_off {
-            return Vec::new();
+            return DecodedFunction::default();
         }
 
         let mut state = DecodeState::new(entry, bound_end);
         if has_known_size {
             self.decode_sized_body(&seg.data[start_off..end_off], &mut state);
         } else {
-            self.decode_unsized_body(seg, end_off, &mut state);
+            self.decode_unsized_body(seg, end_off, cases, &mut state);
+        }
+        for &case in cases {
+            if self.is_unowned_cold(&state, case) {
+                state.queue_cold(case);
+            }
         }
         self.decode_cold_blocks(&mut state);
-        state.by_addr.into_values().collect()
+        DecodedFunction::new(state.by_addr.into_values().collect(), entry, bound_end)
+    }
+
+    pub(crate) fn falls_through(&self, instr: &IcedInstruction) -> bool {
+        match instr.flow_control() {
+            FlowControl::Call => !self.noreturn.contains(&Address(instr.near_branch_target())),
+            FlowControl::Return
+            | FlowControl::UnconditionalBranch
+            | FlowControl::IndirectBranch
+            | FlowControl::Exception
+            | FlowControl::Interrupt => false,
+            _ => true,
+        }
     }
 
     fn is_unowned_cold(&self, state: &DecodeState, target: u64) -> bool {
@@ -95,7 +112,6 @@ impl<'a> FunctionDecoder<'a> {
     }
 
     fn decode_sized_body(&self, bytes: &[u8], state: &mut DecodeState) {
-        let mut hot = Vec::new();
         let mut decoder = Decoder::with_ip(64, bytes, state.entry, DecoderOptions::NONE);
         while decoder.can_decode() {
             let instr = decoder.decode();
@@ -111,31 +127,20 @@ impl<'a> FunctionDecoder<'a> {
                     state.queue_cold(target);
                 }
             }
-            hot.push(instr);
-        }
-
-        while hot
-            .last()
-            .is_some_and(|i| matches!(i.mnemonic(), Mnemonic::Nop | Mnemonic::Int3))
-            && hot.len() > 1
-            && matches!(
-                hot[hot.len() - 2].flow_control(),
-                FlowControl::Return
-                    | FlowControl::UnconditionalBranch
-                    | FlowControl::IndirectBranch
-                    | FlowControl::Exception
-            )
-        {
-            hot.pop();
-        }
-        for instr in hot {
             state.by_addr.insert(instr.ip(), instr);
         }
     }
 
-    fn decode_unsized_body(&self, seg: &MemorySegment, end_off: usize, state: &mut DecodeState) {
+    fn decode_unsized_body(
+        &self,
+        seg: &MemorySegment,
+        end_off: usize,
+        cases: &BTreeSet<u64>,
+        state: &mut DecodeState,
+    ) {
         let mut work = VecDeque::from([state.entry]);
-        let mut queued = BTreeSet::from([state.entry]);
+        work.extend(cases.range(state.entry..state.bound_end));
+        let mut queued: BTreeSet<u64> = work.iter().copied().collect();
 
         while let Some(block_ip) = work.pop_front() {
             let Some(off) =
@@ -201,8 +206,10 @@ impl<'a> FunctionDecoder<'a> {
             else {
                 continue;
             };
-            let mut decoder =
-                Decoder::with_ip(64, &cold_seg.data[off..], cold_ip, DecoderOptions::NONE);
+            let Some(bytes) = cold_seg.data.get(off..) else {
+                continue;
+            };
+            let mut decoder = Decoder::with_ip(64, bytes, cold_ip, DecoderOptions::NONE);
             while decoder.can_decode() {
                 let instr = decoder.decode();
                 let ip = instr.ip();
@@ -239,5 +246,32 @@ impl<'a> FunctionDecoder<'a> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_branch_past_the_file_bytes_decodes_nothing() {
+        let elf = ElfImage {
+            segments: vec![MemorySegment {
+                vaddr: 0x1000,
+                mem_size: 0x2000,
+                data: vec![0xe9, 0xfb, 0x0f, 0x00, 0x00],
+                read: true,
+                write: false,
+                exec: true,
+            }],
+            ..Default::default()
+        };
+        let (entries, noreturn) = (BTreeSet::new(), BTreeSet::new());
+        let decoder = FunctionDecoder::new(&elf, &entries, &[], &noreturn);
+
+        let decoded = decoder.decode(&elf.segments[0], 0x1000, 0x1005, true, &BTreeSet::new());
+
+        assert_eq!(decoded.instructions().len(), 1);
+        assert_eq!(decoded.instructions()[0].near_branch_target(), 0x2000);
     }
 }

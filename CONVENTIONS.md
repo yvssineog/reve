@@ -13,8 +13,9 @@
 
 ## Object-Oriented Design
 
-- **One primary object per file**: Name the file after its primary struct/class (`demangler.rs`, `edits.rs`, `picker.rs`).
+- **One primary object per file**: Name the file after its primary struct/class (`edits.rs`, `picker.rs`), or after the job when the module is stateless (`demangler.rs`).
 - **Encapsulate state in objects**: Avoid procedural free functions with long argument lists; zero `#[allow(clippy::too_many_arguments)]`.
+- **Stateless code is module functions**: A struct with no fields is not an object. Write plain functions in a module named for the job (`demangler::demangle`), not a unit struct used as a namespace.
 - **Private fields by default**: Only pure value/DTO structs in `engine/model` expose public fields.
 - **Single inherent `impl` block**: Keep all inherent methods of a type in one `impl` block in the same file.
 - **Minimal crate facades**: `lib.rs` only declares modules and re-exports the public API. Keep internal modules private or `pub(crate)`.

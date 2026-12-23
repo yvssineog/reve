@@ -1,11 +1,14 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
-use iced_x86::{FlowControl, Instruction as IcedInstruction, Mnemonic, OpKind, Register};
+use iced_x86::{
+    FlowControl, Instruction as IcedInstruction, InstructionInfoFactory, Mnemonic, OpAccess,
+    OpKind, Register,
+};
 
 use crate::{
     elf::ElfImage,
-    passes::strings::StringScanner,
-    x86::registers::{gpr_index, immediate_i64, stack_slot},
+    passes::{decoded_function::DecodedFunction, stack_frame::StackFrame, strings::StringScanner},
+    x86::registers::{gpr_index, immediate_i64},
 };
 
 const MAX_CONST_VALUES: usize = 8;
@@ -90,7 +93,7 @@ impl ConstSet {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct RegisterState {
     regs: [Option<ConstSet>; 16],
-    stack: BTreeMap<(bool, i64), ConstSet>,
+    stack: StackFrame,
 }
 
 impl RegisterState {
@@ -148,25 +151,7 @@ impl RegisterState {
                 _ => {}
             }
         }
-        let keys: Vec<(bool, i64)> = self.stack.keys().copied().collect();
-        for key in keys {
-            match incoming.stack.get(&key) {
-                Some(inc) => {
-                    let cur = self.stack.get_mut(&key).unwrap();
-                    if cur.join(inc) {
-                        changed = true;
-                    }
-                    if !cur.is_known() {
-                        self.stack.remove(&key);
-                    }
-                }
-                None => {
-                    self.stack.remove(&key);
-                    changed = true;
-                }
-            }
-        }
-        changed
+        self.stack.join(&incoming.stack) || changed
     }
 }
 
@@ -180,6 +165,7 @@ pub(crate) struct PropagationResult {
 pub(crate) struct ConstantPropagator<'a> {
     elf: &'a ElfImage,
     string_cache: HashMap<u64, Option<String>>,
+    instruction_info: InstructionInfoFactory,
 }
 
 impl<'a> ConstantPropagator<'a> {
@@ -187,10 +173,12 @@ impl<'a> ConstantPropagator<'a> {
         Self {
             elf,
             string_cache: HashMap::new(),
+            instruction_info: InstructionInfoFactory::new(),
         }
     }
 
-    pub(crate) fn run(&mut self, decoded: &[IcedInstruction]) -> PropagationResult {
+    pub(crate) fn run(&mut self, function: &DecodedFunction) -> PropagationResult {
+        let decoded = function.instructions();
         if decoded.is_empty() {
             return PropagationResult::default();
         }
@@ -200,18 +188,24 @@ impl<'a> ConstantPropagator<'a> {
             .enumerate()
             .map(|(i, insn)| (insn.ip(), i))
             .collect();
-        let block_starts = Self::build_block_starts(decoded, &addr_to_idx);
+        let block_starts = Self::build_block_starts(function, &addr_to_idx);
         let num_blocks = block_starts.len() - 1;
         let idx_to_block: HashMap<usize, usize> = block_starts[..num_blocks]
             .iter()
             .enumerate()
             .map(|(b, &start)| (start, b))
             .collect();
+        let Some(&entry_block) = idx_to_block.get(&function.entry_index()) else {
+            return PropagationResult::default();
+        };
 
         let mut entry_states: Vec<Option<RegisterState>> = vec![None; num_blocks];
         let mut visits: Vec<u8> = vec![0; num_blocks];
-        let mut work = VecDeque::from([0usize]);
-        entry_states[0] = Some(RegisterState::default());
+        let mut work = VecDeque::from([entry_block]);
+        entry_states[entry_block] = Some(RegisterState {
+            stack: StackFrame::at_entry(),
+            ..Default::default()
+        });
 
         let mut out = PropagationResult::default();
         while let Some(block_id) = work.pop_front() {
@@ -230,9 +224,11 @@ impl<'a> ConstantPropagator<'a> {
                     out.indirect_branch_states.insert(insn.ip(), state.clone());
                 }
                 self.step_instruction(insn, &mut state, &mut out);
+                state.stack.step(insn);
             }
 
             let last = &decoded[end - 1];
+            let falls_through = function.runs_into_next(end - 1);
             let mut enqueue = |target_idx: usize, st: &RegisterState| {
                 let Some(&succ) = idx_to_block.get(&target_idx) else {
                     return;
@@ -255,7 +251,7 @@ impl<'a> ConstantPropagator<'a> {
                     if let Some(&t) = addr_to_idx.get(&last.near_branch_target()) {
                         enqueue(t, &state);
                     }
-                    if end < decoded.len() {
+                    if falls_through {
                         enqueue(end, &state);
                     }
                 }
@@ -269,7 +265,7 @@ impl<'a> ConstantPropagator<'a> {
                 | FlowControl::Exception
                 | FlowControl::Interrupt => {}
                 _ => {
-                    if end < decoded.len() {
+                    if falls_through {
                         enqueue(end, &state);
                     }
                 }
@@ -282,12 +278,19 @@ impl<'a> ConstantPropagator<'a> {
     }
 
     fn build_block_starts(
-        decoded: &[IcedInstruction],
+        function: &DecodedFunction,
         addr_to_idx: &HashMap<u64, usize>,
     ) -> Vec<usize> {
+        let decoded = function.instructions();
         let mut is_leader = vec![false; decoded.len()];
         is_leader[0] = true;
+        if let Some(entry) = is_leader.get_mut(function.entry_index()) {
+            *entry = true;
+        }
         for (i, insn) in decoded.iter().enumerate() {
+            if i + 1 < decoded.len() && !function.runs_into_next(i) {
+                is_leader[i + 1] = true;
+            }
             match insn.flow_control() {
                 FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
                     if let Some(&t) = addr_to_idx.get(&insn.near_branch_target()) {
@@ -361,10 +364,6 @@ impl<'a> ConstantPropagator<'a> {
         }
 
         let op_count = insn.op_count();
-        if op_count == 0 {
-            return;
-        }
-
         match mnem {
             Mnemonic::Mov if op_count == 2 => {
                 let src_val = self.eval_source(insn, 1, state);
@@ -384,12 +383,10 @@ impl<'a> ConstantPropagator<'a> {
                         }
                     }
                     OpKind::Memory => {
-                        if let Some(slot) = stack_slot(insn) {
-                            if let Some(vals) = src_val {
-                                state.stack.insert(slot, vals);
-                            } else {
-                                state.stack.remove(&slot);
-                            }
+                        if let Some(offset) = state.stack.offset(insn) {
+                            state
+                                .stack
+                                .store(offset, insn.memory_size().size(), src_val);
                         } else if insn.op1_kind() == OpKind::Register
                             && let Some(vals) = &src_val
                         {
@@ -485,23 +482,21 @@ impl<'a> ConstantPropagator<'a> {
             }
             Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Nop | Mnemonic::Prefetcht0 => {}
             _ => {
-                match insn.op0_kind() {
-                    OpKind::Register => state.clear_reg(insn.op0_register()),
-                    OpKind::Memory => {
-                        if let Some(slot) = stack_slot(insn) {
-                            state.stack.remove(&slot);
-                        }
-                    }
-                    _ => {}
+                if insn.op0_kind() == OpKind::Memory
+                    && let Some(offset) = state.stack.offset(insn)
+                {
+                    state.stack.store(offset, insn.memory_size().size(), None);
                 }
-                if matches!(
-                    mnem,
-                    Mnemonic::Mul | Mnemonic::Imul | Mnemonic::Div | Mnemonic::Idiv
-                ) {
-                    state.clear_reg(Register::RAX);
-                    state.clear_reg(Register::RDX);
-                } else if mnem == Mnemonic::Cdq || mnem == Mnemonic::Cqo {
-                    state.clear_reg(Register::RDX);
+                for used in self.instruction_info.info(insn).used_registers() {
+                    if matches!(
+                        used.access(),
+                        OpAccess::Write
+                            | OpAccess::CondWrite
+                            | OpAccess::ReadWrite
+                            | OpAccess::ReadCondWrite
+                    ) {
+                        state.clear_reg(used.register());
+                    }
                 }
             }
         }
@@ -525,8 +520,8 @@ impl<'a> ConstantPropagator<'a> {
             | OpKind::Immediate32to64 => Some(ConstSet::single(insn.immediate(op_idx))),
             OpKind::Register => state.get_reg(insn.op_register(op_idx)).cloned(),
             OpKind::Memory => {
-                if let Some(slot) = stack_slot(insn) {
-                    return state.stack.get(&slot).cloned();
+                if let Some(offset) = state.stack.offset(insn) {
+                    return state.stack.load(offset).cloned();
                 }
                 if insn.memory_base() == Register::RIP {
                     let target = insn.ip_rel_memory_address();
@@ -565,8 +560,74 @@ impl<'a> ConstantPropagator<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use iced_x86::{Decoder, DecoderOptions};
+
     use super::*;
+    use crate::elf::MemorySegment;
+
+    /// Targets of the computed calls in `code`, which loads the address 0x4000 with
+    /// `mov eax, 0x4000`.
+    pub(crate) fn computed_call_targets(code: &[u8]) -> Vec<u64> {
+        const BASE: u64 = 0x1000;
+        let elf = ElfImage {
+            segments: vec![MemorySegment {
+                vaddr: BASE,
+                mem_size: 0x4000,
+                data: vec![0xcc; 0x4000],
+                read: true,
+                write: false,
+                exec: true,
+            }],
+            ..Default::default()
+        };
+        let instructions = Decoder::with_ip(64, code, BASE, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        let function = DecodedFunction::new(instructions, BASE, BASE + code.len() as u64);
+        ConstantPropagator::new(&elf)
+            .run(&function)
+            .computed_calls
+            .into_iter()
+            .map(|(_, target)| target)
+            .collect()
+    }
+
+    #[test]
+    fn a_register_an_instruction_writes_without_naming_it_loses_its_constant() {
+        let cases: [(&str, &[u8]); 4] = [
+            (
+                "mov eax, 0x4000; cpuid; call rax",
+                &[0xb8, 0x00, 0x40, 0x00, 0x00, 0x0f, 0xa2, 0xff, 0xd0],
+            ),
+            (
+                "mov eax, 0x4000; xchg rcx, rax; call rax",
+                &[0xb8, 0x00, 0x40, 0x00, 0x00, 0x48, 0x87, 0xc1, 0xff, 0xd0],
+            ),
+            (
+                "mov eax, 0x4000; xadd rcx, rax; call rax",
+                &[
+                    0xb8, 0x00, 0x40, 0x00, 0x00, 0x48, 0x0f, 0xc1, 0xc1, 0xff, 0xd0,
+                ],
+            ),
+            (
+                "mov edi, 0x4000; rep stosq; call rdi",
+                &[0xbf, 0x00, 0x40, 0x00, 0x00, 0xf3, 0x48, 0xab, 0xff, 0xd7],
+            ),
+        ];
+        for (name, code) in cases {
+            assert_eq!(computed_call_targets(code), [0u64; 0], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_two_operand_multiply_leaves_rax_alone() {
+        // mov eax, 0x4000; imul rcx, rdx; call rax
+        let code = [
+            0xb8, 0x00, 0x40, 0x00, 0x00, 0x48, 0x0f, 0xaf, 0xca, 0xff, 0xd0,
+        ];
+        assert_eq!(computed_call_targets(&code), [0x4000]);
+    }
 
     #[test]
     fn const_set_joins_multiple_values_up_to_cap() {

@@ -6,15 +6,25 @@ use reve_model::{
 };
 
 use crate::{
-    elf::{DiscoveredFunction, ELF_FORMAT_NAME, ElfError, ElfImage, X86_64_ARCH_ID},
+    elf::{DiscoveredFunction, ElfError, ElfImage, MemorySegment, X86_64_ARCH_ID},
     passes::{
-        constants::ConstantPropagator, control_flow::FunctionDecoder,
-        discovery::FunctionDiscoverer, in_ranges, merge_ranges, references::ReferenceCollector,
-        signatures::SignatureAnalyzer, start::StartResolver, strings::StringScanner,
+        constants::{ConstantPropagator, PropagationResult},
+        control_flow::FunctionDecoder,
+        decoded_function::DecodedFunction,
+        discovery::FunctionDiscoverer,
+        in_ranges, merge_ranges, ownership,
+        references::ReferenceCollector,
+        signatures::SignatureAnalyzer,
+        sized_ranges,
+        start::StartResolver,
+        strings::StringScanner,
         switches::SwitchAnalyzer,
     },
     x86::formatter::InstructionFormatter,
 };
+
+/// Bounds the decoding of nested switches, each level of which takes one more round.
+const MAX_SWITCH_ROUNDS: usize = 16;
 
 struct FunctionAnalyzer<'a> {
     elf: &'a ElfImage,
@@ -63,28 +73,30 @@ impl<'a> FunctionAnalyzer<'a> {
         }
         .min(seg.end());
 
-        let decoded = self
-            .decoder
-            .decode(seg, discovered.entry.0, bound_end, discovered.size > 0);
-        let prop = ConstantPropagator::new(self.elf).run(&decoded);
-        let switch_refs = self
-            .switches
-            .recover(&decoded, &prop.indirect_branch_states);
-        let (plate, signature) = self.signatures.build(&discovered, &decoded, is_noreturn);
+        // A PLT stub ends at its jump; the lazy-binding tail after it is not part of the thunk.
+        let has_known_size = discovered.size > 0 && !discovered.is_thunk;
+        let (mut decoded, prop, switch_refs) =
+            self.decode_with_switches(seg, discovered.entry.0, bound_end, has_known_size);
+        decoded.drop_padding(switch_refs.iter().map(|case| case.to.0), |insn| {
+            self.decoder.falls_through(insn)
+        });
+        let (plate, signature) = self
+            .signatures
+            .build(&discovered, decoded.body(), is_noreturn);
 
         let mut formatter = InstructionFormatter::new();
-        let mut instructions = Vec::with_capacity(decoded.len());
+        let mut instructions = Vec::with_capacity(decoded.instructions().len());
         let mut refs = Vec::new();
         let mut body_size = 0u64;
 
-        for instr in decoded {
+        for instr in decoded.instructions() {
             let addr = instr.ip();
             let len = instr.len();
             body_size += len as u64;
             let raw_bytes = self.elf.read_bytes(addr, len).unwrap_or(&[]).to_vec();
-            let (mnemonic, operands) = formatter.format(&instr);
+            let (mnemonic, operands) = formatter.format(instr);
 
-            let instr_refs = self.references.collect_instruction(&instr);
+            let instr_refs = self.references.collect_instruction(instr);
             let mut previews = Vec::new();
             for r in &instr_refs {
                 if !r.kind.is_call()
@@ -126,18 +138,12 @@ impl<'a> FunctionAnalyzer<'a> {
         }
         refs.extend(switch_refs);
 
-        let size = if discovered.size > 0 && body_size <= discovered.size {
-            discovered.size
-        } else {
-            body_size
-        };
-
         (
             Function {
                 name: discovered.name,
                 namespace: discovered.namespace,
                 entry: discovered.entry,
-                size,
+                size: body_size,
                 instructions,
                 plate,
                 signature: Some(signature),
@@ -145,6 +151,37 @@ impl<'a> FunctionAnalyzer<'a> {
             },
             refs,
         )
+    }
+
+    /// Decodes again from the switch cases no direct branch reaches until every case is decoded.
+    fn decode_with_switches(
+        &self,
+        seg: &MemorySegment,
+        entry: u64,
+        bound_end: u64,
+        has_known_size: bool,
+    ) -> (DecodedFunction, PropagationResult, Vec<Reference>) {
+        let mut missing_cases = BTreeSet::new();
+        let mut rounds = 0..MAX_SWITCH_ROUNDS;
+        loop {
+            let decoded =
+                self.decoder
+                    .decode(seg, entry, bound_end, has_known_size, &missing_cases);
+            let prop = ConstantPropagator::new(self.elf).run(&decoded);
+            let switch_refs = self
+                .switches
+                .recover(&decoded, &prop.indirect_branch_states);
+            let known = missing_cases.len();
+            missing_cases.extend(
+                switch_refs
+                    .iter()
+                    .map(|reference| reference.to.0)
+                    .filter(|&case| !decoded.contains(case)),
+            );
+            if missing_cases.len() == known || rounds.next().is_none() {
+                return (decoded, prop, switch_refs);
+            }
+        }
     }
 }
 
@@ -163,15 +200,11 @@ impl BinaryAnalyzer {
 
     pub fn analyze_image(elf: &ElfImage) -> Program {
         let (functions, noreturn) = FunctionDiscoverer::new(elf).discover();
-        let sized_ranges: Vec<(u64, u64)> = functions
-            .values()
-            .filter(|f| f.size > 0)
-            .map(|f| (f.entry.0, f.entry.0.saturating_add(f.size)))
-            .collect();
+        let sized_ranges = sized_ranges(functions.values());
         let func_entries: BTreeSet<Address> = functions.keys().copied().collect();
         let sorted_entries: Vec<Address> = functions.keys().copied().collect();
         let func_list: Vec<DiscoveredFunction> = functions.into_values().collect();
-        let start = Self::resolve_start(elf, &func_list);
+        let start = Self::resolve_start(elf, &func_list, &func_entries);
 
         let worker = FunctionAnalyzer {
             elf,
@@ -182,7 +215,7 @@ impl BinaryAnalyzer {
             strings: StringScanner::new(elf),
         };
 
-        let results: Vec<(Function, Vec<Reference>)> = func_list
+        let mut results: Vec<(Function, Vec<Reference>)> = func_list
             .into_par_iter()
             .enumerate()
             .map(|(idx, discovered)| {
@@ -194,6 +227,7 @@ impl BinaryAnalyzer {
                 )
             })
             .collect();
+        ownership::settle(&mut results);
 
         let mut model_functions = Vec::with_capacity(results.len());
         let mut all_refs = Vec::new();
@@ -223,19 +257,21 @@ impl BinaryAnalyzer {
 
         Program {
             name: elf.name.clone(),
-            format: ELF_FORMAT_NAME.into(),
             architecture: X86_64_ARCH_ID.into(),
-            address_size_bits: 64,
             functions: model_functions,
             bookmarks: Vec::new(),
-            references: References::new(all_refs, Vec::new()),
+            references: References::new(all_refs),
             imports: elf.imports.clone(),
             start,
             sha256: elf.sha256,
         }
     }
 
-    fn resolve_start(elf: &ElfImage, functions: &[DiscoveredFunction]) -> Option<Address> {
+    fn resolve_start(
+        elf: &ElfImage,
+        functions: &[DiscoveredFunction],
+        func_entries: &BTreeSet<Address>,
+    ) -> Option<Address> {
         let mut global_names: Vec<(&str, Address)> = Vec::new();
         for f in functions {
             if f.namespace.is_empty() {
@@ -243,15 +279,462 @@ impl BinaryAnalyzer {
             }
         }
         for sym in &elf.symbols {
-            if sym
-                .demangled
-                .as_ref()
-                .is_none_or(|d| d.namespace.is_empty())
+            if func_entries.contains(&sym.address)
+                && sym
+                    .demangled
+                    .as_ref()
+                    .is_none_or(|d| d.namespace.is_empty())
             {
                 global_names.push((sym.raw_name.as_str(), sym.address));
             }
         }
         global_names.push(("entry", elf.entry_point));
         StartResolver::resolve(global_names, elf.lowest_executable(), elf.lowest_loaded())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reve_model::CallingConvention;
+
+    use super::*;
+    use crate::{elf::Symbol, symbols::Demangler};
+
+    /// An executable segment of `int3` with `chunks` of code placed at their addresses.
+    fn code_segment(vaddr: u64, len: usize, chunks: &[(u64, &[u8])]) -> MemorySegment {
+        let mut data = vec![0xcc; len];
+        for &(at, bytes) in chunks {
+            let offset = (at - vaddr) as usize;
+            data[offset..offset + bytes.len()].copy_from_slice(bytes);
+        }
+        MemorySegment {
+            vaddr,
+            mem_size: len as u64,
+            data,
+            read: true,
+            write: false,
+            exec: true,
+        }
+    }
+
+    fn targets(program: &Program, from: u64, kind: ReferenceKind) -> Vec<u64> {
+        program
+            .references
+            .from(Address(from))
+            .filter(|reference| reference.kind == kind)
+            .map(|reference| reference.to.0)
+            .collect()
+    }
+
+    fn function_symbol(name: &str, address: u64, size: u64) -> Symbol {
+        Symbol {
+            address: Address(address),
+            size,
+            raw_name: name.into(),
+            demangled: None,
+            is_function: true,
+            is_dynamic: false,
+        }
+    }
+
+    #[test]
+    fn constants_propagate_from_the_entry_when_a_cold_block_sits_below_it() {
+        // A `ret` far below the entry, then a `nop` that runs straight into it.
+        for (cold, cold_code, js_rel32) in [
+            (0x1000, 0xc3, [0xf1, 0xef, 0xff, 0xff]),
+            (0x1fff, 0x90, [0xf0, 0xff, 0xff, 0xff]),
+        ] {
+            // lea rax, [rip + 0xff9]; test edi, edi; js cold; call rax; ret
+            let mut body = vec![
+                0x48, 0x8d, 0x05, 0xf9, 0x0f, 0x00, 0x00, 0x85, 0xff, 0x0f, 0x88,
+            ];
+            body.extend(js_rel32);
+            body.extend([0xff, 0xd0, 0xc3]);
+            let elf = ElfImage {
+                segments: vec![code_segment(
+                    0x1000,
+                    0x2001,
+                    &[(cold, &[cold_code]), (0x2000, &body), (0x3000, &[0xc3])],
+                )],
+                symbols: vec![
+                    function_symbol("f", 0x2000, 0x12),
+                    function_symbol("g", 0x3000, 1),
+                ],
+                ..Default::default()
+            };
+
+            let program = BinaryAnalyzer::analyze_image(&elf);
+
+            assert_eq!(
+                targets(&program, 0x200f, ReferenceKind::ComputedCall),
+                [0x3000],
+                "cold block at {cold:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn constants_do_not_fall_through_from_the_body_into_a_cold_block() {
+        let elf = ElfImage {
+            segments: vec![code_segment(
+                0x1000,
+                0x3003,
+                &[
+                    // lea rbx, [rip + 0x1009]; test edi, edi; js 0x4000; lea rbx, [rip + 0x100a];
+                    // call 0x3000
+                    (
+                        0x2000,
+                        &[
+                            0x48, 0x8d, 0x1d, 0x09, 0x10, 0x00, 0x00, 0x85, 0xff, 0x0f, 0x88, 0xf1,
+                            0x1f, 0x00, 0x00, 0x48, 0x8d, 0x1d, 0x0a, 0x10, 0x00, 0x00, 0xe8, 0xe5,
+                            0x0f, 0x00, 0x00,
+                        ],
+                    ),
+                    (0x3000, &[0xc3]),
+                    (0x3010, &[0xc3]),
+                    (0x3020, &[0xc3]),
+                    // call rbx; ret
+                    (0x4000, &[0xff, 0xd3, 0xc3]),
+                ],
+            )],
+            symbols: vec![
+                function_symbol("f", 0x2000, 0x1b),
+                function_symbol("h", 0x3000, 1),
+                function_symbol("taken", 0x3010, 1),
+                function_symbol("not_taken", 0x3020, 1),
+            ],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        assert_eq!(
+            targets(&program, 0x4000, ReferenceKind::ComputedCall),
+            [0x3010]
+        );
+    }
+
+    #[test]
+    fn calling_convention_is_read_from_the_entry_not_a_cold_block_below_it() {
+        let mut method = function_symbol("_ZN1A3fooEv", 0x2000, 0xb);
+        method.demangled = Demangler::demangle(&method.raw_name);
+        let elf = ElfImage {
+            segments: vec![code_segment(
+                0x1000,
+                0x100b,
+                &[
+                    // mov edi, 1; ret
+                    (0x1000, &[0xbf, 0x01, 0x00, 0x00, 0x00, 0xc3]),
+                    // mov eax, [rdi]; test eax, eax; js 0x1000; ret
+                    (
+                        0x2000,
+                        &[
+                            0x8b, 0x07, 0x85, 0xc0, 0x0f, 0x88, 0xf6, 0xef, 0xff, 0xff, 0xc3,
+                        ],
+                    ),
+                ],
+            )],
+            symbols: vec![method],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        let signature = program.functions[0].signature.as_ref().unwrap();
+        assert_eq!(signature.convention, Some(CallingConvention::Thiscall));
+    }
+
+    #[test]
+    fn switch_targets_are_bounded_by_the_body_not_by_a_far_cold_block() {
+        let table = [0x2010u64, 0x2018, 0x1800, 0]
+            .map(u64::to_le_bytes)
+            .concat();
+        let elf = ElfImage {
+            segments: vec![
+                code_segment(
+                    0x1000,
+                    0x1019,
+                    &[
+                        (0x1000, &[0xc3]),
+                        (0x1800, &[0xc3]),
+                        // test edi, edi; js 0x1000; jmp [rax*8 + 0x5000]; nop; ret
+                        (
+                            0x2000,
+                            &[
+                                0x85, 0xff, 0x0f, 0x88, 0xf8, 0xef, 0xff, 0xff, 0xff, 0x24, 0xc5,
+                                0x00, 0x50, 0x00, 0x00, 0x90, 0xc3,
+                            ],
+                        ),
+                        (0x2018, &[0xc3]),
+                    ],
+                ),
+                MemorySegment {
+                    vaddr: 0x5000,
+                    mem_size: table.len() as u64,
+                    data: table,
+                    read: true,
+                    write: false,
+                    exec: false,
+                },
+            ],
+            symbols: vec![
+                function_symbol("g", 0x1800, 1),
+                function_symbol("f", 0x2000, 0x19),
+            ],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        assert_eq!(
+            targets(&program, 0x2008, ReferenceKind::ComputedJump),
+            [0x2010, 0x2018]
+        );
+    }
+
+    #[test]
+    fn jump_table_cases_of_an_unsized_function_are_decoded() {
+        let tables = [0x200cu64, 0x200d, 0x201b, 0x3000, 0x2019, 0x201a]
+            .map(u64::to_le_bytes)
+            .concat();
+        let elf = ElfImage {
+            segments: vec![
+                code_segment(
+                    0x2000,
+                    0x1001,
+                    &[
+                        (
+                            0x2000,
+                            &[
+                                // cmp edi, 3; ja 0x201c; jmp [rdi*8 + 0x5000]
+                                0x83, 0xff, 0x03, 0x77, 0x17, 0xff, 0x24, 0xfd, 0x00, 0x50, 0x00,
+                                0x00, //
+                                // case 0: ret
+                                0xc3, //
+                                // case 1: cmp esi, 1; ja 0x201c; jmp [rsi*8 + 0x5020]; ret; ret
+                                0x83, 0xfe, 0x01, 0x77, 0x0a, 0xff, 0x24, 0xf5, 0x20, 0x50, 0x00,
+                                0x00, 0xc3, 0xc3, //
+                                // case 2: ret; default: ret
+                                0xc3, 0xc3,
+                            ],
+                        ),
+                        (0x3000, &[0xc3]),
+                    ],
+                ),
+                MemorySegment {
+                    vaddr: 0x5000,
+                    mem_size: tables.len() as u64,
+                    data: tables,
+                    read: true,
+                    write: false,
+                    exec: false,
+                },
+            ],
+            symbols: vec![
+                function_symbol("f", 0x2000, 0),
+                function_symbol("g", 0x3000, 1),
+            ],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        assert_eq!(
+            targets(&program, 0x2005, ReferenceKind::ComputedJump),
+            [0x200c, 0x200d, 0x201b, 0x3000]
+        );
+        assert_eq!(
+            targets(&program, 0x2012, ReferenceKind::ComputedJump),
+            [0x2019, 0x201a]
+        );
+        let addresses: Vec<u64> = program.functions[0]
+            .instructions
+            .iter()
+            .map(|instruction| instruction.address.0)
+            .collect();
+        assert_eq!(
+            addresses,
+            [
+                0x2000, 0x2003, 0x2005, 0x200c, 0x200d, 0x2010, 0x2012, 0x2019, 0x201a, 0x201b,
+                0x201c
+            ]
+        );
+    }
+
+    #[test]
+    fn jump_table_case_in_an_unowned_cold_block_is_decoded() {
+        let table = [0x200cu64, 0x1000].map(u64::to_le_bytes).concat();
+        let elf = ElfImage {
+            segments: vec![
+                code_segment(
+                    0x1000,
+                    0x100d,
+                    &[
+                        (0x1000, &[0xc3]),
+                        // cmp edi, 1; ja 0x200c; jmp [rdi*8 + 0x5000]; ret
+                        (
+                            0x2000,
+                            &[
+                                0x83, 0xff, 0x01, 0x77, 0x07, 0xff, 0x24, 0xfd, 0x00, 0x50, 0x00,
+                                0x00, 0xc3,
+                            ],
+                        ),
+                    ],
+                ),
+                MemorySegment {
+                    vaddr: 0x5000,
+                    mem_size: table.len() as u64,
+                    data: table,
+                    read: true,
+                    write: false,
+                    exec: false,
+                },
+            ],
+            symbols: vec![function_symbol("f", 0x2000, 0xd)],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        assert_eq!(
+            targets(&program, 0x2005, ReferenceKind::ComputedJump),
+            [0x1000, 0x200c]
+        );
+    }
+
+    #[test]
+    fn a_cold_block_two_functions_share_belongs_to_the_nearest_entry_below_it() {
+        let elf = ElfImage {
+            segments: vec![code_segment(
+                0x1000,
+                0x2006,
+                &[
+                    // je 0x1010; ret, then the shared block: call 0x3000; ret
+                    (0x1000, &[0x74, 0x0e, 0xc3]),
+                    (0x1010, &[0xe8, 0xeb, 0x1f, 0x00, 0x00, 0xc3]),
+                    // jmp 0x1010
+                    (0x2000, &[0xe9, 0x0b, 0xf0, 0xff, 0xff]),
+                    (0x3000, &[0xc3]),
+                ],
+            )],
+            symbols: vec![
+                function_symbol("near", 0x1000, 0),
+                function_symbol("far", 0x2000, 5),
+                function_symbol("callee", 0x3000, 1),
+            ],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        let bodies: Vec<(&str, u64, usize)> = program
+            .functions
+            .iter()
+            .map(|f| (f.name.as_str(), f.size, f.instructions.len()))
+            .collect();
+        assert_eq!(bodies, [("near", 9, 4), ("far", 5, 1), ("callee", 1, 1)]);
+        assert_eq!(program.references.to(Address(0x3000)).len(), 1);
+    }
+
+    #[test]
+    fn padding_nothing_runs_into_is_not_part_of_a_function() {
+        let elf = ElfImage {
+            segments: vec![code_segment(
+                0x1000,
+                0x10,
+                &[(
+                    0x1000,
+                    // je 0x1006; nop; ret; nop; int3; (0x1006) nop; ret; nop
+                    &[0x74, 0x04, 0x90, 0xc3, 0x90, 0xcc, 0x90, 0xc3, 0x90],
+                )],
+            )],
+            symbols: vec![function_symbol("f", 0x1000, 9)],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        let addresses: Vec<u64> = program.functions[0]
+            .instructions
+            .iter()
+            .map(|instruction| instruction.address.0)
+            .collect();
+        assert_eq!(addresses, [0x1000, 0x1002, 0x1003, 0x1006, 0x1007]);
+        assert_eq!(program.functions[0].size, 6);
+    }
+
+    #[test]
+    fn data_object_named_start_does_not_win_over_the_start_function() {
+        let segment = |vaddr: u64, data: Vec<u8>, exec: bool| MemorySegment {
+            vaddr,
+            mem_size: data.len() as u64,
+            data,
+            read: true,
+            write: !exec,
+            exec,
+        };
+        let elf = ElfImage {
+            entry_point: Address(0x1000),
+            segments: vec![
+                segment(0x1000, vec![0xc3], true),
+                segment(0x3000, vec![0; 8], false),
+            ],
+            symbols: vec![
+                function_symbol("_start", 0x1000, 1),
+                Symbol {
+                    is_function: false,
+                    ..function_symbol("start", 0x3000, 8)
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            BinaryAnalyzer::analyze_image(&elf).start,
+            Some(Address(0x1000))
+        );
+    }
+
+    #[test]
+    fn branch_into_a_sized_function_after_a_nested_symbol_is_not_claimed() {
+        let mut code = vec![0x90; 0x10c];
+        code[0x17] = 0xc3;
+        code[0x3f] = 0xc3;
+        // call 0x1020; jz 0x1030; ret
+        code[0x100..].copy_from_slice(&[
+            0xe8, 0x1b, 0xff, 0xff, 0xff, 0x0f, 0x84, 0x25, 0xff, 0xff, 0xff, 0xc3,
+        ]);
+        let elf = ElfImage {
+            segments: vec![MemorySegment {
+                vaddr: 0x1000,
+                mem_size: code.len() as u64,
+                data: code,
+                read: true,
+                write: false,
+                exec: true,
+            }],
+            symbols: vec![
+                function_symbol("outer", 0x1000, 0x40),
+                function_symbol("inner", 0x1010, 8),
+                function_symbol("other", 0x1100, 12),
+            ],
+            ..Default::default()
+        };
+
+        let program = BinaryAnalyzer::analyze_image(&elf);
+
+        let other = program
+            .functions
+            .iter()
+            .find(|f| f.name == "other")
+            .unwrap();
+        let addresses: Vec<u64> = other.instructions.iter().map(|i| i.address.0).collect();
+        assert_eq!(addresses, [0x1100, 0x1105, 0x110b]);
+        let callee = program
+            .functions
+            .iter()
+            .find(|f| f.entry == Address(0x1020))
+            .unwrap();
+        assert_eq!(callee.instructions.len(), 0x20);
     }
 }

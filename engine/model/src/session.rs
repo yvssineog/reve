@@ -6,18 +6,12 @@ use std::{
     },
 };
 
-use crate::{Address, Changes, Decompilation, Edit, EditError, Program};
+use crate::{Address, Changes, Decompilation, Edit, EditError};
 
 #[derive(Debug)]
 pub enum StreamOutcome {
     Whole,
     Lost(io::Error),
-}
-
-#[derive(Debug)]
-pub enum ProgramUpdate {
-    Program(Box<Program>),
-    Decompiled(Vec<(Address, Decompilation)>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -48,7 +42,7 @@ pub trait Stopper: Send + Sync {
 }
 
 pub trait ProgramStream: Send {
-    fn next_update(&mut self) -> Option<ProgramUpdate>;
+    fn next_update(&mut self) -> Option<Vec<(Address, Decompilation)>>;
     fn steer(&self) -> Arc<dyn Steer>;
     fn outcome(&self) -> Option<&StreamOutcome>;
 }

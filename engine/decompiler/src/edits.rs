@@ -7,6 +7,29 @@ use std::{
 use reve_model::{Address, Program};
 use serde::{Deserialize, Serialize};
 
+const VERSION: u32 = 1;
+
+#[derive(Deserialize)]
+struct Header {
+    #[serde(default)]
+    version: u32,
+}
+
+#[derive(Serialize)]
+struct Versioned<'a> {
+    version: u32,
+    #[serde(flatten)]
+    edits: &'a EditStore,
+}
+
+#[derive(Debug)]
+pub(crate) enum LoadError {
+    Unreadable(io::Error),
+    Unparseable(serde_json::Error),
+    /// Written by a later release, whose format this one cannot be trusted to rewrite.
+    Newer(u32),
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 pub(crate) struct EditStore {
     #[serde(default)]
@@ -18,18 +41,29 @@ pub(crate) struct EditStore {
 }
 
 impl EditStore {
-    pub(crate) fn load(path: &Path) -> Self {
-        let Ok(raw) = fs::read_to_string(path) else {
-            return Self::default();
+    /// Empty only when no file exists: any other failure is the caller's to keep from being overwritten.
+    pub(crate) fn load(path: &Path) -> Result<Self, LoadError> {
+        let raw = match fs::read(path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(LoadError::Unreadable(err)),
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let header: Header = serde_json::from_slice(&raw).map_err(LoadError::Unparseable)?;
+        if header.version > VERSION {
+            return Err(LoadError::Newer(header.version));
+        }
+        serde_json::from_slice(&raw).map_err(LoadError::Unparseable)
     }
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self)
+        let versioned = Versioned {
+            version: VERSION,
+            edits: self,
+        };
+        let json = serde_json::to_string_pretty(&versioned)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, json)?;
@@ -54,12 +88,113 @@ impl EditStore {
     }
 }
 
+/// Moves edit files from `old` into `new`, keeping the newer copy when both hold a binary's edits.
+pub(crate) fn migrate_dir(old: &Path, new: &Path) -> io::Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    let entries = match fs::read_dir(old) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    fs::create_dir_all(new)?;
+    for entry in entries {
+        let from = entry?.path();
+        if from.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let to = new.join(from.file_name().expect("directory entries are named"));
+        let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified());
+        if let Ok(kept) = modified(&to)
+            && kept >= modified(&from)?
+        {
+            continue;
+        }
+        // The cache and data directories can sit on different filesystems, where rename fails.
+        fs::rename(&from, &to)
+            .or_else(|_| fs::copy(&from, &to).and_then(|_| fs::remove_file(&from)))?;
+    }
+    let _ = fs::remove_dir(old);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use reve_model::{Function, Imports, Instruction, References};
     use tempfile::tempdir;
 
     use super::*;
+
+    fn write_at(path: &Path, text: &str, seconds: u64) {
+        fs::write(path, text).unwrap();
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    #[test]
+    fn load_treats_only_a_missing_file_as_empty() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("demo.json");
+        assert_eq!(EditStore::load(&path).unwrap(), EditStore::default());
+
+        fs::write(&path, r#"{"bookmarks": [4100]}"#).unwrap();
+        let unversioned = EditStore::load(&path).expect("files written before versioning load");
+        assert_eq!(unversioned.bookmarks, BTreeSet::from([4100]));
+
+        unversioned.save(&path).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""version": 1"#)
+        );
+        assert_eq!(EditStore::load(&path).unwrap(), unversioned);
+
+        fs::write(&path, r#"{"bookmarks": [41"#).unwrap();
+        assert!(matches!(
+            EditStore::load(&path),
+            Err(LoadError::Unparseable(_))
+        ));
+        fs::write(&path, r#"{"version": 2, "bookmarks": {}}"#).unwrap();
+        assert!(matches!(EditStore::load(&path), Err(LoadError::Newer(2))));
+        assert!(matches!(
+            EditStore::load(dir.path()),
+            Err(LoadError::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn migration_moves_edits_once_and_never_replaces_a_newer_copy() {
+        let root = tempdir().unwrap();
+        let (old, new) = (root.path().join("cache"), root.path().join("data"));
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        write_at(&old.join("only-old.json"), "only old", 100);
+        write_at(&old.join("new-is-newer.json"), "stale", 100);
+        write_at(&new.join("new-is-newer.json"), "current", 200);
+        write_at(&old.join("old-is-newer.json"), "current", 200);
+        write_at(&new.join("old-is-newer.json"), "stale", 100);
+        write_at(&old.join("half-written.json.tmp"), "junk", 100);
+
+        let read = |dir: &Path, name: &str| fs::read_to_string(dir.join(name)).ok();
+        for _ in 0..2 {
+            migrate_dir(&old, &new).unwrap();
+            assert_eq!(read(&new, "only-old.json").as_deref(), Some("only old"));
+            assert_eq!(read(&old, "only-old.json"), None);
+            assert_eq!(read(&new, "new-is-newer.json").as_deref(), Some("current"));
+            assert_eq!(read(&old, "new-is-newer.json").as_deref(), Some("stale"));
+            assert_eq!(read(&new, "old-is-newer.json").as_deref(), Some("current"));
+            assert_eq!(read(&old, "old-is-newer.json"), None);
+            assert_eq!(read(&new, "half-written.json.tmp"), None);
+        }
+
+        migrate_dir(&new, &new).unwrap();
+        assert_eq!(read(&new, "only-old.json").as_deref(), Some("only old"));
+        migrate_dir(&root.path().join("never-existed"), &new).unwrap();
+    }
 
     #[test]
     fn edit_store_round_trips_and_applies_to_program() {
@@ -72,14 +207,12 @@ mod tests {
         edits.bookmarks.insert(0x1004);
         edits.save(&path).unwrap();
 
-        let loaded = EditStore::load(&path);
+        let loaded = EditStore::load(&path).unwrap();
         assert_eq!(loaded, edits);
 
         let mut program = Program {
             name: "demo".into(),
-            format: "ELF".into(),
             architecture: "x86:LE:64:default".into(),
-            address_size_bits: 64,
             functions: vec![Function {
                 name: "FUN_00001000".into(),
                 namespace: Vec::new(),

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use iced_x86::{FlowControl, Instruction as IcedInstruction, Mnemonic, OpKind, Register};
-use reve_model::Signature;
+use reve_model::{CallingConvention, Parameter, ParameterList, Signature};
 
 use crate::{
     elf::{DiscoveredFunction, ElfImage},
@@ -64,29 +64,25 @@ impl SignatureAnalyzer {
             .then(|| discovered.demangled.as_ref().map(|d| d.full.clone()))
             .flatten();
 
-        let mut head = String::new();
-        if discovered.is_thunk {
-            head.push_str("thunk ");
-        }
-        if is_noreturn {
-            head.push_str("noreturn ");
-        }
+        let unknown = Signature {
+            thunk: discovered.is_thunk,
+            noreturn: is_noreturn,
+            return_type: None,
+            convention: None,
+            parameters: None,
+        };
 
         if discovered.demangled.is_none()
-            && let Some((ret, cc, params)) =
+            && let Some((return_type, convention, parameters)) =
                 LibcSignatures::lookup(&discovered.name, discovered.is_thunk)
         {
-            head.push_str(ret);
-            head.push(' ');
-            if !cc.is_empty() {
-                head.push_str(cc);
-                head.push(' ');
-            }
             return (
                 plate,
                 Signature {
-                    head,
-                    parameters: params.to_owned(),
+                    return_type: Some(return_type.to_owned()),
+                    convention,
+                    parameters: Some(parameters),
+                    ..unknown
                 },
             );
         }
@@ -96,18 +92,11 @@ impl SignatureAnalyzer {
         {
             return (
                 plate,
-                self.build_cpp_signature(discovered, decoded, parsed, head),
+                self.build_cpp_signature(discovered, decoded, parsed, unknown),
             );
         }
 
-        head.push_str("undefined ");
-        (
-            plate,
-            Signature {
-                head,
-                parameters: String::new(),
-            },
-        )
+        (plate, unknown)
     }
 
     fn build_cpp_signature(
@@ -115,7 +104,7 @@ impl SignatureAnalyzer {
         discovered: &DiscoveredFunction,
         decoded: &[IcedInstruction],
         parsed: ParsedCpp<'_>,
-        mut head: String,
+        unknown: Signature,
     ) -> Signature {
         let ns = Self::strip_external(&discovered.namespace);
         let is_top_std = ns.len() == 1 && ns[0].eq_ignore_ascii_case("std");
@@ -135,10 +124,10 @@ impl SignatureAnalyzer {
         if discovered.name.starts_with("_GLOBAL__sub_I_")
             || discovered.name.starts_with("_GLOBAL__sub_D_")
         {
-            head.push_str("undefined __stdcall ");
             return Signature {
-                head,
-                parameters: "void".to_owned(),
+                convention: Some(CallingConvention::Stdcall),
+                parameters: Some(ParameterList::default()),
+                ..unknown
             };
         }
 
@@ -160,30 +149,31 @@ impl SignatureAnalyzer {
             false
         };
 
-        let ret_type = if matches!(discovered.name.as_str(), "operator.new" | "operator.new[]") {
-            "void *".to_owned()
+        let return_type = if matches!(discovered.name.as_str(), "operator.new" | "operator.new[]") {
+            Some("void *".to_owned())
         } else if matches!(
             discovered.name.as_str(),
             "operator.delete" | "operator.delete[]"
         ) {
-            "void".to_owned()
-        } else if let Some(explicit_ret) = parsed.return_type {
-            Self::format_type(explicit_ret)
+            Some("void".to_owned())
         } else {
-            "undefined".to_owned()
+            parsed.return_type.map(Self::format_type)
         };
 
-        head.push_str(&ret_type);
-        head.push(' ');
-        if is_thiscall {
-            head.push_str("__thiscall ");
+        let convention = if is_thiscall {
+            Some(CallingConvention::Thiscall)
         } else if !discovered.is_thunk && !is_top_std && parsed.has_param_parens {
-            head.push_str("__stdcall ");
-        }
+            Some(CallingConvention::Stdcall)
+        } else {
+            None
+        };
 
-        let mut params = Vec::with_capacity(parsed.params.len() + usize::from(is_thiscall));
+        let mut parameters = ParameterList::default();
         if is_thiscall && let Some(cls) = class_name {
-            params.push(format!("{} * this", Self::simplify_short_name(cls)));
+            parameters.items.push(Parameter {
+                ty: format!("{} *", Self::simplify_short_name(cls)),
+                name: "this".to_owned(),
+            });
         }
         let mut param_num = 1usize;
         for raw_ty in parsed.params {
@@ -192,19 +182,22 @@ impl SignatureAnalyzer {
                 continue;
             }
             if trimmed == "..." {
-                params.push("...".to_owned());
+                parameters.varargs = true;
                 continue;
             }
-            params.push(format!("{} param_{param_num}", Self::format_type(trimmed)));
+            parameters.items.push(Parameter {
+                ty: Self::format_type(trimmed),
+                name: format!("param_{param_num}"),
+            });
             param_num += 1;
         }
-        if params.is_empty() && parsed.has_param_parens {
-            params.push("void".to_owned());
-        }
+        let listed = parsed.has_param_parens || !parameters.items.is_empty() || parameters.varargs;
 
         Signature {
-            head,
-            parameters: params.join(", "),
+            return_type,
+            convention,
+            parameters: listed.then_some(parameters),
+            ..unknown
         }
     }
 

@@ -5,8 +5,9 @@ use object::{
     elf::{
         DT_NEEDED, EM_X86_64, ET_DYN, FileHeader64, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_LOAD,
         ProgramHeader64, R_X86_64_GLOB_DAT, R_X86_64_IRELATIVE, R_X86_64_JUMP_SLOT,
-        R_X86_64_RELATIVE, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_UNDEF, SHT_DYNSYM, SHT_RELA,
-        SHT_SYMTAB, STT_FUNC, STT_GNU_IFUNC, STT_OBJECT,
+        R_X86_64_RELATIVE, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_ABS, SHN_UNDEF, SHT_DYNSYM,
+        SHT_RELA, SHT_RELR, SHT_SYMTAB, STT_FILE, STT_FUNC, STT_GNU_IFUNC, STT_OBJECT, STT_SECTION,
+        STT_TLS,
     },
     read::elf::{
         Dyn, ElfFile64, FileHeader, ProgramHeader, Rela, SectionHeader, SectionTable, Sym,
@@ -26,7 +27,7 @@ use crate::{
 struct ParsedSymbols {
     symbols: Vec<Symbol>,
     dynsym_names: Vec<String>,
-    external_symbols: Vec<(String, bool)>,
+    external_symbols: Vec<String>,
 }
 
 struct ParsedRelocations {
@@ -87,11 +88,12 @@ impl<'a> ElfLoader<'a> {
             is_pie,
         };
 
-        let segments = loader.parse_segments(program_headers)?;
+        let mut segments = loader.parse_segments(program_headers)?;
         let section_table = header
             .sections(endian, bytes)
             .map_err(|err| ElfError::Parse(err.to_string()))?;
-        let parsed_sections = loader.parse_sections(&section_table);
+        loader.apply_relative_relocations(&section_table, &mut segments);
+        let parsed_sections = loader.parse_sections(&section_table, &segments);
         let needed_libraries = loader.parse_needed_libraries(program_headers, &section_table);
         let parsed_symbols = loader.parse_symbols(&section_table);
         let relocs = loader.parse_relocations(&section_table, &parsed_symbols.dynsym_names);
@@ -181,9 +183,57 @@ impl<'a> ElfLoader<'a> {
         Ok(segments)
     }
 
+    /// Stores `base + addend` in every slot a relative relocation names, as the dynamic loader would.
+    fn apply_relative_relocations(
+        &self,
+        section_table: &SectionTable<'a, FileHeader64<Endianness>>,
+        segments: &mut [MemorySegment],
+    ) {
+        for sh in section_table.iter() {
+            if let Ok(Some((relas, _))) = sh.rela(self.endian, self.bytes) {
+                for rela in relas {
+                    if rela.r_type(self.endian, false) == R_X86_64_RELATIVE {
+                        let addend = rela.r_addend(self.endian) as u64;
+                        self.relocate(segments, rela.r_offset(self.endian), Some(addend));
+                    }
+                }
+            } else if sh.sh_type(self.endian) == SHT_RELR {
+                let words = sh.data(self.endian, self.bytes).unwrap_or(&[]);
+                for_each_relr_slot(
+                    words
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u64::from_le_bytes),
+                    |slot| self.relocate(segments, slot, None),
+                );
+            }
+        }
+    }
+
+    /// `addend` is `None` for RELR, which keeps it in the slot itself.
+    fn relocate(&self, segments: &mut [MemorySegment], slot: u64, addend: Option<u64>) {
+        let slot = slot.wrapping_add(self.base);
+        let Some(bytes) = segments
+            .partition_point(|seg| seg.vaddr <= slot)
+            .checked_sub(1)
+            .and_then(|ix| {
+                let seg = &mut segments[ix];
+                let offset = usize::try_from(slot - seg.vaddr).ok()?;
+                seg.data.get_mut(offset..)?.first_chunk_mut::<8>()
+            })
+        else {
+            return;
+        };
+        let addend = addend.unwrap_or_else(|| u64::from_le_bytes(*bytes));
+        *bytes = self.base.wrapping_add(addend).to_le_bytes();
+    }
+
     fn parse_sections(
         &self,
         section_table: &SectionTable<'a, FileHeader64<Endianness>>,
+        segments: &[MemorySegment],
     ) -> ParsedSections<'a> {
         let mut sections = Vec::new();
         let mut eh_frame = None;
@@ -213,13 +263,16 @@ impl<'a> ElfLoader<'a> {
                 eh_frame = Some((data, vaddr));
             }
             if alloc && size > 0 {
+                // The segments hold the relocated bytes; the file does not.
+                let loaded = loaded_bytes(segments, vaddr, data.len()).unwrap_or(data);
                 sections.push(Section {
                     name,
                     vaddr,
                     size,
+                    entsize: sh.sh_entsize(self.endian),
                     exec: flags & u64::from(SHF_EXECINSTR) != 0,
                     write: flags & u64::from(SHF_WRITE) != 0,
-                    data: data.to_vec(),
+                    data: loaded.to_vec(),
                 });
             }
         }
@@ -312,11 +365,14 @@ impl<'a> ElfLoader<'a> {
                 }
                 let st_type = sym.st_type();
                 let is_function = st_type == STT_FUNC || st_type == STT_GNU_IFUNC;
-                let is_undef = sym.st_shndx(self.endian) == SHN_UNDEF;
+                let shndx = sym.st_shndx(self.endian);
+                let is_undef = shndx == SHN_UNDEF;
                 if is_dynamic && is_undef {
-                    external_symbols.push((raw_name.clone(), is_function || st_type == 0));
+                    external_symbols.push(raw_name.clone());
                 }
-                if is_undef {
+                let names_an_address =
+                    shndx != SHN_ABS && !matches!(st_type, STT_FILE | STT_SECTION | STT_TLS);
+                if is_undef || !names_an_address {
                     continue;
                 }
                 let value = sym.st_value(self.endian);
@@ -335,7 +391,6 @@ impl<'a> ElfLoader<'a> {
                     demangled,
                     is_function,
                     is_dynamic,
-                    is_external: false,
                 });
             }
         }
@@ -377,7 +432,6 @@ impl<'a> ElfLoader<'a> {
                         let target = (rela.r_addend(self.endian) as u64).wrapping_add(self.base);
                         irelative_targets.push(Address(target));
                     }
-                    R_X86_64_RELATIVE => {}
                     _ => {}
                 }
             }
@@ -386,5 +440,45 @@ impl<'a> ElfLoader<'a> {
             got_imports,
             irelative_targets,
         }
+    }
+}
+
+fn loaded_bytes(segments: &[MemorySegment], addr: u64, len: usize) -> Option<&[u8]> {
+    let ix = segments
+        .partition_point(|seg| seg.vaddr <= addr)
+        .checked_sub(1)?;
+    segments[ix].slice(addr, len)
+}
+
+/// Expands `SHT_RELR` words: an even word is a slot address, an odd word flags which of the next
+/// 63 slots are relocated.
+// `object`'s `RelrIterator` advances with an unchecked `+`, which panics in debug builds on a
+// hostile section.
+fn for_each_relr_slot(words: impl Iterator<Item = u64>, mut visit: impl FnMut(u64)) {
+    let mut next = 0u64;
+    for word in words {
+        if word & 1 == 0 {
+            visit(word);
+            next = word.wrapping_add(8);
+        } else {
+            for bit in 0..63 {
+                if word >> (bit + 1) & 1 != 0 {
+                    visit(next.wrapping_add(bit * 8));
+                }
+            }
+            next = next.wrapping_add(63 * 8);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relr_bitmap_slots_wrap_at_the_top_of_the_address_space() {
+        let mut slots = Vec::new();
+        for_each_relr_slot([u64::MAX - 7, 0b101].into_iter(), |slot| slots.push(slot));
+        assert_eq!(slots, [u64::MAX - 7, 8]);
     }
 }

@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include <unistd.h>
+
 #include "architecture.hh"
 #include "capability.hh"
 #include "comment.hh"
@@ -28,8 +30,10 @@ namespace reve {
 
 class DecompileWorker {
 public:
-  DecompileWorker(std::string sleigh_home, std::string arch_id)
-      : sleigh_home_(std::move(sleigh_home)), arch_id_(std::move(arch_id)) {}
+  DecompileWorker(std::string sleigh_home, std::string arch_id, unsigned budget_seconds)
+      : sleigh_home_(std::move(sleigh_home)),
+        arch_id_(std::move(arch_id)),
+        budget_seconds_(budget_seconds) {}
 
   int run() {
     InitPayload payload;
@@ -161,12 +165,12 @@ private:
     ghidra::Funcdata *fd = fsym->getFunction();
     if (fd == nullptr) return;
 
-    if ((fn.flags & 1u) != 0) {
+    if ((fn.flags & FUNC_NORETURN) != 0) {
       fd->getFuncProto().setNoReturn(true);
     }
-    if ((fn.flags & 8u) != 0) {
+    if ((fn.flags & FUNC_HAS_PROTO) != 0) {
       ghidra::PrototypePieces pieces;
-      pieces.model = ((fn.flags & 4u) != 0 && arch_->hasModel("__thiscall"))
+      pieces.model = ((fn.flags & FUNC_THISCALL) != 0 && arch_->hasModel("__thiscall"))
                          ? arch_->getModel("__thiscall")
                          : arch_->defaultfp;
       pieces.name = fn.name;
@@ -177,15 +181,15 @@ private:
         pieces.innames.push_back(p.name);
       }
       pieces.firstVarArgSlot =
-          (fn.flags & 16u) != 0 ? static_cast<ghidra::int4>(pieces.intypes.size()) : -1;
+          (fn.flags & FUNC_VARARGS) != 0 ? static_cast<ghidra::int4>(pieces.intypes.size()) : -1;
       fd->getFuncProto().setPieces(pieces);
       if (!lock_out) {
         fd->getFuncProto().setOutputLock(false);
       }
-      if ((fn.flags & 1u) != 0) {
+      if ((fn.flags & FUNC_NORETURN) != 0) {
         fd->getFuncProto().setNoReturn(true);
       }
-    } else if ((fn.flags & 4u) != 0 && arch_->hasModel("__thiscall")) {
+    } else if ((fn.flags & FUNC_THISCALL) != 0 && arch_->hasModel("__thiscall")) {
       fd->getFuncProto().setModel(arch_->getModel("__thiscall"));
     }
   }
@@ -238,6 +242,8 @@ private:
     std::vector<std::pair<uint32_t, uint64_t>> op_addrs;
     uint8_t status = STATUS_ERR;
 
+    // SIGALRM's default action ends the worker; the host reports the function as timed out.
+    alarm(budget_seconds_);
     try {
       ghidra::Funcdata *fd = nullptr;
       auto it = func_map_.find(entry);
@@ -290,6 +296,7 @@ private:
     } catch (const std::exception &e) {
       payload = e.what();
     }
+    alarm(0);
 
     if (!channel_.writeU8(status) || !channel_.writeString(payload)) return false;
     if (!channel_.writeU32(static_cast<uint32_t>(op_addrs.size()))) return false;
@@ -364,6 +371,7 @@ private:
 
   std::string sleigh_home_;
   std::string arch_id_;
+  unsigned budget_seconds_ = 0;
   BinaryChannel channel_;
   std::ostringstream err_sink_;
   std::unique_ptr<SleighTarget> arch_;

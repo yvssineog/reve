@@ -18,7 +18,6 @@ pub struct Library {
 pub enum LibraryEntry {
     Namespace(Library),
     Import(Import),
-    Symbol { name: String, address: Address },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -65,7 +64,6 @@ impl Imports {
                     }
                     Some(LibraryEntry::Namespace(inner)) => folders.push(inner.entries.iter()),
                     Some(LibraryEntry::Import(import)) => return Some(import),
-                    Some(LibraryEntry::Symbol { .. }) => {}
                 }
             }
         })
@@ -103,10 +101,6 @@ mod tests {
                         vec![import("compare", &[0x4047b0, 0x6be128])],
                     )),
                     import("strlen", &[0x4047c0, 0x6be130, 0x4047a0]),
-                    LibraryEntry::Symbol {
-                        name: "probe_name".into(),
-                        address: Address(0x4047d0),
-                    },
                     import("stderr", &[]),
                 ],
             ),

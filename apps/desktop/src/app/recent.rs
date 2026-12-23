@@ -27,6 +27,7 @@ struct LoadedSettings {
 pub struct RecentFile {
     pub path: PathBuf,
     pub name: String,
+    pub folder: String,
     pub available: bool,
 }
 
@@ -34,24 +35,24 @@ pub struct RecentStore {
     settings_path: Option<PathBuf>,
     paths: Vec<PathBuf>,
     missing: HashSet<PathBuf>,
+    load_failure: Option<String>,
 }
 
 impl RecentStore {
     pub fn load(settings_path: Option<PathBuf>) -> Self {
-        let paths = match settings_path.as_deref().map(Self::read_paths) {
-            Some(Ok(paths)) => paths,
-            Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Some(Err(error)) => {
-                eprintln!("could not load recent binaries: {error}");
-                Vec::new()
+        let (paths, load_failure) = match settings_path.as_deref().map(Self::read_paths) {
+            Some(Ok(paths)) => (paths, None),
+            Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
+                (Vec::new(), Some(error.to_string()))
             }
-            None => Vec::new(),
+            Some(Err(_)) | None => (Vec::new(), None),
         };
 
         Self {
             settings_path,
             paths: Self::normalize_paths(paths),
             missing: HashSet::new(),
+            load_failure,
         }
     }
 
@@ -64,13 +65,19 @@ impl RecentStore {
             .iter()
             .map(|path| RecentFile {
                 path: path.clone(),
-                name: path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string()),
+                name: file_name(path),
+                folder: path
+                    .parent()
+                    .map(|folder| folder.display().to_string())
+                    .unwrap_or_default(),
                 available: !self.missing.contains(path),
             })
             .collect()
+    }
+
+    /// Why the saved list could not be read at startup, handed out once for the first window to show.
+    pub fn take_load_failure(&mut self) -> Option<String> {
+        self.load_failure.take()
     }
 
     pub fn record(&mut self, selected_path: impl AsRef<Path>) -> io::Result<()> {
@@ -175,6 +182,13 @@ impl RecentStore {
 
 impl Global for RecentStore {}
 
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -206,6 +220,40 @@ mod tests {
 
         store.record(dir.path().join(".").join("a")).unwrap();
         assert_eq!(paths(&store), [a, b]);
+    }
+
+    #[test]
+    fn entries_name_the_file_and_its_folder_separately() {
+        let mut store = RecentStore::load(None);
+        store.record("/opt/samples/a.out").unwrap();
+
+        let [file] = &store.entries()[..] else {
+            panic!("one entry");
+        };
+        assert_eq!(
+            (file.name.as_str(), file.folder.as_str()),
+            ("a.out", "/opt/samples")
+        );
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_says_why_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        assert_eq!(
+            RecentStore::load(Some(settings.clone())).take_load_failure(),
+            None,
+            "no settings yet is not a failure"
+        );
+
+        fs::write(&settings, r#"{"version": 99, "paths": []}"#).unwrap();
+        let mut store = RecentStore::load(Some(settings));
+        assert_eq!(
+            store.take_load_failure().as_deref(),
+            Some("unsupported settings version 99")
+        );
+        assert_eq!(store.take_load_failure(), None);
+        assert!(paths(&store).is_empty());
     }
 
     #[test]

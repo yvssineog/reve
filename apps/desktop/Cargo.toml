@@ -7,9 +7,10 @@ publish = false
 
 [dependencies]
 gpui-kit = "0.12.0"
-# GPUI already builds these; the logo uses them directly.
+# GPUI already builds these. The logo uses the first two, open-file events the third.
 image = { version = "0.25", default-features = false }
 resvg = { version = "0.49", default-features = false }
+futures-channel = "0.3"
 dirs = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -29,6 +30,11 @@ embed-resource = "3.0"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSData"] }
+
+# Renders windows to images without opening one, for the screenshots test.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "0.3", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "0.3", features = ["test-support"] }
 
 [[bin]]
 name = "rêve"

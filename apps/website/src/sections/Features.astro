@@ -1,13 +1,13 @@
 ---
 import {
+  ArrowsLeftRightIcon,
   BracketsCurlyIcon,
   CircleHalfIcon,
   ClockCounterClockwiseIcon,
   CommandIcon,
   CpuIcon,
-  FunctionIcon,
   MagnifyingGlassIcon,
-  TreeStructureIcon,
+  PencilSimpleIcon,
 } from "@phosphor-icons/react";
 import { Card } from "@/components/ui/card";
 import { Kbd } from "@/components/ui/kbd";
@@ -28,14 +28,18 @@ import { Kbd } from "@/components/ui/kbd";
       <p>SLEIGH’s C, colored by its syntax classes.</p>
     </li>
     <li class="feature">
-      <TreeStructureIcon weight="thin" aria-hidden />
-      <h3>Symbol Tree</h3>
-      <p>Every function by name.</p>
+      <ArrowsLeftRightIcon weight="thin" aria-hidden />
+      <h3>References</h3>
+      <p><Kbd>X</Kbd> lists everything that points at the cursor.</p>
     </li>
     <li class="feature">
-      <FunctionIcon weight="thin" aria-hidden />
-      <h3>Functions</h3>
-      <p>Address, signature and size, in address order.</p>
+      <PencilSimpleIcon weight="thin" aria-hidden />
+      <h3>Annotate</h3>
+      <p>
+        <span class="whitespace-nowrap"><Kbd>L</Kbd> renames,</span>
+        <span class="whitespace-nowrap"><Kbd>;</Kbd> comments,</span>
+        <span class="whitespace-nowrap"><Kbd>⌘D</Kbd> bookmarks.</span>
+      </p>
     </li>
     <li class="feature">
       <MagnifyingGlassIcon weight="thin" aria-hidden />

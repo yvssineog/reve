@@ -4,20 +4,28 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use reve_model::{
-    Address, Changes, Decompilation, Edit, Function, Instruction, Program, ProgramStream, Site,
-    Steer,
+    Address, Changes, Decompilation, Edit, Function, Instruction, Program, ProgramStream, Steer,
 };
 
-use crate::app::theme::ThemeColors;
-use crate::state::format::{CodeFormatter, XrefLink, XrefSummary};
-use crate::state::session::SessionController;
-
-pub const CHAR_WIDTH: Pixels = px(7.2);
+use crate::state::format;
+use crate::state::session::{EditOutcome, SessionController};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScrollRequest {
-    pub seq: usize,
-    pub strategy: ScrollStrategy,
+pub enum DocumentEvent {
+    /// The cursor was placed, and views that show it should scroll this way.
+    CursorMoved(ScrollStrategy),
+    FunctionsRenamed,
+    /// Comments, bookmarks or the strings beside an instruction changed.
+    AnnotationsChanged,
+    /// Streamed decompilations arrived, or the stream ended.
+    DecompilationsFilled,
+}
+
+/// How functions are on screen, in the order the decompiler serves them.
+#[derive(Clone, Copy)]
+pub enum InView {
+    AsCode,
+    ByName,
 }
 
 #[derive(Default)]
@@ -51,29 +59,19 @@ impl NavigationHistory {
         self.back.push(from);
         Some(to)
     }
-
-    fn retain_valid(&mut self, mut map_valid: impl FnMut(Address) -> Option<Address>) {
-        self.back = self.back.iter().filter_map(|&a| map_valid(a)).collect();
-        self.forward = self.forward.iter().filter_map(|&a| map_valid(a)).collect();
-    }
 }
 
-/// Shared program state, cursor, navigation history, and decompiler steering observed by all panes.
+/// Shared program state, cursor, navigation history, and decompiler steering; panes subscribe to its events.
 pub struct Document {
     program: Program,
     addresses: Vec<(Address, usize, usize)>,
     cursor: Address,
     digits: usize,
     history: NavigationHistory,
-    edits: usize,
-    filled: usize,
-    scroll_request: ScrollRequest,
     steer: Option<Arc<dyn Steer>>,
     focused: Vec<Address>,
-    listing_view: Vec<Address>,
-    functions_view: Vec<Address>,
+    in_view: [Vec<Address>; 2],
     session: Entity<SessionController>,
-    focus: FocusHandle,
 }
 
 impl Document {
@@ -85,7 +83,7 @@ impl Document {
     ) -> Self {
         let weak = cx.weak_entity();
         let steer = updates.map(|u| session.update(cx, |s, cx| s.stream(u, weak, cx)));
-        let digits = CodeFormatter::address_digits(&program);
+        let digits = format::address_digits(&program);
         let addresses = Self::build_address_index(&program);
         let cursor = program
             .start
@@ -99,18 +97,10 @@ impl Document {
             cursor,
             digits,
             history: NavigationHistory::default(),
-            edits: 0,
-            filled: 0,
-            scroll_request: ScrollRequest {
-                seq: 0,
-                strategy: ScrollStrategy::Center,
-            },
             steer,
             focused: Vec::new(),
-            listing_view: Vec::new(),
-            functions_view: Vec::new(),
+            in_view: Default::default(),
             session,
-            focus: cx.focus_handle(),
         }
     }
 
@@ -118,12 +108,13 @@ impl Document {
         &self.program
     }
 
-    pub fn session(&self) -> &Entity<SessionController> {
-        &self.session
+    /// Every instruction in address order, with the indexes of its function and of itself in there.
+    pub fn addresses(&self) -> &[(Address, usize, usize)] {
+        &self.addresses
     }
 
-    pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
+    pub fn session(&self) -> &Entity<SessionController> {
+        &self.session
     }
 
     pub fn address(&self) -> Address {
@@ -134,24 +125,8 @@ impl Document {
         self.digits
     }
 
-    pub fn address_width(&self) -> Pixels {
-        CHAR_WIDTH * (self.digits + 2) as f32
-    }
-
-    pub fn edits(&self) -> usize {
-        self.edits
-    }
-
-    pub fn filled(&self) -> usize {
-        self.filled
-    }
-
     pub fn decompiling(&self) -> bool {
         self.steer.is_some()
-    }
-
-    pub fn scroll_request(&self) -> ScrollRequest {
-        self.scroll_request
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -163,11 +138,7 @@ impl Document {
     }
 
     pub fn hex(&self, address: Address) -> String {
-        CodeFormatter::hex(address, self.digits)
-    }
-
-    pub fn site_text(&self, site: Site) -> String {
-        CodeFormatter::site_text(&self.program, site)
+        format::hex(address, self.digits)
     }
 
     pub fn is_bookmarked(&self, address: Address) -> bool {
@@ -198,6 +169,14 @@ impl Document {
         let &(_, f_ix, i_ix) = self.addresses.get(ix)?;
         let func = &self.program.functions[f_ix];
         Some((func, &func.instructions[i_ix]))
+    }
+
+    /// Whether `address` lies between the first and the last instruction.
+    pub fn spans(&self, address: Address) -> bool {
+        match (self.addresses.first(), self.addresses.last()) {
+            (Some(&(first, ..)), Some(&(last, ..))) => (first..=last).contains(&address),
+            _ => false,
+        }
     }
 
     pub fn current_code(&self) -> (&Function, &Instruction) {
@@ -243,52 +222,14 @@ impl Document {
 
     pub fn operands<'a>(&'a self, instruction: &'a Instruction) -> Cow<'a, str> {
         match self.callee(instruction) {
-            Some(function) => CodeFormatter::qualified_name(function).into(),
+            Some(function) => format::qualified_name(function).into(),
             None => instruction.operands.as_str().into(),
         }
     }
 
-    pub fn function_hue(&self, function: &Function, colors: &ThemeColors) -> Hsla {
-        if self.program.imports.is_import_thunk(function.entry) {
-            colors.external
-        } else {
-            colors.symbol
-        }
-    }
-
-    pub fn xrefs(&self, entry: Address) -> XrefSummary {
-        let len = self
-            .at(entry)
-            .map_or(0, |(_, instruction)| u64::from(instruction.size));
-        let field = self.program.references.xref_field(entry, len);
-        let mut text = match field.offcuts {
-            0 => format!("XREF[{}]:", field.count),
-            m => format!("XREF[{},{m}]:", field.count),
-        };
-        let mut entries = Vec::new();
-        for (n, reference) in field.shown.into_iter().enumerate() {
-            text.push_str(if n == 0 { " " } else { ", " });
-            let at = match reference.from {
-                Site::Memory(at) => Some(at),
-                Site::EntryPoint | Site::Named(..) => None,
-            };
-            let caller = at.and_then(|at| self.at(at)).map(|(function, _)| function);
-            let start = text.len();
-            if let Some(caller) = caller.filter(|caller| caller.entry != entry) {
-                text.push_str(&caller.name);
-                text.push(':');
-            }
-            text.push_str(&self.site_text(reference.from));
-            text.push_str(reference.kind.mark());
-            entries.push(XrefLink {
-                range: start..text.len(),
-                target: caller.and(at),
-            });
-        }
-        if field.more {
-            text.push_str(", [more]");
-        }
-        XrefSummary { text, entries }
+    pub fn code_text(&self, instruction: &Instruction) -> String {
+        let code = format!("{} {}", instruction.mnemonic, self.operands(instruction));
+        code.trim_end().to_owned()
     }
 
     /// Jumps to `address`, recording the previous location for Back navigation.
@@ -327,87 +268,51 @@ impl Document {
         }
     }
 
-    pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
-        if !self.session.read(cx).is_ready() {
-            return;
-        }
+    pub fn toggle_bookmark(&mut self, cx: &mut Context<Self>) -> Task<EditOutcome> {
         let address = self.cursor;
         let edit = Edit::Bookmark {
             address,
             on: !self.is_bookmarked(address),
         };
         let document = cx.entity();
-        if let Err(why) = self.session.update(cx, |s, cx| s.edit(edit, document, cx)) {
-            eprintln!("bookmarking: {why}");
-        }
+        self.session.update(cx, |s, cx| s.edit(edit, document, cx))
     }
 
     pub fn apply(&mut self, changes: &Changes, cx: &mut Context<Self>) {
         self.program.apply(changes);
-        self.edits += 1;
-        cx.notify();
-    }
-
-    pub fn replace(&mut self, program: Program, cx: &mut Context<Self>) {
-        if program.functions.iter().all(|f| f.instructions.is_empty()) {
-            return;
+        let Changes {
+            functions,
+            comments,
+            bookmarks,
+            strings,
+        } = changes;
+        if !functions.is_empty() {
+            cx.emit(DocumentEvent::FunctionsRenamed);
         }
-        let prev_cursor = self.cursor;
-        let digits = CodeFormatter::address_digits(&program);
-        let addresses = Self::build_address_index(&program);
-        let cursor = Self::snap_address(&addresses, prev_cursor)
-            .or_else(|| {
-                program
-                    .start
-                    .and_then(|start| Self::snap_address(&addresses, start))
-            })
-            .or_else(|| Self::first_instruction_address(&program))
-            .unwrap_or(Address(0));
-        self.history
-            .retain_valid(|addr| Self::snap_address(&addresses, addr));
-        self.program = program;
-        self.digits = digits;
-        self.addresses = addresses;
-        self.cursor = cursor;
-        self.focused.clear();
-        self.edits += 1;
-        self.scroll_request = ScrollRequest {
-            seq: self.scroll_request.seq + 1,
-            strategy: ScrollStrategy::Center,
-        };
-        self.send_focus();
-        cx.notify();
+        if !(comments.is_empty() && bookmarks.is_empty() && strings.is_empty()) {
+            cx.emit(DocumentEvent::AnnotationsChanged);
+        }
     }
 
     pub fn fill(&mut self, decompiled: Vec<(Address, Decompilation)>, cx: &mut Context<Self>) {
         self.program.fill(decompiled);
-        self.filled += 1;
-        cx.notify();
+        cx.emit(DocumentEvent::DecompilationsFilled);
     }
 
     pub fn finish_stream(&mut self, cx: &mut Context<Self>) {
         self.steer = None;
-        cx.notify();
+        cx.emit(DocumentEvent::DecompilationsFilled);
     }
 
-    pub fn set_listing_view(&mut self, entries: Vec<Address>) {
-        self.listing_view = entries;
-        self.send_focus();
-    }
-
-    pub fn set_functions_view(&mut self, entries: Vec<Address>) {
-        self.functions_view = entries;
+    pub fn set_in_view(&mut self, shown: InView, entries: Vec<Address>) {
+        self.in_view[shown as usize] = entries;
         self.send_focus();
     }
 
     fn set_cursor(&mut self, address: Address, strategy: ScrollStrategy, cx: &mut Context<Self>) {
         self.cursor = address;
-        self.scroll_request = ScrollRequest {
-            seq: self.scroll_request.seq + 1,
-            strategy,
-        };
         self.send_focus();
-        cx.notify();
+        cx.emit(DocumentEvent::CursorMoved(strategy));
     }
 
     fn send_focus(&mut self) {
@@ -415,28 +320,23 @@ impl Document {
             return;
         };
         let cursor_fn = self.at(self.cursor).map(|(f, _)| f.entry);
-        let wanted = Self::prioritize_focus(cursor_fn, &self.listing_view, &self.functions_view);
+        let wanted = Self::prioritize_focus(cursor_fn, &self.in_view);
         if wanted != self.focused {
             steer.focus(&wanted);
             self.focused = wanted;
         }
     }
 
-    fn prioritize_focus(
-        cursor_fn: Option<Address>,
-        listing_view: &[Address],
-        functions_view: &[Address],
-    ) -> Vec<Address> {
+    fn prioritize_focus(cursor_fn: Option<Address>, in_view: &[Vec<Address>]) -> Vec<Address> {
         let mut seen = HashSet::new();
         cursor_fn
             .into_iter()
-            .chain(listing_view.iter().copied())
-            .chain(functions_view.iter().copied())
+            .chain(in_view.iter().flatten().copied())
             .filter(|entry| seen.insert(*entry))
             .collect()
     }
 
-    fn build_address_index(program: &Program) -> Vec<(Address, usize, usize)> {
+    pub fn build_address_index(program: &Program) -> Vec<(Address, usize, usize)> {
         let mut addresses = Vec::new();
         for (f_ix, func) in program.functions.iter().enumerate() {
             for (i_ix, insn) in func.instructions.iter().enumerate() {
@@ -462,113 +362,26 @@ impl Document {
     }
 }
 
+impl EventEmitter<DocumentEvent> for Document {}
+
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use gpui_kit::{ScrollStrategy, TestAppContext};
     use reve_model::{
-        Address, Function, Import, Imports, Instruction, Library, LibraryEntry, Program, Reference,
-        ReferenceKind, References, Site, Space,
+        Address, Changes, Decompilation, FunctionChange, Program, ReferenceKind, References,
     };
 
-    use super::{Document, NavigationHistory};
-    use crate::app::theme::ThemeColors;
-    use crate::state::format::XrefSummary;
-    use crate::state::session::SessionController;
-
-    fn function(name: &str, entry: u64, code: &[(&str, &str)]) -> Function {
-        let instructions: Vec<_> = (0..)
-            .zip(code)
-            .map(|(ix, &(mnemonic, operands))| Instruction {
-                address: Address(entry + 4 * ix),
-                size: 4,
-                mnemonic: mnemonic.into(),
-                operands: operands.into(),
-                bytes: vec![0; 4],
-                comment: None,
-                strings: Vec::new(),
-            })
-            .collect();
-        Function {
-            name: name.into(),
-            entry: Address(entry),
-            size: 4 * instructions.len() as u64,
-            instructions,
-            namespace: Vec::new(),
-            plate: None,
-            signature: None,
-            decompilation: None,
-        }
-    }
-
-    fn reference(from: u64, to: u64, kind: ReferenceKind) -> Reference {
-        Reference {
-            from: Site::Memory(Address(from)),
-            operand: 0,
-            to: Address(to),
-            kind,
-        }
-    }
-
-    fn demo_program() -> Program {
-        use ReferenceKind::*;
-        Program {
-            name: "demo".into(),
-            format: "ELF".into(),
-            architecture: "AARCH64:LE:64:v8A".into(),
-            address_size_bits: 64,
-            functions: vec![
-                function(
-                    "main",
-                    0x1000,
-                    &[("bl", "0x1010"), ("bl", "0x2000"), ("ret", "")],
-                ),
-                function("helper", 0x1010, &[("mov", "x0, #0x1"), ("bl", "0x1010")]),
-                function("dispatch", 0x1020, &[("blr", "x8")]),
-            ],
-            bookmarks: Vec::new(),
-            references: References::new(
-                vec![
-                    reference(0x3000, 0x1010, Data),
-                    reference(0x1000, 0x1010, UnconditionalCall),
-                    Reference {
-                        from: Site::EntryPoint,
-                        operand: 0,
-                        to: Address(0x1010),
-                        kind: External,
-                    },
-                    reference(0x1004, 0x2000, UnconditionalCall),
-                    reference(0x1014, 0x1010, UnconditionalCall),
-                    reference(0x1020, 0x1010, ComputedCall),
-                    Reference {
-                        from: Site::Named(Space(0), Address(0x40)),
-                        operand: 0,
-                        to: Address(0x1010),
-                        kind: Data,
-                    },
-                ],
-                vec![".symtab".into()],
-            ),
-            imports: Imports::default(),
-            sha256: [0; 32],
-            start: None,
-        }
-    }
-
-    fn open(cx: &mut TestAppContext, program: Program) -> Entity<Document> {
-        cx.update(|cx| {
-            let session = cx.new(|_| SessionController::new(None));
-            cx.new(|cx| Document::new(program, session, None, cx))
-        })
-    }
+    use super::{Document, DocumentEvent, NavigationHistory};
+    use crate::state::testing::{self, reference};
 
     #[gpui::test]
     fn opens_at_programs_start_address(cx: &mut TestAppContext) {
         let opens = |cx: &mut TestAppContext, start: Option<u64>| {
-            let doc = open(
+            let doc = testing::open(
                 cx,
                 Program {
                     start: start.map(Address),
-                    ..demo_program()
+                    ..testing::calling_program()
                 },
             );
             cx.read(|cx| {
@@ -585,7 +398,7 @@ mod tests {
 
     #[gpui::test]
     fn calls_resolve_to_function_entries(cx: &mut TestAppContext) {
-        let doc = open(cx, demo_program());
+        let doc = testing::open(cx, testing::calling_program());
         let operands = |cx: &mut TestAppContext, f: usize, i: usize| {
             cx.read(|cx| {
                 let doc = doc.read(cx);
@@ -598,9 +411,9 @@ mod tests {
         assert_eq!(operands(cx, 1, 0), "x0, #0x1");
         assert_eq!(operands(cx, 2, 0), "x8");
 
-        let mut multi = demo_program();
+        let mut multi = testing::calling_program();
         multi.functions[0].instructions[0].operands = "x0, 0x1010".into();
-        let multi = open(cx, multi);
+        let multi = testing::open(cx, multi);
         cx.read(|cx| {
             let doc = multi.read(cx);
             assert_eq!(
@@ -627,9 +440,9 @@ mod tests {
 
     #[gpui::test]
     fn callees_include_namespaces_while_labels_do_not(cx: &mut TestAppContext) {
-        let mut program = demo_program();
+        let mut program = testing::calling_program();
         program.functions[1].namespace = vec!["<EXTERNAL>".into(), "std".into()];
-        let doc = open(cx, program);
+        let doc = testing::open(cx, program);
         cx.read(|cx| {
             let doc = doc.read(cx);
             let call = &doc.program().functions[0].instructions[0];
@@ -639,49 +452,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn calls_to_imports_use_external_hue(cx: &mut TestAppContext) {
-        let mut program = demo_program();
-        program.functions.push(Function {
-            namespace: vec!["<EXTERNAL>".into()],
-            ..function("strlen", 0x2000, &[("br", "x16")])
-        });
-        program.imports = Imports::new(vec![Library {
-            name: "<EXTERNAL>".into(),
-            entries: vec![LibraryEntry::Import(Import {
-                name: "strlen".into(),
-                original: None,
-                thunks: vec![Address(0x2000), Address(0x3000)],
-            })],
-        }]);
-        cx.update(gpui_kit::init);
-        let doc = open(cx, program);
-        cx.read(|cx| {
-            let colors = ThemeColors::of(cx);
-            let doc = doc.read(cx);
-            let functions = &doc.program().functions;
-            let call = |n| {
-                doc.callee(&functions[0].instructions[n])
-                    .map(|f| doc.function_hue(f, &colors))
-            };
-            assert_eq!(call(1), Some(colors.external));
-            assert_eq!(call(0), Some(colors.symbol));
-            assert_eq!(call(2), None);
-            assert_eq!(doc.function_hue(&functions[3], &colors), colors.external);
-        });
-    }
-
-    #[gpui::test]
     fn subject_prefers_target_then_instruction_then_function(cx: &mut TestAppContext) {
-        let mut program = demo_program();
-        program.references = References::new(
-            vec![
-                reference(0x1000, 0x1010, ReferenceKind::UnconditionalCall),
-                reference(0x3000, 0x1004, ReferenceKind::Data),
-                reference(0x3000, 0x1016, ReferenceKind::Data),
-            ],
-            Vec::new(),
-        );
-        let doc = open(cx, program);
+        let mut program = testing::calling_program();
+        program.references = References::new(vec![
+            reference(0x1000, 0x1010, ReferenceKind::UnconditionalCall),
+            reference(0x3000, 0x1004, ReferenceKind::Data),
+            reference(0x3000, 0x1016, ReferenceKind::Data),
+        ]);
+        let doc = testing::open(cx, program);
         let subject = |cx: &mut TestAppContext, addr| {
             doc.update(cx, |doc, cx| {
                 doc.go_to(Address(addr), cx);
@@ -695,53 +473,74 @@ mod tests {
     }
 
     #[gpui::test]
-    fn xrefs_list_sources_and_clickable_targets(cx: &mut TestAppContext) {
-        let xrefs = |cx: &mut TestAppContext, program, entry| {
-            let doc = open(cx, program);
-            cx.read(|cx| {
-                let XrefSummary { text, entries } = doc.read(cx).xrefs(Address(entry));
-                let items: Vec<_> = entries
-                    .into_iter()
-                    .map(|e| (text[e.range].to_owned(), e.target.map(|a| a.0)))
-                    .collect();
-                (text, items)
-            })
+    fn each_change_announces_only_what_it_touched(cx: &mut TestAppContext) {
+        use DocumentEvent::*;
+        let doc = testing::open(cx, testing::calling_program());
+        let mut events = cx.events(&doc);
+        let mut announced = || std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
+
+        doc.update(cx, |doc, cx| doc.go_to(Address(0x1010), cx));
+        assert_eq!(announced(), [CursorMoved(ScrollStrategy::Center)]);
+        doc.update(cx, |doc, cx| doc.move_to(Address(0x1014), cx));
+        assert_eq!(announced(), [CursorMoved(ScrollStrategy::Nearest)]);
+        doc.update(cx, |doc, cx| doc.go_to(Address(0x1012), cx));
+        assert_eq!(announced(), [], "0x1012 is inside an instruction");
+        doc.update(cx, |doc, cx| doc.back(cx));
+        assert_eq!(announced(), [CursorMoved(ScrollStrategy::Center)]);
+
+        let rename = Changes {
+            functions: vec![FunctionChange {
+                entry: Address(0x1010),
+                name: "parse".into(),
+                decompilation: None,
+            }],
+            ..Changes::default()
         };
+        let comment = Changes {
+            comments: vec![(Address(0x1000), Some("entry".into()))],
+            strings: vec![(Address(0x1000), Vec::new())],
+            ..Changes::default()
+        };
+        let bookmark = Changes {
+            bookmarks: vec![(Address(0x1004), true)],
+            ..Changes::default()
+        };
+        doc.update(cx, |doc, cx| doc.apply(&rename, cx));
+        assert_eq!(announced(), [FunctionsRenamed]);
+        doc.update(cx, |doc, cx| doc.apply(&comment, cx));
+        assert_eq!(announced(), [AnnotationsChanged]);
+        doc.update(cx, |doc, cx| doc.apply(&bookmark, cx));
+        assert_eq!(announced(), [AnnotationsChanged]);
+        doc.update(cx, |doc, cx| doc.apply(&Changes::default(), cx));
+        assert_eq!(announced(), []);
+        cx.read(|cx| {
+            let doc = doc.read(cx);
+            assert_eq!(doc.label(Address(0x1010)), "parse");
+            assert!(doc.is_bookmarked(Address(0x1004)));
+        });
 
-        let (text, entries) = xrefs(cx, demo_program(), 0x1010);
-        assert_eq!(
-            text,
-            "XREF[6]: Entry Point(*), main:00001000(c), 00001014(c), dispatch:00001020(c), \
-             00003000(*), .symtab::00000040(*)"
-        );
-        assert_eq!(
-            entries,
-            [
-                ("Entry Point(*)".into(), None),
-                ("main:00001000(c)".into(), Some(0x1000)),
-                ("00001014(c)".into(), Some(0x1014)),
-                ("dispatch:00001020(c)".into(), Some(0x1020)),
-                ("00003000(*)".into(), None),
-                (".symtab::00000040(*)".into(), None),
-            ]
-        );
-
-        let mut crowded = demo_program();
-        let data = (0..21).map(|n| reference(0x4000 + n, 0x1000, ReferenceKind::Data));
-        let offcut = reference(0x5000, 0x1001, ReferenceKind::Read);
-        crowded.references = References::new(data.chain([offcut]).collect(), Vec::new());
-        let (text, entries) = xrefs(cx, crowded, 0x1000);
-        assert_eq!(entries.len(), 20);
-        assert!(text.starts_with("XREF[21,1]: 00004000(*), 00004001(*),"));
-        assert!(text.ends_with("00004013(*), [more]"));
+        let streamed = Decompilation::Succeeded {
+            signature: "int main(void)".into(),
+            lines: Vec::new(),
+        };
+        doc.update(cx, |doc, cx| {
+            doc.fill(vec![(Address(0x1000), streamed.clone())], cx)
+        });
+        assert_eq!(announced(), [DecompilationsFilled]);
+        cx.read(|cx| {
+            let main = doc.read(cx).function_at(Address(0x1000));
+            assert_eq!(main.unwrap().decompilation, Some(streamed));
+        });
     }
 
     #[test]
-    fn focus_priority_orders_cursor_then_listing_then_functions() {
+    fn focus_priority_orders_cursor_then_code_then_names() {
         let ordered = Document::prioritize_focus(
             Some(Address(0x1010)),
-            &[Address(0x1000), Address(0x1010), Address(0x1020)],
-            &[Address(0x1000), Address(0x1030)],
+            &[
+                vec![Address(0x1000), Address(0x1010), Address(0x1020)],
+                vec![Address(0x1000), Address(0x1030)],
+            ],
         );
         assert_eq!(ordered, [0x1010, 0x1000, 0x1020, 0x1030].map(Address));
     }
