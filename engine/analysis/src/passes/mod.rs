@@ -10,6 +10,7 @@ pub(crate) mod references;
 pub(crate) mod signatures;
 mod stack_frame;
 pub(crate) mod start;
+pub(crate) mod string_table;
 pub(crate) mod strings;
 pub(crate) mod switches;
 pub(crate) mod uncovered;

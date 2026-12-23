@@ -23,6 +23,7 @@ use crate::{
         signatures::SignatureAnalyzer,
         sized_ranges,
         start::StartResolver,
+        string_table::StringTable,
         strings::StringScanner,
         switches::{SwitchAnalyzer, Switches},
         uncovered::UncoveredCode,
@@ -302,7 +303,8 @@ impl BinaryAnalyzer {
         call_returns.dedup();
         unbounded_switches.sort_unstable();
         ReferenceCollector::new(elf).collect_data_and_entry_refs(&entries, &mut references);
-        references.retain(|r| in_ranges(code, r.to.0));
+        references.retain(|r| in_ranges(code, r.to.0) || elf.is_readable_data(r.to.0));
+        let strings = StringTable::new(elf).strings(&mut references);
         let functions: Vec<Function> = results.into_iter().map(|result| result.function).collect();
 
         Program {
@@ -312,6 +314,7 @@ impl BinaryAnalyzer {
             functions,
             bookmarks: Vec::new(),
             references: References::new(references),
+            strings,
             imports: elf.imports.clone(),
             call_returns,
             unbounded_switches,

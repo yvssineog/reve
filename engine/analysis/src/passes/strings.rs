@@ -1,7 +1,7 @@
 use crate::elf::ElfImage;
 
 const MIN_WRITABLE_STRING_LEN: usize = 4;
-const MAX_STRING_LEN: usize = 512;
+pub(crate) const MAX_STRING_LEN: usize = 512;
 
 pub(crate) struct StringScanner<'a> {
     elf: &'a ElfImage,
@@ -25,7 +25,8 @@ impl<'a> StringScanner<'a> {
         Some(format!("= {formatted}"))
     }
 
-    fn direct_string(&self, addr: u64) -> Option<String> {
+    /// The text at `addr`, when it ends and is long enough to be a C string.
+    pub(crate) fn c_string(&self, addr: u64) -> Option<&'a [u8]> {
         if !self.elf.is_readable_data(addr) {
             return None;
         }
@@ -53,15 +54,10 @@ impl<'a> StringScanner<'a> {
 
         // GCC merges empty `""` literals onto the trailing NUL byte of a preceding `.rodata` string.
         if len == 0 {
-            if is_rodata
-                && terminated
-                && offset >= 2
+            let follows_text = offset >= 2
                 && Self::is_string_byte(seg.data[offset - 1])
-                && Self::is_string_byte(seg.data[offset - 2])
-            {
-                return Some("\"\"".to_owned());
-            }
-            return None;
+                && Self::is_string_byte(seg.data[offset - 2]);
+            return (is_rodata && terminated && follows_text).then_some(&[]);
         }
 
         let min_len = if is_rodata {
@@ -72,11 +68,15 @@ impl<'a> StringScanner<'a> {
         if len < min_len || (!terminated && len < MAX_STRING_LEN) {
             return None;
         }
-        Some(Self::escape(&slice[..len]))
+        Some(&slice[..len])
     }
 
-    fn is_string_byte(byte: u8) -> bool {
+    pub(crate) fn is_string_byte(byte: u8) -> bool {
         matches!(byte, 0x20..=0x7e | b'\n' | b'\r' | b'\t')
+    }
+
+    fn direct_string(&self, addr: u64) -> Option<String> {
+        self.c_string(addr).map(Self::escape)
     }
 
     fn escape(bytes: &[u8]) -> String {

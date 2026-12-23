@@ -1,4 +1,4 @@
-use crate::{Address, Changes, Decompilation, Import, Imports, References, Signature};
+use crate::{Address, Changes, Decompilation, Import, Imports, Reference, References, Signature};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Program {
@@ -7,6 +7,8 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub bookmarks: Vec<Address>,
     pub references: References,
+    /// The text in the program's data, in address order.
+    pub strings: Vec<ProgramString>,
     pub imports: Imports,
     pub start: Option<Address>,
     /// Calls and jumps to other functions after which their function is over, in order.
@@ -14,6 +16,12 @@ pub struct Program {
     /// Jumps through tables whose size the code does not check, in order.
     pub unbounded_switches: Vec<Address>,
     pub sha256: [u8; 32],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProgramString {
+    pub address: Address,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,6 +62,17 @@ impl Program {
             .find(|function| !function.instructions.is_empty())
             .or_else(|| functions.next())
             .map(|function| function.entry)
+    }
+
+    /// The references to a string, also those into the middle of it.
+    pub fn string_uses(&self, string: &ProgramString) -> impl Iterator<Item = &Reference> {
+        let len = string.text.len() as u64;
+        self.references.to_unit(string.address, len)
+    }
+
+    pub fn string_at(&self, address: Address) -> Option<&ProgramString> {
+        let found = self.strings.binary_search_by_key(&address, |s| s.address);
+        Some(&self.strings[found.ok()?])
     }
 
     /// Applies incremental edits produced by an engine session.
@@ -153,6 +172,7 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),
         }
@@ -207,6 +227,7 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),
         };
@@ -314,6 +335,7 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),
         };
