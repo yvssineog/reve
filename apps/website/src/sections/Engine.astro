@@ -1,9 +1,9 @@
 ---
 import logo from "@reve/brand/reve.svg?url";
 import { AppWindowIcon, CpuIcon, CubeIcon, FileCodeIcon } from "@phosphor-icons/react";
-import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { repo } from "@/lib/links";
+import { main } from "@/lib/program";
 
 // The pipeline as the README lays out the repository.
 const stages = [
@@ -14,8 +14,9 @@ const stages = [
 ];
 ---
 
-<div class="grid grid-cols-[minmax(0,1fr)] gap-(--gap-tile) lg:grid-cols-2">
-  <Card className="lg:min-h-(--card-h)">
+<!-- Both tiles share two rows, so that their captions start on one line. -->
+<div class="grid grid-cols-[minmax(0,1fr)] gap-(--gap-tile) lg:min-h-(--card-h) lg:grid-cols-2 lg:grid-rows-[1fr_auto] lg:*:row-span-2 lg:*:grid lg:*:grid-cols-[minmax(0,1fr)] lg:*:grid-rows-subgrid lg:*:gap-y-0">
+  <Card>
     <div class="paper grid flex-1 place-items-center px-(--inset) py-16" aria-hidden="true">
       <ol class="flex w-full max-w-[17rem] flex-col items-stretch">
         {
@@ -45,29 +46,31 @@ const stages = [
           streams C from parallel C++ SLEIGH workers. No JVM is required.
         </div>
       </div>
-      <dl class="mt-7 grid grid-cols-[auto_1fr] items-center gap-x-5 gap-y-3 text-caption">
-        <dt class="text-ink-muted">Target</dt>
-        <dd><Badge>Linux ELF x86-64</Badge></dd>
-        <dt class="text-ink-muted">May follow</dt>
-        <dd><Badge variant="outline">Windows PE</Badge></dd>
-      </dl>
     </div>
   </Card>
 
-  <Card className="group/open lg:min-h-(--card-h)">
+  <Card className="group/open">
     <div class="grid flex-1 place-items-center px-(--inset) py-16" aria-hidden="true">
-      <div class="mark relative aspect-square w-[min(19rem,62%)]">
+      <div class="mark relative aspect-square w-[min(19rem,62%)]" data-glitch-bytes={main}>
         <span class="mark-shadow absolute inset-x-[12%] bottom-[-6%] h-[14%] rounded-[50%] bg-black/50 blur-xl"></span>
         <img src={logo} alt="" width="304" height="304" class="mark-lift relative size-full" />
         <span class="mark-smoke absolute inset-0" style={`--logo: url(${logo})`}><span></span></span>
+        <canvas class="mark-lift"></canvas>
       </div>
     </div>
     <div class="lede max-w-[34rem] px-(--inset) pb-(--inset)" data-reveal>
       <div>
         <h2>Open source, MIT licensed.</h2>{" "}
-        Written by Yassine and Ali El Azdi. Read the code and build it yourself from{" "}
+        Written by Yassine Afilal El Alami Idrissi and <span class="whitespace-nowrap">Ali El Azdi</span>. Read the code and build it yourself from{" "}
         <a class="text-ink underline decoration-ink/35 decoration-1 underline-offset-[0.18em] transition-[text-decoration-color] duration-150 hover:decoration-ink" href={repo}>GitHub</a>.
       </div>
     </div>
   </Card>
 </div>
+
+<script>
+  import { glitch } from "@/scripts/glitch";
+
+  const mark = document.querySelector<HTMLElement>(".mark")!;
+  glitch(mark, mark.dataset.glitchBytes!.split(" "));
+</script>
