@@ -1,0 +1,36 @@
+---
+interface Props {
+  sections: { id: string; title: string }[];
+}
+const { sections } = Astro.props;
+---
+
+<nav aria-label="On this page" class="sticky top-24 self-start max-lg:hidden">
+  <ul class="text-caption" data-contents>
+    {
+      sections.map(({ id, title }) => (
+        <li>
+          <a href={`#${id}`} class="-ml-3 flex min-h-10 items-center border-l border-transparent pl-3 text-ink-muted transition-colors duration-150 hover:text-ink aria-[current=true]:border-lavender aria-[current=true]:text-ink">
+            {title}
+          </a>
+        </li>
+      ))
+    }
+  </ul>
+</nav>
+
+<script>
+  // Marks the section that crosses the upper third of the screen.
+  const links = new Map(
+    [...document.querySelectorAll<HTMLAnchorElement>("[data-contents] a")].map((link) => [link.hash.slice(1), link]),
+  );
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const { target, isIntersecting } of entries) {
+        links.get(target.id)?.setAttribute("aria-current", String(isIntersecting));
+      }
+    },
+    { rootMargin: "-33% 0px -66% 0px" },
+  );
+  for (const id of links.keys()) observer.observe(document.getElementById(id)!);
+</script>

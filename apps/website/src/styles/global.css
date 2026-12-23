@@ -36,6 +36,11 @@
   --indigo: oklch(0.593 0.162 280.7); /* logo line #6F6EDB */
   --belly: oklch(0.964 0.012 291.3); /* logo belly #F3F2FB */
 
+  /* Who wrote a part of the engine: the logo's hue for rêve, a plain neutral for Ghidra. */
+  --from-reve: linear-gradient(165deg in oklch, oklch(0.315 0.046 284), oklch(0.25 0.022 288));
+  --from-ghidra: oklch(0.275 0 0);
+  --line: oklch(0.93 0.003 17.4 / 0.42);
+
   /* Syntax, from apps/desktop/src/app/theme.rs (dark). The two muted inks are stronger here, to reach 4.5:1. */
   --syn-fg: oklch(1 0 0 / 0.9);
   --syn-fg-3: oklch(1 0 0 / 0.58);
@@ -122,6 +127,7 @@
   --color-ink-muted: var(--ink-muted);
   --color-ink-faint: var(--ink-faint);
   --color-rule: var(--rule);
+  --color-line: var(--line);
   --color-lavender: var(--lavender);
   --color-indigo: var(--indigo);
   --color-belly: var(--belly);

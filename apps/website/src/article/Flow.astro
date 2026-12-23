@@ -1,0 +1,53 @@
+---
+/** What passes from one layer to the next, and what comes back. */
+interface Props {
+  down: string;
+  up?: string;
+}
+const { down, up } = Astro.props;
+---
+
+<div class="flow" data-both={up ? "" : undefined}>
+  {up && <p class="text-right"><span class="sr-only">Up: </span>{up}</p>}
+  {up && <span class="line up" aria-hidden="true"></span>}
+  <span class="line" aria-hidden="true"></span>
+  <p><span class="sr-only">Down: </span>{down}</p>
+</div>
+
+<style>
+  .flow {
+    display: grid;
+    grid-template-columns: 1px minmax(0, 1fr);
+    align-items: center;
+    column-gap: 0.875rem;
+    min-height: 4.5rem;
+    padding-block: 0.625rem;
+    padding-left: 50%;
+    font-size: var(--text-caption);
+    line-height: 1.25rem;
+    color: var(--ink-muted);
+  }
+  .flow[data-both] {
+    grid-template-columns: minmax(0, 1fr) 1px 1px minmax(0, 1fr);
+    padding-left: 0;
+  }
+  .line {
+    position: relative;
+    align-self: stretch;
+    background: var(--line);
+  }
+  .line::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    left: 50%;
+    width: 7px;
+    height: 7px;
+    border: solid var(--line);
+    border-width: 0 1px 1px 0;
+    transform: translateX(-50%) rotate(45deg);
+  }
+  .up {
+    rotate: 180deg;
+  }
+</style>
