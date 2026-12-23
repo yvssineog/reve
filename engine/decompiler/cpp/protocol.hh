@@ -62,6 +62,11 @@ struct GlobalInit {
   std::string name;
 };
 
+struct StringInit {
+  uint64_t addr = 0;
+  std::string text;
+};
+
 struct CommentInit {
   uint64_t func_entry = 0;
   uint64_t addr = 0;
@@ -73,6 +78,7 @@ struct InitPayload {
   std::vector<AddrRange> readonly_ranges;
   std::vector<FuncInit> funcs;
   std::vector<GlobalInit> globals;
+  std::vector<StringInit> strings;
   std::vector<CommentInit> comments;
 };
 
@@ -153,6 +159,13 @@ public:
     payload.globals.resize(num_globals);
     for (auto &g : payload.globals) {
       if (!readU64(g.addr) || !readU32(g.size) || !readString(g.name)) return false;
+    }
+
+    uint32_t num_strings = 0;
+    if (!readU32(num_strings)) return false;
+    payload.strings.resize(num_strings);
+    for (auto &s : payload.strings) {
+      if (!readU64(s.addr) || !readString(s.text)) return false;
     }
 
     uint32_t num_comments = 0;

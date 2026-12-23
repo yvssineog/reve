@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <iomanip>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -29,6 +30,10 @@
 namespace reve {
 
 class DecompileWorker {
+/// The host cuts longer strings here.
+constexpr size_t MAX_STRING_LEN = 512;
+constexpr size_t MAX_STRING_NAME = 24;
+
 public:
   DecompileWorker(std::string sleigh_home, std::string arch_id, unsigned budget_seconds)
       : sleigh_home_(std::move(sleigh_home)),
@@ -126,6 +131,8 @@ private:
     }
 
     for (const auto &c : payload.comments) {
+    for (const auto &s : payload.strings) registerString(s);
+
       if (!c.text.empty()) {
         arch_->commentdb->addComment(ghidra::Comment::user2,
                                      ghidra::Address(code_space_, c.func_entry),
@@ -136,6 +143,26 @@ private:
   }
 
   void registerFunction(const FuncInit &fn, ghidra::Scope *existing_scope) {
+  /// Gives the string a symbol, which is how the decompiler tells its address from a number.
+  void registerString(const StringInit &string) {
+    try {
+      ghidra::Address addr(code_space_, string.addr);
+      arch_->strings().add(addr, string.text, string.text.size() >= MAX_STRING_LEN);
+      if (global_scope_->queryContainer(addr, 1, ghidra::Address()) != nullptr) return;
+      std::ostringstream name;
+      name << "s_";
+      for (char c : string.text.substr(0, MAX_STRING_NAME)) {
+        name << (std::isalnum(static_cast<unsigned char>(c)) != 0 ? c : '_');
+      }
+      name << '_' << std::hex << std::setw(8) << std::setfill('0') << string.addr;
+      ghidra::TypeFactory *tf = arch_->types;
+      ghidra::Datatype *type =
+          tf->getTypeArray(static_cast<ghidra::int4>(string.text.size()), tf->getTypeChar(1));
+      global_scope_->addSymbol(name.str(), type, addr, ghidra::Address());
+    } catch (const ghidra::LowlevelError &) {
+    }
+  }
+
     ghidra::Scope *scope = existing_scope;
     if (scope == nullptr) {
       scope = global_scope_;

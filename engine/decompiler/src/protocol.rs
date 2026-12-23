@@ -104,6 +104,12 @@ impl WorkerPayload {
             Self::write_str_vec(&mut buf, name);
         }
 
+        Self::write_u32_vec(&mut buf, program.strings.len() as u32);
+        for string in &program.strings {
+            Self::write_u64_vec(&mut buf, string.address.0);
+            Self::write_str_vec(&mut buf, &string.text);
+        }
+
         let comments: Vec<(u64, u64, &str)> = edits
             .comments
             .iter()
