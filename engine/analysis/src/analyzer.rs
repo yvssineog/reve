@@ -316,6 +316,7 @@ impl BinaryAnalyzer {
             start: Self::resolve_start(elf, &functions, &entries),
             functions,
             bookmarks: Vec::new(),
+            history: Vec::new(),
             references: References::new(references),
             strings,
             imports: elf.imports.clone(),

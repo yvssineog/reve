@@ -11,6 +11,12 @@ constexpr uint8_t CMD_QUIT = 0;
 constexpr uint8_t CMD_DECOMPILE = 1;
 constexpr uint8_t CMD_RENAME = 2;
 constexpr uint8_t CMD_COMMENT = 3;
+constexpr uint8_t CMD_DECLARE = 4;
+constexpr uint8_t CMD_FIND_VARIABLES = 5;
+
+constexpr uint8_t FOUND_NOTHING = 0;
+constexpr uint8_t FOUND_PARAMETER = 1;
+constexpr uint8_t FOUND_LOCAL = 2;
 
 constexpr uint8_t STATUS_OK = 1;
 constexpr uint8_t STATUS_ERR = 2;
@@ -36,6 +42,21 @@ struct AddrRange {
 struct ParamInit {
   std::string ty;
   std::string name;
+  /// Where the value arrives, empty when the calling convention says.
+  std::string space;
+  uint64_t offset = 0;
+};
+
+/// A local variable with a name and type of its own, found again by where its value is.
+struct VariableInit {
+  std::string name;
+  std::string ty;
+  std::string space;
+  uint64_t offset = 0;
+  /// Stands in for `space` and `offset` when several variables share the storage.
+  uint64_t hash = 0;
+  bool has_use_point = false;
+  uint64_t use_point = 0;
 };
 
 struct SwitchInit {
@@ -54,6 +75,7 @@ struct FuncInit {
   std::vector<uint64_t> call_returns;
   /// Switches whose jump table has no size the decompiler could find.
   std::vector<SwitchInit> unbounded_switches;
+  std::vector<VariableInit> variables;
 };
 
 struct GlobalInit {
@@ -138,20 +160,14 @@ public:
         if (!readString(part)) return false;
       }
       if (!readString(fn.name)) return false;
-      if ((fn.flags & FUNC_HAS_PROTO) != 0) {
-        uint32_t param_len = 0;
-        if (!readString(fn.ret_type) || !readU32(param_len)) return false;
-        fn.params.resize(param_len);
-        for (auto &param : fn.params) {
-          if (!readString(param.ty) || !readString(param.name)) return false;
-        }
-      }
+      if (!readPrototype(fn)) return false;
       uint32_t num_switches = 0;
       if (!readAddresses(fn.call_returns) || !readU32(num_switches)) return false;
       fn.unbounded_switches.resize(num_switches);
       for (auto &sw : fn.unbounded_switches) {
         if (!readU64(sw.jump) || !readAddresses(sw.cases)) return false;
       }
+      if (!readVariables(fn.variables)) return false;
     }
 
     uint32_t num_globals = 0;
@@ -176,6 +192,58 @@ public:
     }
 
     return true;
+  }
+
+  /// Reads what `fn.flags` says is there.
+  bool readPrototype(FuncInit &fn) {
+    fn.params.clear();
+    if ((fn.flags & FUNC_HAS_PROTO) == 0) return true;
+    uint32_t param_len = 0;
+    if (!readString(fn.ret_type) || !readU32(param_len)) return false;
+    fn.params.resize(param_len);
+    for (auto &param : fn.params) {
+      if (!readString(param.ty) || !readString(param.name) || !readString(param.space) ||
+          !readU64(param.offset)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool readVariables(std::vector<VariableInit> &variables) {
+    uint32_t count = 0;
+    if (!readU32(count)) return false;
+    variables.resize(count);
+    for (auto &v : variables) {
+      uint8_t has_use_point = 0;
+      if (!readString(v.name) || !readString(v.ty) || !readString(v.space) ||
+          !readU64(v.offset) || !readU64(v.hash) || !readU8(has_use_point) ||
+          !readU64(v.use_point)) {
+        return false;
+      }
+      v.has_use_point = has_use_point != 0;
+    }
+    return true;
+  }
+
+  bool writePrototype(const FuncInit &fn) {
+    if (!writeU8(fn.flags) || !writeString(fn.ret_type) ||
+        !writeU32(static_cast<uint32_t>(fn.params.size()))) {
+      return false;
+    }
+    for (const auto &param : fn.params) {
+      if (!writeString(param.ty) || !writeString(param.name) || !writeString(param.space) ||
+          !writeU64(param.offset)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool writeVariable(const VariableInit &v) {
+    return writeString(v.name) && writeString(v.ty) && writeString(v.space) &&
+           writeU64(v.offset) && writeU64(v.hash) && writeU8(v.has_use_point ? 1 : 0) &&
+           writeU64(v.use_point);
   }
 
 private:

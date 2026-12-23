@@ -50,6 +50,8 @@ pub trait ProgramStream: Send {
 pub trait EngineSession: Send {
     fn updates(&mut self) -> Option<Box<dyn ProgramStream>>;
     fn edit(&mut self, edit: &Edit) -> Result<Changes, EditError>;
+    /// Takes back the edit with this id in the program's history.
+    fn undo(&mut self, id: u64) -> Result<Changes, EditError>;
     fn stopper(&self) -> Arc<dyn Stopper>;
     fn close(self: Box<Self>) -> io::Result<()>;
 }

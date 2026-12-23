@@ -1,15 +1,17 @@
 use std::{io, slice, sync::Arc};
 
 use reve_model::{
-    Address, Changes, Decompilation, Edit, EditError, EngineSession, FunctionChange, ProgramStream,
-    Stopper,
+    Address, Changes, Decompilation, Edit, EditError, EngineSession, FunctionChange, HistoryChange,
+    ProgramStream, Stopper, VariableChange,
 };
 
 use crate::{
+    declaration::FunctionDeclaration,
     edit_file::EditFile,
     edits::EditStore,
     index::ProgramIndex,
     pool::{WorkQueue, WorkerEdit, WorkerPool, WorkerSpawnSpec},
+    variables::{self, VariableEdit},
     worker::WorkerProcess,
 };
 
@@ -107,16 +109,64 @@ impl DecompilerSession {
             let decompilation = self
                 .on_edit_worker(|worker| worker.decompile(entry))
                 .unwrap_or_else(|err| Decompilation::Failed(err.to_string()));
-            functions.push(FunctionChange {
-                entry,
-                name: self.index.current_name(entry).unwrap_or("").to_owned(),
-                decompilation: Some(decompilation),
-            });
+            functions.push(self.changed(entry, decompilation));
         }
         functions
     }
 
-    fn apply_rename(&mut self, entry: Address, name: &str) -> Result<Changes, EditError> {
+    fn changed(&self, entry: Address, decompilation: Decompilation) -> FunctionChange {
+        FunctionChange {
+            entry,
+            name: self.index.current_name(entry).unwrap_or("").to_owned(),
+            signature: None,
+            decompilation: Some(decompilation),
+        }
+    }
+
+    /// Makes `edit` on top of `edits`, which hold the history with it.
+    fn apply(&mut self, edits: EditStore, edit: &Edit) -> Result<Changes, EditError> {
+        match edit {
+            Edit::Rename { entry, name } => self.apply_rename(edits, *entry, name),
+            Edit::Comment { address, text } => self.apply_comment(edits, *address, text),
+            Edit::Bookmark { address, on } => self.apply_bookmark(edits, *address, *on),
+            Edit::Variables { function, changes } => {
+                self.apply_variables(edits, *function, changes)
+            }
+        }
+    }
+
+    /// The name or text that `edit` replaces, `None` when it leaves everything as it is.
+    fn replaced_by(&self, edit: &Edit) -> Option<String> {
+        let (before, is_same) = match edit {
+            Edit::Rename { entry, name } => {
+                let current = self.index.current_name(*entry).unwrap_or("");
+                let name = match name.trim() {
+                    "" => self.index.original_name(*entry).unwrap_or(""),
+                    name => name,
+                };
+                (current.to_owned(), name == current)
+            }
+            Edit::Comment { address, text } => {
+                let current = self.edits.comments.get(&address.0);
+                let current = current.cloned().unwrap_or_default();
+                let is_same = current == *text;
+                (current, is_same)
+            }
+            Edit::Bookmark { address, on } => {
+                let is_same = self.edits.bookmarks.contains(&address.0) == *on;
+                (String::new(), is_same)
+            }
+            Edit::Variables { changes, .. } => (String::new(), changes.is_empty()),
+        };
+        (!is_same).then_some(before)
+    }
+
+    fn apply_rename(
+        &mut self,
+        mut edits: EditStore,
+        entry: Address,
+        name: &str,
+    ) -> Result<Changes, EditError> {
         let Some(original) = self.index.original_name(entry).map(str::to_owned) else {
             return Err(EditError::Refused(format!(
                 "No function at {:08x}.",
@@ -129,8 +179,7 @@ impl DecompilerSession {
                 "Function names cannot contain whitespace.".into(),
             ));
         }
-        let mut edits = self.edits.clone();
-        let effective = if trimmed.is_empty() {
+        let effective = if trimmed.is_empty() || trimmed == original {
             edits.renames.remove(&entry.0);
             original
         } else {
@@ -152,7 +201,12 @@ impl DecompilerSession {
         })
     }
 
-    fn apply_comment(&mut self, address: Address, text: &str) -> Result<Changes, EditError> {
+    fn apply_comment(
+        &mut self,
+        mut edits: EditStore,
+        address: Address,
+        text: &str,
+    ) -> Result<Changes, EditError> {
         let Some(func_entry) = self.index.function_of(address) else {
             return Err(EditError::Refused(format!(
                 "No instruction at {:08x}.",
@@ -160,7 +214,6 @@ impl DecompilerSession {
             )));
         };
 
-        let mut edits = self.edits.clone();
         let comment_opt = if text.is_empty() {
             edits.comments.remove(&address.0);
             None
@@ -189,8 +242,12 @@ impl DecompilerSession {
         })
     }
 
-    fn apply_bookmark(&mut self, address: Address, on: bool) -> Result<Changes, EditError> {
-        let mut edits = self.edits.clone();
+    fn apply_bookmark(
+        &mut self,
+        mut edits: EditStore,
+        address: Address,
+        on: bool,
+    ) -> Result<Changes, EditError> {
         if on {
             edits.bookmarks.insert(address.0);
         } else {
@@ -199,6 +256,84 @@ impl DecompilerSession {
         self.save(edits)?;
         Ok(Changes {
             bookmarks: vec![(address, on)],
+            ..Changes::default()
+        })
+    }
+
+    fn apply_variables(
+        &mut self,
+        edits: EditStore,
+        function: Address,
+        changes: &[VariableChange],
+    ) -> Result<Changes, EditError> {
+        let refused = |err: io::Error| EditError::Refused(err.to_string());
+        let edit = VariableEdit::new(changes)?;
+        let found = self
+            .on_edit_worker(|worker| worker.find_variables(function, &edit.names()))
+            .map_err(refused)?;
+        let (declaration, shown) = edit.declare(self.edits.declaration(function), found)?;
+
+        let attempt = self.worker_edit(function, declaration.clone());
+        let decompilation = self
+            .on_edit_worker(|worker| {
+                WorkerSpawnSpec::apply_edits(worker, slice::from_ref(&attempt))?;
+                worker.decompile(function)
+            })
+            .map_err(refused)?;
+        if let Some(why) = variables::dropped(&decompilation, &shown) {
+            let undo = self.worker_edit(function, self.edits.declaration(function));
+            self.on_edit_worker(|worker| {
+                WorkerSpawnSpec::apply_edits(worker, slice::from_ref(&undo))
+            })
+            .map_err(EditError::Lost)?;
+            return Err(EditError::Refused(why));
+        }
+        self.apply_declaration(edits, function, declaration, Some(decompilation))
+    }
+
+    fn worker_edit(&self, function: Address, mut declaration: FunctionDeclaration) -> WorkerEdit {
+        if declaration.prototype.is_none() {
+            declaration.prototype = self.index.original_prototype(function);
+        }
+        WorkerEdit::Declare {
+            entry: function,
+            declaration,
+        }
+    }
+
+    fn apply_declaration(
+        &mut self,
+        mut edits: EditStore,
+        function: Address,
+        declaration: FunctionDeclaration,
+        decompilation: Option<Decompilation>,
+    ) -> Result<Changes, EditError> {
+        let prototype = declaration.prototype.clone();
+        let is_new_prototype = prototype != self.edits.declaration(function).prototype;
+        let edit = self.worker_edit(function, declaration.clone());
+        if declaration.is_empty() {
+            edits.declarations.remove(&function.0);
+        } else {
+            edits.declarations.insert(function.0, declaration);
+        }
+        self.commit(edit, edits)?;
+
+        let mut functions = match decompilation {
+            Some(decompilation) => vec![self.changed(function, decompilation)],
+            None => self.redecompile(&[function]),
+        };
+        if is_new_prototype {
+            let mut callers = self.index.callers_of(function).to_vec();
+            callers.retain(|caller| *caller != function);
+            functions.extend(self.redecompile(&callers));
+            let mut signature = self.index.original_signature(function).cloned();
+            if let (Some(signature), Some(prototype)) = (&mut signature, prototype) {
+                prototype.apply_to(signature);
+            }
+            functions[0].signature = signature;
+        }
+        Ok(Changes {
+            functions,
             ..Changes::default()
         })
     }
@@ -224,11 +359,37 @@ impl EngineSession for DecompilerSession {
         if let Some(refusal) = self.file.refusal() {
             return Err(refusal);
         }
-        match edit {
-            Edit::Rename { entry, name } => self.apply_rename(*entry, name),
-            Edit::Comment { address, text } => self.apply_comment(*address, text),
-            Edit::Bookmark { address, on } => self.apply_bookmark(*address, *on),
+        let Some(before) = self.replaced_by(edit) else {
+            return Ok(Changes::default());
+        };
+        let mut edits = self.edits.clone();
+        let entry = edits.record(edit, before);
+        let changes = self.apply(edits, edit)?;
+        Ok(Changes {
+            history: Some(HistoryChange::Made(entry)),
+            ..changes
+        })
+    }
+
+    fn undo(&mut self, id: u64) -> Result<Changes, EditError> {
+        if let Some(refusal) = self.file.refusal() {
+            return Err(refusal);
         }
+        let mut edits = self.edits.clone();
+        let record = edits.take(id)?;
+        let entry = record.entry();
+        let changes = match entry.edit {
+            Edit::Rename { entry: at, .. } => self.apply_rename(edits, at, &entry.before),
+            Edit::Comment { address, .. } => self.apply_comment(edits, address, &entry.before),
+            Edit::Bookmark { address, on } => self.apply_bookmark(edits, address, !on),
+            Edit::Variables { function, .. } => {
+                self.apply_declaration(edits, function, record.declaration, None)
+            }
+        }?;
+        Ok(Changes {
+            history: Some(HistoryChange::Undone(id)),
+            ..changes
+        })
     }
 
     fn stopper(&self) -> Arc<dyn Stopper> {

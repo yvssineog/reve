@@ -80,7 +80,7 @@ impl ListingPane {
                 self.cursor_row = self.layout.cursor_row(doc.address());
             }
             DocumentEvent::AnnotationsChanged => {}
-            DocumentEvent::DecompilationsFilled => return,
+            DocumentEvent::DecompilationsFilled | DocumentEvent::HistoryChanged => return,
         }
         cx.notify();
     }
@@ -570,6 +570,7 @@ mod tests {
             functions: vec![FunctionChange {
                 entry: Address(0x1010),
                 name: "parse".into(),
+                signature: None,
                 decompilation: None,
             }],
             ..Changes::default()

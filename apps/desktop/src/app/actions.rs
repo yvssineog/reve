@@ -26,6 +26,8 @@ actions!(
         NextPane,
         PreviousPane,
         RenameFunction,
+        SetVariableType,
+        UndoChange,
         Comment,
         ToggleBookmark,
         CopyAddress,

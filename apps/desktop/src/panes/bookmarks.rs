@@ -18,7 +18,7 @@ impl BookmarksPane {
             DocumentEvent::CursorMoved(_)
             | DocumentEvent::FunctionsRenamed
             | DocumentEvent::AnnotationsChanged => cx.notify(),
-            DocumentEvent::DecompilationsFilled => {}
+            DocumentEvent::DecompilationsFilled | DocumentEvent::HistoryChanged => {}
         });
         Self {
             table: Table::new(document.clone(), cx),

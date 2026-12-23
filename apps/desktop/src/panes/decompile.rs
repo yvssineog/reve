@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui_kit::base::actions::Confirm;
+use gpui_kit::base::actions::{Confirm, SelectLeft, SelectRight};
 use gpui_kit::component::input::Copy;
 use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
 use gpui_kit::*;
@@ -38,6 +38,25 @@ impl DecompileLine {
         self.addresses.binary_search(&address).is_ok()
     }
 
+    /// The variables and parameters named in the line.
+    fn variables(&self) -> impl DoubleEndedIterator<Item = Range<usize>> + '_ {
+        let named = |kind| matches!(kind, TokenKind::Variable | TokenKind::Parameter);
+        let spans = self.spans.iter().filter(move |(_, kind)| named(*kind));
+        spans.map(|(span, _)| span.clone())
+    }
+
+    /// The type written before the name at `span`, in a declaration.
+    fn declared_type(&self, span: Range<usize>) -> String {
+        let before = &self.text[..span.start];
+        let start = before.rfind(['(', ',']).map_or(0, |ix| ix + 1);
+        let rest = self.text[span.end..].trim_start();
+        let count = rest
+            .split_once(']')
+            .filter(|(count, _)| count.starts_with('['));
+        let count = count.map_or(String::new(), |(count, _)| format!("{count}]"));
+        format!("{}{count}", before[start..].trim())
+    }
+
     fn target(&self, cursor: Address) -> Option<Address> {
         if self.contains(cursor) {
             None
@@ -56,6 +75,8 @@ pub struct DecompilePane {
     code: Result<Vec<DecompileLine>, SharedString>,
     /// The line the keys are on. Several lines can hold the cursor's instruction, or none.
     line: usize,
+    /// The variable or parameter that commands act on: a place in `line`.
+    picked: Option<Range<usize>>,
     waiting: bool,
     scroll: UniformListScrollHandle,
     _events: Subscription,
@@ -73,6 +94,7 @@ impl DecompilePane {
             name: function.name.clone().into(),
             code: Self::build_lines(function.decompilation.as_ref(), waiting),
             line: 0,
+            picked: None,
             waiting,
             document,
             focus: cx.focus_handle(),
@@ -94,6 +116,25 @@ impl DecompilePane {
         Ok(lines.join("\n"))
     }
 
+    /// The function, and the picked variable in it with its type.
+    pub fn variable(&self) -> Option<(Address, String, String)> {
+        let name = self.picked_name()?;
+        let lines = self.code.as_deref().ok()?;
+        // Parameters and variables are declared before anything uses them.
+        let ty = lines.iter().find_map(|line| {
+            let span = line
+                .variables()
+                .find(|span| &line.text[span.clone()] == name)?;
+            Some(line.declared_type(span))
+        });
+        Some((self.entry, name.to_owned(), ty?))
+    }
+
+    fn picked_name(&self) -> Option<&str> {
+        let line = self.code.as_deref().ok()?.get(self.line)?;
+        line.text.get(self.picked.clone()?)
+    }
+
     fn on_document_event(
         &mut self,
         document: Entity<Document>,
@@ -108,12 +149,15 @@ impl DecompilePane {
             DocumentEvent::CursorMoved(_) => moved,
             DocumentEvent::FunctionsRenamed => true,
             DocumentEvent::DecompilationsFilled if self.waiting && !waiting => true,
-            DocumentEvent::DecompilationsFilled | DocumentEvent::AnnotationsChanged => return,
+            DocumentEvent::DecompilationsFilled
+            | DocumentEvent::AnnotationsChanged
+            | DocumentEvent::HistoryChanged => return,
         };
         if reload {
             (self.entry, self.waiting) = (function.entry, waiting);
             self.name = function.name.clone().into();
             self.code = Self::build_lines(function.decompilation.as_ref(), waiting);
+            self.picked = None;
         }
         if moved {
             self.line = 0;
@@ -150,6 +194,27 @@ impl DecompilePane {
         }
     }
 
+    fn step_variable(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(line) = self
+            .code
+            .as_deref()
+            .ok()
+            .and_then(|lines| lines.get(self.line))
+        else {
+            return;
+        };
+        let next = match &self.picked {
+            Some(at) if forward => line.variables().find(|span| span.start > at.start),
+            Some(at) => line.variables().rfind(|span| span.start < at.start),
+            None if forward => line.variables().next(),
+            None => line.variables().next_back(),
+        };
+        if next.is_some() {
+            self.picked = next;
+            cx.notify();
+        }
+    }
+
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let lines = self.code.as_deref().unwrap_or_default();
         if let Some(line) = lines.get(self.line) {
@@ -160,6 +225,7 @@ impl DecompilePane {
 
     fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.line = ix;
+        self.picked = None;
         cx.notify();
         let lines = self.code.as_deref().unwrap_or_default();
         if let Some(address) = lines.get(ix).and_then(|line| line.target(self.address)) {
@@ -234,17 +300,46 @@ impl DecompilePane {
                         let focused = this.focus.is_focused(window);
                         let colors = ThemeColors::of(cx);
                         let lines = this.code.as_deref().unwrap_or_default();
+                        let picked = this.picked_name();
                         range
                             .map(|ix| {
                                 let line = &lines[ix];
+                                let variables: Vec<_> = line.variables().collect();
+                                let is_picked =
+                                    |span: &Range<usize>| line.text.get(span.clone()) == picked;
                                 let spans = line.spans.iter().filter_map(|(span, kind)| {
-                                    Some((
-                                        span.clone(),
-                                        panes::ink(Self::token_hue(*kind, &colors)?),
-                                    ))
+                                    let hue = Self::token_hue(*kind, &colors);
+                                    let style = match hue {
+                                        Some(hue) => panes::ink(hue),
+                                        None if variables.contains(span) && is_picked(span) => {
+                                            HighlightStyle {
+                                                background_color: Some(colors.cursor),
+                                                underline: Some(UnderlineStyle {
+                                                    thickness: px(1.),
+                                                    color: Some(colors.mnemonic),
+                                                    wavy: false,
+                                                }),
+                                                ..HighlightStyle::default()
+                                            }
+                                        }
+                                        None => return None,
+                                    };
+                                    Some((span.clone(), style))
                                 });
                                 let text =
                                     StyledText::new(line.text.clone()).with_highlights(spans);
+                                let pane = cx.weak_entity();
+                                let text = InteractiveText::new(("code", ix), text).on_click(
+                                    variables.clone(),
+                                    move |span, _, cx| {
+                                        let span = variables[span].clone();
+                                        pane.update(cx, |this, cx| {
+                                            this.picked = Some(span);
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    },
+                                );
                                 let marked = if focused {
                                     ix == this.line
                                 } else {
@@ -288,6 +383,8 @@ impl Render for DecompilePane {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::step))
+            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.step_variable(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectRight, _, cx| this.step_variable(true, cx)))
             .on_action(|_: &Confirm, window, cx| {
                 window.dispatch_action(GoToListing.boxed_clone(), cx);
             })
@@ -483,6 +580,7 @@ mod tests {
             functions: vec![FunctionChange {
                 entry: Address(0x1000),
                 name: "start".into(),
+                signature: None,
                 decompilation: Some(testing::decompiled("void start(void)")),
             }],
             ..Changes::default()

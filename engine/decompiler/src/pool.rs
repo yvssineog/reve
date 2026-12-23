@@ -12,7 +12,7 @@ use std::{
 
 use reve_model::{Address, Decompilation, ProgramStream, Steer, Stopper, StreamOutcome};
 
-use crate::{protocol::WorkerPayload, worker::WorkerProcess};
+use crate::{declaration::FunctionDeclaration, protocol::WorkerPayload, worker::WorkerProcess};
 
 const MAX_BATCH_SIZE: usize = 32;
 
@@ -26,6 +26,10 @@ pub(crate) enum WorkerEdit {
         func_entry: Address,
         addr: Address,
         text: String,
+    },
+    Declare {
+        entry: Address,
+        declaration: FunctionDeclaration,
     },
 }
 
@@ -58,6 +62,9 @@ impl WorkerSpawnSpec {
                     addr,
                     text,
                 } => worker.comment(*func_entry, *addr, text)?,
+                WorkerEdit::Declare { entry, declaration } => {
+                    worker.declare(*entry, declaration)?
+                }
             }
         }
         Ok(())

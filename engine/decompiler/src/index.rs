@@ -1,12 +1,13 @@
 use std::collections::{BTreeSet, HashMap};
 
-use reve_model::{Address, Program, Site};
+use reve_model::{Address, Program, Signature, Site};
 
-use crate::edits::EditStore;
+use crate::{declaration::Prototype, edits::EditStore};
 
 pub(crate) struct ProgramIndex {
     original_names: HashMap<Address, String>,
     current_names: HashMap<Address, String>,
+    original_signatures: HashMap<Address, Signature>,
     insn_to_func: HashMap<Address, Address>,
     original_strings: HashMap<Address, Vec<String>>,
     callers_of: HashMap<Address, Vec<Address>>,
@@ -16,11 +17,15 @@ impl ProgramIndex {
     pub(crate) fn from_program(program: &Program, edits: &EditStore) -> Self {
         let mut original_names = HashMap::with_capacity(program.functions.len());
         let mut current_names = HashMap::with_capacity(program.functions.len());
+        let mut original_signatures = HashMap::with_capacity(program.functions.len());
         let mut insn_to_func = HashMap::new();
         let mut original_strings = HashMap::new();
 
         for func in &program.functions {
             original_names.insert(func.entry, func.name.clone());
+            if let Some(signature) = &func.signature {
+                original_signatures.insert(func.entry, signature.clone());
+            }
             let current = edits
                 .renames
                 .get(&func.entry.0)
@@ -53,6 +58,7 @@ impl ProgramIndex {
         Self {
             original_names,
             current_names,
+            original_signatures,
             insn_to_func,
             original_strings,
             callers_of,
@@ -65,6 +71,17 @@ impl ProgramIndex {
 
     pub(crate) fn current_name(&self, entry: Address) -> Option<&str> {
         self.current_names.get(&entry).map(String::as_str)
+    }
+
+    pub(crate) fn original_signature(&self, entry: Address) -> Option<&Signature> {
+        self.original_signatures.get(&entry)
+    }
+
+    /// What the decompiler is told about a function that nobody declared.
+    pub(crate) fn original_prototype(&self, entry: Address) -> Option<Prototype> {
+        self.original_signature(entry)
+            .filter(|signature| signature.thunk || signature.declared)
+            .and_then(Prototype::from_signature)
     }
 
     pub(crate) fn function_of(&self, insn: Address) -> Option<Address> {

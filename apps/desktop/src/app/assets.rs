@@ -33,7 +33,9 @@ const ICONS: &[(&str, &[u8])] = icons![
     "panel-closed",
     "bookmark-simple-duotone",
     "copy-duotone",
-    "arrows-left-right-duotone"
+    "arrows-left-right-duotone",
+    "quotes-duotone",
+    "clock-counter-clockwise-duotone"
 ];
 
 pub struct AppAssets;

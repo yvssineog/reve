@@ -6,19 +6,25 @@ use std::{
 use reve_analysis::ElfImage;
 use reve_model::{Address, CallingConvention, Function, Program, ReferenceKind};
 
-use crate::{edits::EditStore, index::ProgramIndex};
+use crate::{
+    declaration::{Prototype, Variable},
+    edits::EditStore,
+    index::ProgramIndex,
+};
 
 pub(crate) const CMD_QUIT: u8 = 0;
 pub(crate) const CMD_DECOMPILE: u8 = 1;
 pub(crate) const CMD_RENAME: u8 = 2;
 pub(crate) const CMD_COMMENT: u8 = 3;
+pub(crate) const CMD_DECLARE: u8 = 4;
+pub(crate) const CMD_FIND_VARIABLES: u8 = 5;
 pub(crate) const STATUS_OK: u8 = 1;
 
 const FUNC_NORETURN: u8 = 0x01;
 const FUNC_THUNK: u8 = 0x02;
 const FUNC_THISCALL: u8 = 0x04;
-const FUNC_HAS_PROTO: u8 = 0x08;
-const FUNC_VARARGS: u8 = 0x10;
+pub(crate) const FUNC_HAS_PROTO: u8 = 0x08;
+pub(crate) const FUNC_VARARGS: u8 = 0x10;
 
 #[derive(Clone, Debug)]
 pub(crate) struct WorkerPayload {
@@ -83,6 +89,9 @@ impl WorkerPayload {
                 Self::write_u64_vec(&mut buf, jump.0);
                 Self::write_addresses(&mut buf, &cases);
             }
+            let declared = edits.declarations.get(&func.entry.0);
+            let variables = declared.map_or(&[][..], |declared| &declared.variables);
+            Variable::write_all(variables, &mut buf).expect("a Vec takes every write");
         }
 
         let globals: Vec<(u64, u32, &str)> = elf
@@ -156,11 +165,10 @@ impl WorkerPayload {
         let noreturn = signature.is_some_and(|s| s.noreturn);
         let thunk = signature.is_some_and(|s| s.thunk);
         let thiscall = signature.is_some_and(|s| s.convention == Some(CallingConvention::Thiscall));
-        let prototype = signature.filter(|s| {
-            (s.thunk || s.declared) && (s.return_type.is_some() || s.parameters.is_some())
-        });
-        let parameters = prototype.and_then(|s| s.parameters.as_ref());
-        let varargs = parameters.is_some_and(|list| list.varargs);
+        let prototype = signature
+            .filter(|s| s.thunk || s.declared)
+            .and_then(Prototype::from_signature);
+        let varargs = prototype.as_ref().is_some_and(|p| p.varargs);
         let flags = [
             (noreturn, FUNC_NORETURN),
             (thunk, FUNC_THUNK),
@@ -180,13 +188,7 @@ impl WorkerPayload {
         }
         Self::write_str_vec(buf, &func.name);
         if let Some(prototype) = prototype {
-            let items = parameters.map_or(&[][..], |list| &list.items);
-            Self::write_str_vec(buf, prototype.return_type.as_deref().unwrap_or("undefined"));
-            Self::write_u32_vec(buf, items.len() as u32);
-            for parameter in items {
-                Self::write_str_vec(buf, &parameter.ty);
-                Self::write_str_vec(buf, &parameter.name);
-            }
+            prototype.write_types(buf).expect("a Vec takes every write");
         }
     }
 
@@ -299,7 +301,9 @@ mod tests {
                     text("int"),
                     1u32.to_le_bytes().to_vec(),
                     text("char *"),
-                    text("__format")
+                    text("__format"),
+                    text(""),
+                    0u64.to_le_bytes().to_vec(),
                 ]
                 .concat()
             )

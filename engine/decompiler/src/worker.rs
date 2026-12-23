@@ -8,10 +8,11 @@ use std::{
 use reve_model::{Address, Decompilation};
 
 use crate::{
+    declaration::{Found, FunctionDeclaration},
     markup::MarkupParser,
     protocol::{
-        CMD_COMMENT, CMD_DECOMPILE, CMD_QUIT, CMD_RENAME, STATUS_OK, WorkerPayload, read_string,
-        read_u8, read_u32, read_u64, write_str,
+        CMD_COMMENT, CMD_DECLARE, CMD_DECOMPILE, CMD_FIND_VARIABLES, CMD_QUIT, CMD_RENAME,
+        STATUS_OK, WorkerPayload, read_string, read_u8, read_u32, read_u64, write_str,
     },
 };
 
@@ -110,6 +111,32 @@ impl WorkerProcess {
         }
     }
 
+    pub(crate) fn declare(
+        &mut self,
+        entry: Address,
+        declaration: &FunctionDeclaration,
+    ) -> io::Result<()> {
+        self.stdin.write_all(&[CMD_DECLARE])?;
+        self.stdin.write_all(&entry.0.to_le_bytes())?;
+        declaration.write(&mut self.stdin)?;
+        self.stdin.flush()?;
+        if read_u8(&mut self.stdout)? == STATUS_OK {
+            Ok(())
+        } else {
+            Err(io::Error::other("decompiler worker declaration failed"))
+        }
+    }
+
+    /// Decompiles the function to tell what each of `names` stands for in its C.
+    pub(crate) fn find_variables(
+        &mut self,
+        entry: Address,
+        names: &[&str],
+    ) -> io::Result<Vec<Option<Found>>> {
+        self.request_variables(entry, names)
+            .map_err(|err| self.reap(err))
+    }
+
     #[cfg(test)]
     pub(crate) fn id(&self) -> u32 {
         self.child.id()
@@ -119,6 +146,24 @@ impl WorkerProcess {
         let _ = self.stdin.write_all(&[CMD_QUIT]);
         let _ = self.stdin.flush();
         let _ = self.child.wait();
+    }
+
+    fn request_variables(
+        &mut self,
+        entry: Address,
+        names: &[&str],
+    ) -> io::Result<Vec<Option<Found>>> {
+        self.stdin.write_all(&[CMD_FIND_VARIABLES])?;
+        self.stdin.write_all(&entry.0.to_le_bytes())?;
+        self.stdin.write_all(&(names.len() as u32).to_le_bytes())?;
+        for name in names {
+            write_str(&mut self.stdin, name)?;
+        }
+        self.stdin.flush()?;
+        names
+            .iter()
+            .map(|_| Found::read(&mut self.stdout))
+            .collect()
     }
 
     fn request_decompile(&mut self, entry: Address) -> io::Result<Decompilation> {

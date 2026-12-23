@@ -104,7 +104,9 @@ impl SymbolsPane {
                 self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
                 self.select_current(cx);
             }
-            DocumentEvent::AnnotationsChanged | DocumentEvent::DecompilationsFilled => {}
+            DocumentEvent::AnnotationsChanged
+            | DocumentEvent::DecompilationsFilled
+            | DocumentEvent::HistoryChanged => {}
         }
     }
 
@@ -446,6 +448,7 @@ mod tests {
             imports,
             sha256: [0; 32],
             start: None,
+            history: Vec::new(),
             strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),
@@ -710,6 +713,7 @@ mod tests {
             functions: vec![FunctionChange {
                 entry: Address(0x1010),
                 name: "parse".into(),
+                signature: None,
                 decompilation: None,
             }],
             ..Changes::default()

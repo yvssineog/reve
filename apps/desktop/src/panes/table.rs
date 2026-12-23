@@ -125,6 +125,13 @@ impl Table {
             .set(Some((self.document.read(cx).address(), ix)));
     }
 
+    /// The row picked by key or press, while the cursor is where that left it.
+    pub fn picked(&self, cx: &App) -> Option<usize> {
+        let cursor = self.document.read(cx).address();
+        let picked = self.picked.get().filter(|(at, _)| *at == cursor);
+        picked.map(|(_, ix)| ix)
+    }
+
     /// What a pane without rows shows, still with the keys.
     pub fn note(&self, text: String, cx: &App) -> Div {
         self.frame().child(panes::note(text, cx))
@@ -176,9 +183,12 @@ impl Table {
                     let (document, picked) = (document.clone(), picked.clone());
                     panes::pressable(line, marked, &colors).on_mouse_down(
                         MouseButton::Left,
-                        move |_, _, cx| {
-                            picked.set(Some((to, ix)));
-                            document.update(cx, |doc, cx| doc.go_to(to, cx))
+                        move |_, window, cx| {
+                            // The cursor stays where it is for an address outside the code.
+                            let is_code = document.read(cx).at(to).is_some();
+                            picked.set(Some((if is_code { to } else { cursor }, ix)));
+                            document.update(cx, |doc, cx| doc.go_to(to, cx));
+                            window.refresh();
                         },
                     )
                 })

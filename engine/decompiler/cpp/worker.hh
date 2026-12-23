@@ -20,6 +20,7 @@
 #include "capability.hh"
 #include "comment.hh"
 #include "database.hh"
+#include "dynamic.hh"
 #include "fspec.hh"
 #include "funcdata.hh"
 #include "printlanguage.hh"
@@ -33,6 +34,7 @@ namespace reve {
 /// The host cuts longer strings here.
 constexpr size_t MAX_STRING_LEN = 512;
 constexpr size_t MAX_STRING_NAME = 24;
+const std::string UNDEFINED = "undefined";
 
 class DecompileWorker {
 public:
@@ -59,6 +61,10 @@ public:
         if (!handleRename()) return 1;
       } else if (cmd == CMD_COMMENT) {
         if (!handleComment()) return 1;
+      } else if (cmd == CMD_DECLARE) {
+        if (!handleDeclare()) return 1;
+      } else if (cmd == CMD_FIND_VARIABLES) {
+        if (!handleFindVariables()) return 1;
       } else {
         return 1;
       }
@@ -213,13 +219,16 @@ private:
       pieces.name = fn.name;
       bool lock_out = !fn.ret_type.empty() && fn.ret_type != "undefined";
       pieces.outtype = lock_out ? resolveType(fn.ret_type) : arch_->types->getTypeVoid();
+      bool has_storage = !fn.params.empty() && !fn.params.front().space.empty();
       for (const auto &p : fn.params) {
+        if (has_storage) break;
         pieces.intypes.push_back(resolveType(p.ty));
         pieces.innames.push_back(p.name);
       }
       pieces.firstVarArgSlot =
           (fn.flags & FUNC_VARARGS) != 0 ? static_cast<ghidra::int4>(pieces.intypes.size()) : -1;
       fd->getFuncProto().setPieces(pieces);
+      if (has_storage) placeParameters(fd->getFuncProto(), fn.params);
       if (!lock_out) {
         fd->getFuncProto().setOutputLock(false);
       }
@@ -229,39 +238,95 @@ private:
     } else if ((fn.flags & FUNC_THISCALL) != 0 && arch_->hasModel("__thiscall")) {
       fd->getFuncProto().setModel(arch_->getModel("__thiscall"));
     }
+    registerVariables(*fd, fn.variables);
   }
 
-  ghidra::Datatype *resolveType(const std::string &raw) {
-    std::string s = raw;
-    while (!s.empty() && s.back() == ' ') s.pop_back();
-    size_t ptr_depth = 0;
-    while (!s.empty() && s.back() == '*') {
-      ++ptr_depth;
-      s.pop_back();
-      while (!s.empty() && s.back() == ' ') s.pop_back();
+  void placeParameters(ghidra::FuncProto &proto, const std::vector<ParamInit> &params) {
+    proto.setInputLock(false);
+    ghidra::int4 slot = 0;
+    for (const auto &param : params) {
+      ghidra::ParameterPieces piece;
+      piece.addr = ghidra::Address(arch_->getSpaceByName(param.space), param.offset);
+      piece.type = resolveType(param.ty);
+      piece.flags = ghidra::ParameterPieces::namelock | ghidra::ParameterPieces::typelock;
+      proto.setParam(slot++, param.name, piece);
     }
+    proto.setInputLock(true);
+  }
 
+  void registerVariables(ghidra::Funcdata &fd, const std::vector<VariableInit> &variables) {
+    if (variables.empty()) return;
+    ghidra::ScopeLocal *locals = fd.getScopeLocal();
+    for (const auto &variable : variables) {
+      ghidra::Datatype *type = resolveType(variable.ty);
+      ghidra::Address use;
+      if (variable.has_use_point) use = ghidra::Address(code_space_, variable.use_point);
+      ghidra::Symbol *symbol = nullptr;
+      if (variable.hash != 0) {
+        symbol = locals->addDynamicSymbol(variable.name, type, use, variable.hash);
+      } else if (ghidra::AddrSpace *space = arch_->getSpaceByName(variable.space)) {
+        ghidra::Address storage(space, variable.offset);
+        symbol = locals->addSymbol(variable.name, type, storage, use)->getSymbol();
+      }
+      if (symbol == nullptr) continue;
+      locals->setAttribute(symbol, ghidra::Varnode::namelock);
+      if (!isUndefined(variable.ty)) locals->setAttribute(symbol, ghidra::Varnode::typelock);
+    }
+    // Decoding ends by making recommendations of the names without a type. A locked type would
+    // change the code around the variable.
+    std::istringstream nothing("<symbollist/>");
+    ghidra::XmlDecode decoder(arch_.get());
+    decoder.ingestStream(nothing);
+    locals->decode(decoder);
+  }
+
+  static bool isUndefined(const std::string &type) {
+    return type.rfind(UNDEFINED, 0) == 0 &&
+           type.find_first_not_of("0123456789", UNDEFINED.size()) == std::string::npos;
+  }
+
+  /// Reads `name`, `type *` and `type[count]`. A pointer can lead to a type nothing defines.
+  ghidra::Datatype *resolveType(std::string text, bool is_target = false) {
     static const std::map<std::string, std::string> aliases = {
         {"uchar", "byte"},      {"schar", "sbyte"},  {"longlong", "long"},
         {"ulonglong", "ulong"}, {"size_t", "ulong"},
     };
-    auto alias = aliases.find(s);
-    if (alias != aliases.end()) s = alias->second;
-
-    ghidra::TypeFactory *tf = arch_->types;
-    ghidra::Datatype *base = tf->findByName(s);
-    if (base == nullptr) {
-      if (ptr_depth == 0) base = tf->getBase(8, ghidra::TYPE_UNKNOWN);
-      else if (isIdentifier(s)) base = tf->getTypeStruct(s);
-      else base = tf->getTypeVoid();
+    ghidra::TypeFactory *types = arch_->types;
+    while (!text.empty() && text.back() == ' ') text.pop_back();
+    if (!text.empty() && text.back() == '*') {
+      text.pop_back();
+      ghidra::AddrSpace *space = arch_->getDefaultDataSpace();
+      return types->getTypePointer(space->getAddrSize(), resolveType(text, true),
+                                   space->getWordSize());
     }
-
-    ghidra::AddrSpace *spc = arch_->getDefaultDataSpace();
-    ghidra::uint4 wordsize = spc->getWordSize();
-    for (size_t i = 0; i < ptr_depth; ++i) {
-      base = tf->getTypePointer(spc->getAddrSize(), base, wordsize);
+    size_t open = text.rfind('[');
+    if (open != std::string::npos && text.back() == ']') {
+      int count = std::atoi(text.c_str() + open + 1);
+      return types->getTypeArray(std::max(count, 1), resolveType(text.substr(0, open)));
     }
-    return base;
+    auto alias = aliases.find(text);
+    if (alias != aliases.end()) text = alias->second;
+    if (ghidra::Datatype *known = types->findByName(text)) return known;
+    if (text.rfind(UNDEFINED, 0) == 0) {
+      int size = std::atoi(text.c_str() + UNDEFINED.size());
+      return types->getBase(size > 0 ? size : 8, ghidra::TYPE_UNKNOWN);
+    }
+    if (!is_target) return types->getBase(8, ghidra::TYPE_UNKNOWN);
+    if (isIdentifier(text)) return types->getTypeStruct(text);
+    return types->getTypeVoid();
+  }
+
+  /// Writes a type so that `resolveType` reads it back.
+  static std::string typeText(const ghidra::Datatype *type) {
+    if (const auto *pointer = dynamic_cast<const ghidra::TypePointer *>(type)) {
+      return typeText(pointer->getPtrTo()) + " *";
+    }
+    if (const auto *array = dynamic_cast<const ghidra::TypeArray *>(type)) {
+      return typeText(array->getBase()) + "[" + std::to_string(array->numElements()) + "]";
+    }
+    if (type->getMetatype() == ghidra::TYPE_CODE) return "code";
+    if (!type->getName().empty()) return type->getName();
+    return UNDEFINED + std::to_string(type->getSize());
   }
 
   static bool isIdentifier(const std::string &s) {
@@ -274,6 +339,13 @@ private:
     itimerval budget = {};
     budget.it_value.tv_sec = seconds;
     setitimer(ITIMER_PROF, &budget, nullptr);
+  }
+
+  void analyze(ghidra::Funcdata &fd) {
+    arch_->clearAnalysis(&fd);
+    ghidra::Action *action = arch_->allacts.getCurrent();
+    action->reset(fd);
+    action->perform(fd);
   }
 
   bool handleDecompile() {
@@ -298,11 +370,7 @@ private:
       if (fd == nullptr) {
         payload = "No function registered at requested entry address.";
       } else {
-        arch_->clearAnalysis(fd);
-        ghidra::Action *act = arch_->allacts.getCurrent();
-        act->reset(*fd);
-        act->perform(*fd);
-
+        analyze(*fd);
         if (!fd->isProcComplete()) {
           payload = "Decompilation did not complete.";
         } else {
@@ -362,6 +430,165 @@ private:
     for (ghidra::Comment *note : notes) arch_->commentdb->deleteComment(note);
   }
 
+  /// Recreates the symbol: ScopeInternal::renameSymbol leaves Funcdata::name stale, and locals keep
+  /// what they were given.
+  void registerAgain(const FuncInit &fn) {
+    auto it = func_map_.find(fn.entry);
+    ghidra::Scope *scope = it->second->getScope();
+    scope->removeSymbol(it->second);
+    func_map_.erase(it);
+    registerFunction(fn, scope);
+  }
+
+  bool handleDeclare() {
+    FuncInit declared;
+    if (!channel_.readU64(declared.entry) || !channel_.readU8(declared.flags) ||
+        !channel_.readPrototype(declared) || !channel_.readVariables(declared.variables)) {
+      return false;
+    }
+    uint8_t status = STATUS_OK;
+    try {
+      auto meta = func_meta_.find(declared.entry);
+      if (meta != func_meta_.end() && func_map_.count(declared.entry) != 0) {
+        constexpr uint8_t PROTOTYPE = FUNC_HAS_PROTO | FUNC_VARARGS;
+        FuncInit &fn = meta->second;
+        fn.flags = static_cast<uint8_t>((fn.flags & ~PROTOTYPE) | (declared.flags & PROTOTYPE));
+        fn.ret_type = std::move(declared.ret_type);
+        fn.params = std::move(declared.params);
+        fn.variables = std::move(declared.variables);
+        registerAgain(fn);
+      }
+    } catch (...) {
+      status = STATUS_ERR;
+    }
+    if (!channel_.writeU8(status)) return false;
+    channel_.flush();
+    return true;
+  }
+
+  struct FoundVariable {
+    uint8_t kind = FOUND_NOTHING;
+    uint32_t index = 0;
+    FuncInit prototype;
+    VariableInit local;
+  };
+
+  /// Decompiles the function to tell which variables go by the names in its C.
+  bool handleFindVariables() {
+    uint64_t entry = 0;
+    uint32_t count = 0;
+    if (!channel_.readU64(entry) || !channel_.readU32(count)) return false;
+    std::vector<std::string> names(count);
+    for (auto &name : names) {
+      if (!channel_.readString(name)) return false;
+    }
+
+    std::vector<FoundVariable> found(count);
+    limitProcessorTime(budget_seconds_);
+    try {
+      auto it = func_map_.find(entry);
+      ghidra::Funcdata *fd = it == func_map_.end() ? nullptr : it->second->getFunction();
+      if (fd != nullptr) {
+        analyze(*fd);
+        for (size_t i = 0; i < names.size(); ++i) {
+          try {
+            found[i] = findVariable(*fd, names[i]);
+          } catch (const ghidra::LowlevelError &) {
+            // It could not be found again in the next decompilation.
+          }
+        }
+        arch_->clearAnalysis(fd);
+      }
+    } catch (...) {
+      found.assign(count, {});
+    }
+    limitProcessorTime(0);
+
+    for (const auto &variable : found) {
+      if (!channel_.writeU8(variable.kind)) return false;
+      if (variable.kind == FOUND_PARAMETER &&
+          (!channel_.writeU32(variable.index) || !channel_.writePrototype(variable.prototype))) {
+        return false;
+      }
+      if (variable.kind == FOUND_LOCAL && !channel_.writeVariable(variable.local)) return false;
+    }
+    channel_.flush();
+    return true;
+  }
+
+  static FoundVariable findVariable(ghidra::Funcdata &fd, const std::string &name) {
+    FoundVariable out;
+    std::vector<ghidra::Symbol *> symbols;
+    fd.getScopeLocal()->findByName(name, symbols);
+    if (symbols.size() != 1) return out;
+    ghidra::Symbol *symbol = symbols.front();
+    if (symbol->getCategory() == ghidra::Symbol::function_parameter) {
+      out.index = symbol->getCategoryIndex();
+      out.prototype = prototypeOf(fd);
+      if (out.index < out.prototype.params.size()) out.kind = FOUND_PARAMETER;
+    } else {
+      settleConflict(fd, symbol);
+      out.local = variableOf(*symbol);
+      out.kind = FOUND_LOCAL;
+    }
+    return out;
+  }
+
+  /// Several variables can be written to the same storage by one instruction. Such a variable is
+  /// told apart by the hash of one of its values.
+  static void settleConflict(ghidra::Funcdata &fd, ghidra::Symbol *symbol) {
+    if (!symbol->getFirstWholeMap()->isConflict()) return;
+    for (auto it = fd.beginLoc(); it != fd.endLoc(); ++it) {
+      if ((*it)->isAnnotation() || (*it)->getHigh()->getSymbol() != symbol) continue;
+      ghidra::Varnode *value = (*it)->getHigh()->getNameRepresentative();
+      ghidra::DynamicHash hash;
+      hash.uniqueHash(value, &fd);
+      if (hash.getHash() == 0) break;
+      return fd.remapDynamicVarnode(value, symbol, value->getUsePoint(fd), hash.getHash());
+    }
+    throw ghidra::LowlevelError("No value tells the variable apart.");
+  }
+
+  static FuncInit prototypeOf(const ghidra::Funcdata &fd) {
+    const ghidra::FuncProto &proto = fd.getFuncProto();
+    FuncInit out;
+    out.flags = static_cast<uint8_t>(FUNC_HAS_PROTO | (proto.isDotdotdot() ? FUNC_VARARGS : 0));
+    out.ret_type = proto.isOutputLocked() ? typeText(proto.getOutputType()) : UNDEFINED;
+    for (ghidra::int4 i = 0; i < proto.numParams(); ++i) {
+      const ghidra::ProtoParameter *param = proto.getParam(i);
+      bool is_chosen = param->isTypeLocked() && !param->isSizeTypeLocked();
+      ghidra::Address storage = param->getAddress();
+      out.params.push_back({keptType(param->getType(), is_chosen), param->getName(),
+                            storage.getSpace()->getName(), storage.getOffset()});
+    }
+    return out;
+  }
+
+  /// An undefined type fixes the size alone, and leaves the rest for the decompiler to infer.
+  static std::string keptType(const ghidra::Datatype *type, bool is_chosen) {
+    bool is_scalar = type->getMetatype() != ghidra::TYPE_ARRAY &&
+                     type->getMetatype() != ghidra::TYPE_STRUCT;
+    return is_scalar && !is_chosen ? UNDEFINED + std::to_string(type->getSize()) : typeText(type);
+  }
+
+  static VariableInit variableOf(const ghidra::Symbol &symbol) {
+    VariableInit out;
+    out.name = symbol.getName();
+    const ghidra::Datatype *type = symbol.getType();
+    out.ty = symbol.isTypeLocked() ? typeText(type) : UNDEFINED + std::to_string(type->getSize());
+    const ghidra::SymbolEntry *entry = symbol.getMapEntry(0);
+    if (const auto *dynamic = dynamic_cast<const ghidra::DynamicEntry *>(entry)) {
+      out.hash = dynamic->getHash();
+    } else if (const auto *mapped = dynamic_cast<const ghidra::MapEntry *>(entry)) {
+      out.space = mapped->getAddr().getSpace()->getName();
+      out.offset = mapped->getAddr().getOffset();
+    }
+    ghidra::Address use = entry->getFirstUseAddress();
+    out.has_use_point = !use.isInvalid();
+    if (out.has_use_point) out.use_point = use.getOffset();
+    return out;
+  }
+
   bool handleRename() {
     uint64_t entry = 0;
     std::string new_name;
@@ -373,12 +600,8 @@ private:
       auto mit = func_meta_.find(entry);
       if (it != func_map_.end() && it->second != nullptr && mit != func_meta_.end() &&
           !new_name.empty()) {
-        // ScopeInternal::renameSymbol leaves Funcdata::name stale; recreate the FunctionSymbol.
-        ghidra::Scope *old_scope = it->second->getScope();
-        old_scope->removeSymbol(it->second);
-        func_map_.erase(it);
         mit->second.name = new_name;
-        registerFunction(mit->second, old_scope);
+        registerAgain(mit->second);
       }
     } catch (...) {
       status = STATUS_ERR;

@@ -6,12 +6,73 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
-use reve_model::{Address, Edit};
+use reve_model::{Address, Edit, VariableChange};
 
 use crate::app::assets::AppAssets;
 use crate::app::theme::{ThemeColors, key_badge};
 use crate::dialogs::picker::PICKER_GLYPH;
 use crate::state::{Document, SessionController};
+
+/// What the text in the dialog is for.
+enum Subject {
+    Function(Address),
+    VariableName { function: Address, variable: String },
+    VariableType { function: Address, variable: String },
+}
+
+impl Subject {
+    fn edit(&self, text: String) -> Edit {
+        let (function, change) = match self {
+            Self::Function(entry) => {
+                return Edit::Rename {
+                    entry: *entry,
+                    name: text,
+                };
+            }
+            Self::VariableName { function, variable } => {
+                let (variable, name) = (variable.clone(), Some(text));
+                (
+                    function,
+                    VariableChange {
+                        variable,
+                        name,
+                        ty: None,
+                    },
+                )
+            }
+            Self::VariableType { function, variable } => {
+                let (variable, ty) = (variable.clone(), Some(text));
+                (
+                    function,
+                    VariableChange {
+                        variable,
+                        name: None,
+                        ty,
+                    },
+                )
+            }
+        };
+        Edit::Variables {
+            function: *function,
+            changes: vec![change],
+        }
+    }
+
+    fn placeholder(&self) -> String {
+        match self {
+            Self::Function(entry) => format!("FUN_{:08x}", entry.0),
+            Self::VariableName { .. } => "The decompiler's name".into(),
+            Self::VariableType { variable, .. } => format!("Type of {variable}, such as char *"),
+        }
+    }
+
+    fn glyph(&self) -> &'static str {
+        match self {
+            Self::Function(_) => "function-duotone",
+            Self::VariableName { .. } | Self::VariableType { .. } => "brackets-curly-duotone",
+        }
+    }
+}
 
 enum RenameState {
     Typing,
@@ -21,33 +82,61 @@ enum RenameState {
 
 pub struct RenameDialog {
     field: Entity<InputState>,
-    entry: Address,
-    original_name: String,
+    subject: Subject,
+    original: String,
     document: Entity<Document>,
     session: Entity<SessionController>,
     state: RenameState,
 }
 
 impl RenameDialog {
-    pub fn open(
+    pub fn open(document: Entity<Document>, window: &mut Window, cx: &mut App) {
+        let function = document.read(cx).named_function();
+        let (subject, original) = (Subject::Function(function.entry), function.name.clone());
+        Self::show(subject, original, document, window, cx);
+    }
+
+    /// Renames the `variable` of `function`.
+    pub fn open_name(
+        (function, variable): (Address, String),
         document: Entity<Document>,
-        session: Entity<SessionController>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (entry, original_name) = {
-            let function = document.read(cx).named_function();
-            (function.entry, function.name.clone())
-        };
+        let original = variable.clone();
+        let subject = Subject::VariableName { function, variable };
+        Self::show(subject, original, document, window, cx);
+    }
+
+    /// Changes the type of the `variable` of `function`, now `ty`.
+    pub fn open_type(
+        (function, variable): (Address, String),
+        ty: String,
+        document: Entity<Document>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let subject = Subject::VariableType { function, variable };
+        Self::show(subject, ty, document, window, cx);
+    }
+
+    fn show(
+        subject: Subject,
+        original: String,
+        document: Entity<Document>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let session = document.read(cx).session().clone();
         let field = cx.new(|cx| {
             InputState::new(window, cx)
-                .default_value(original_name.clone())
-                .placeholder(format!("FUN_{:08x}", entry.0))
+                .default_value(original.clone())
+                .placeholder(subject.placeholder())
         });
         let rename = cx.new(|_| RenameDialog {
             field: field.clone(),
-            entry,
-            original_name,
+            subject,
+            original,
             document,
             session,
             state: RenameState::Typing,
@@ -76,15 +165,12 @@ impl RenameDialog {
         if let RenameState::Renaming { .. } = self.state {
             return;
         }
-        let name = self.field.read(cx).value().trim().to_owned();
-        if name == self.original_name {
+        let text = self.field.read(cx).value().trim().to_owned();
+        if text == self.original {
             window.close_dialog(cx);
             return;
         }
-        let edit = Edit::Rename {
-            entry: self.entry,
-            name,
-        };
+        let edit = self.subject.edit(text);
         let document = self.document.clone();
         let renamed = self
             .session
@@ -115,7 +201,7 @@ impl Render for RenameDialog {
                     .gap_2()
                     .text_color(colors.fg_3)
                     .child(Spinner::new().with_size(px(12.)).color(colors.fg_3))
-                    .child("Renaming and re-decompiling callers…"),
+                    .child("Decompiling again…"),
             ),
             RenameState::Refused(why) => {
                 Some(h_flex().text_color(cx.theme().danger).child(why.clone()))
@@ -129,7 +215,8 @@ impl Render for RenameDialog {
                     .px(px(16.))
                     .gap(px(10.))
                     .child(
-                        AppAssets::icon("function-duotone", PICKER_GLYPH).text_color(colors.symbol),
+                        AppAssets::icon(self.subject.glyph(), PICKER_GLYPH)
+                            .text_color(colors.symbol),
                     )
                     .child(
                         div().flex_1().min_w_0().child(
@@ -177,8 +264,7 @@ mod tests {
             })
             .unwrap();
         cx.update_window(window, |_, window, cx| {
-            let session = document.read(cx).session().clone();
-            RenameDialog::open(document.clone(), session, window, cx)
+            RenameDialog::open(document.clone(), window, cx)
         })
         .unwrap();
         cx.run_until_parked();

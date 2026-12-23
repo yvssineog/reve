@@ -1,4 +1,7 @@
-use crate::{Address, Changes, Decompilation, Import, Imports, Reference, References, Signature};
+use crate::{
+    Address, Changes, Decompilation, HistoryChange, HistoryEntry, Import, Imports, Reference,
+    References, Signature,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Program {
@@ -6,6 +9,8 @@ pub struct Program {
     pub architecture: String,
     pub functions: Vec<Function>,
     pub bookmarks: Vec<Address>,
+    /// The edits made so far, in order.
+    pub history: Vec<HistoryEntry>,
     pub references: References,
     /// The text in the program's data, in address order.
     pub strings: Vec<ProgramString>,
@@ -90,6 +95,9 @@ impl Program {
             if let Some(ix) = index {
                 let function = &mut self.functions[ix];
                 function.name.clone_from(&change.name);
+                if change.signature.is_some() {
+                    function.signature.clone_from(&change.signature);
+                }
                 function.decompilation.clone_from(&change.decompilation);
             }
         }
@@ -102,6 +110,11 @@ impl Program {
             if let Some(instruction) = self.instruction_mut(*address) {
                 instruction.strings.clone_from(strings);
             }
+        }
+        match &changes.history {
+            Some(HistoryChange::Made(entry)) => self.history.push(entry.clone()),
+            Some(HistoryChange::Undone(id)) => self.history.retain(|entry| entry.id != *id),
+            None => {}
         }
         for &(address, on) in &changes.bookmarks {
             match (self.bookmarks.binary_search(&address), on) {
@@ -172,6 +185,7 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            history: Vec::new(),
             strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),
@@ -194,6 +208,7 @@ mod tests {
             functions: vec![FunctionChange {
                 entry: Address(0x1000),
                 name: "parse".into(),
+                signature: None,
                 decompilation: Some(decompilation("void parse(void)")),
             }],
             ..Changes::default()
@@ -227,6 +242,7 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            history: Vec::new(),
             strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),
@@ -266,17 +282,20 @@ mod tests {
                 FunctionChange {
                     entry: Address(0x2000),
                     name: "parse".into(),
+                    signature: None,
                     decompilation: Some(decompilation.clone()),
                 },
                 FunctionChange {
                     entry: Address(0x3000),
                     name: "elsewhere".into(),
+                    signature: None,
                     decompilation: None,
                 },
             ],
             comments: vec![(Address(0x1000), Some("checks the magic".into()))],
             bookmarks: vec![(Address(0x1000), false), (Address(0x2000), true)],
             strings: Vec::new(),
+            history: None,
         });
 
         assert_eq!(program.functions[0].name, "FUN_1000");
@@ -335,6 +354,7 @@ mod tests {
             imports: Imports::default(),
             sha256: [0; 32],
             start: None,
+            history: Vec::new(),
             strings: Vec::new(),
             call_returns: Vec::new(),
             unbounded_switches: Vec::new(),
