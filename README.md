@@ -121,6 +121,8 @@ bun install
 cd apps/website && bun run dev
 ```
 
+`bun run deploy` in `apps/website/` publishes it to reve.elazdi.com. It needs a `wrangler login` to the Cloudflare account that owns the domain.
+
 Nx sits on top of Cargo and Bun. `bunx nx affected -t lint test build` checks only the projects a change touches. Cargo commands work without it.
 
 ## What comes next

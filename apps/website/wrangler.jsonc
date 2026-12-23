@@ -1,0 +1,6 @@
+{
+  "name": "reve",
+  "compatibility_date": "2026-12-23",
+  "assets": { "directory": "./dist" },
+  "routes": [{ "pattern": "reve.elazdi.com", "custom_domain": true }]
+}
