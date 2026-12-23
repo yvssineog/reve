@@ -292,6 +292,31 @@ mod tests {
     }
 
     #[test]
+    fn types_and_strings_reach_the_code_that_uses_them() {
+        let dir = tempdir().unwrap();
+        let Some(engine) = test_engine(dir.path()) else {
+            return;
+        };
+        let sample = SAMPLE_ELF.replace("sample-nopie", "sample-debug");
+        let program = engine.analyze(sample).unwrap();
+
+        let code = |name: &str| {
+            let mut functions = program.functions.iter();
+            let function = functions.find(|function| function.name == name).unwrap();
+            c_text(function.decompilation.as_ref().unwrap())
+        };
+        let shift = code("shift");
+        assert!(
+            shift.contains("long shift(point *self,uint flags,uint color)"),
+            "{shift}"
+        );
+        let main = code("main");
+        assert!(main.contains("int main(int argc,char **argv)"), "{main}");
+        assert!(main.contains("(point *)"), "{main}");
+        assert!(main.contains(r#"log_line("%s %ld %f %ld\n","#), "{main}");
+    }
+
+    #[test]
     fn second_session_on_a_binary_refuses_edits_until_the_first_closes() {
         let dir = tempdir().unwrap();
         let engine = workerless_engine(dir.path());

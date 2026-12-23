@@ -1,10 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <filesystem>
-#include <iostream>
 #include <iomanip>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -29,11 +30,11 @@
 
 namespace reve {
 
-class DecompileWorker {
 /// The host cuts longer strings here.
 constexpr size_t MAX_STRING_LEN = 512;
 constexpr size_t MAX_STRING_NAME = 24;
 
+class DecompileWorker {
 public:
   DecompileWorker(std::string sleigh_home, std::string arch_id, unsigned budget_seconds)
       : sleigh_home_(std::move(sleigh_home)),
@@ -130,9 +131,9 @@ private:
       }
     }
 
-    for (const auto &c : payload.comments) {
     for (const auto &s : payload.strings) registerString(s);
 
+    for (const auto &c : payload.comments) {
       if (!c.text.empty()) {
         arch_->commentdb->addComment(ghidra::Comment::user2,
                                      ghidra::Address(code_space_, c.func_entry),
@@ -142,7 +143,6 @@ private:
     }
   }
 
-  void registerFunction(const FuncInit &fn, ghidra::Scope *existing_scope) {
   /// Gives the string a symbol, which is how the decompiler tells its address from a number.
   void registerString(const StringInit &string) {
     try {
@@ -163,6 +163,7 @@ private:
     }
   }
 
+  void registerFunction(const FuncInit &fn, ghidra::Scope *existing_scope) {
     ghidra::Scope *scope = existing_scope;
     if (scope == nullptr) {
       scope = global_scope_;
@@ -240,27 +241,20 @@ private:
       while (!s.empty() && s.back() == ' ') s.pop_back();
     }
 
+    static const std::map<std::string, std::string> aliases = {
+        {"uchar", "byte"},      {"schar", "sbyte"},  {"longlong", "long"},
+        {"ulonglong", "ulong"}, {"size_t", "ulong"},
+    };
+    auto alias = aliases.find(s);
+    if (alias != aliases.end()) s = alias->second;
+
     ghidra::TypeFactory *tf = arch_->types;
-    ghidra::Datatype *base = nullptr;
-    if (s == "void") base = tf->getTypeVoid();
-    else if (s == "bool") base = tf->getBase(1, ghidra::TYPE_BOOL);
-    else if (s == "char") base = tf->getBase(1, ghidra::TYPE_INT, "char");
-    else if (s == "uchar" || s == "byte") base = tf->getBase(1, ghidra::TYPE_UINT);
-    else if (s == "schar" || s == "sbyte") base = tf->getBase(1, ghidra::TYPE_INT);
-    else if (s == "short") base = tf->getBase(2, ghidra::TYPE_INT);
-    else if (s == "ushort") base = tf->getBase(2, ghidra::TYPE_UINT);
-    else if (s == "int") base = tf->getBase(4, ghidra::TYPE_INT);
-    else if (s == "uint") base = tf->getBase(4, ghidra::TYPE_UINT);
-    else if (s == "long" || s == "longlong") base = tf->getBase(8, ghidra::TYPE_INT);
-    else if (s == "ulong" || s == "ulonglong" || s == "size_t")
-      base = tf->getBase(8, ghidra::TYPE_UINT);
-    else if (s == "float") base = tf->getBase(4, ghidra::TYPE_FLOAT);
-    else if (s == "double") base = tf->getBase(8, ghidra::TYPE_FLOAT);
-    else if (s == "undefined1") base = tf->getBase(1, ghidra::TYPE_UNKNOWN);
-    else if (s == "undefined2") base = tf->getBase(2, ghidra::TYPE_UNKNOWN);
-    else if (s == "undefined4") base = tf->getBase(4, ghidra::TYPE_UNKNOWN);
-    else if (s == "undefined8") base = tf->getBase(8, ghidra::TYPE_UNKNOWN);
-    else base = ptr_depth > 0 ? tf->getTypeVoid() : tf->getBase(8, ghidra::TYPE_UNKNOWN);
+    ghidra::Datatype *base = tf->findByName(s);
+    if (base == nullptr) {
+      if (ptr_depth == 0) base = tf->getBase(8, ghidra::TYPE_UNKNOWN);
+      else if (isIdentifier(s)) base = tf->getTypeStruct(s);
+      else base = tf->getTypeVoid();
+    }
 
     ghidra::AddrSpace *spc = arch_->getDefaultDataSpace();
     ghidra::uint4 wordsize = spc->getWordSize();
@@ -268,6 +262,18 @@ private:
       base = tf->getTypePointer(spc->getAddrSize(), base, wordsize);
     }
     return base;
+  }
+
+  static bool isIdentifier(const std::string &s) {
+    return !s.empty() && std::isdigit(static_cast<unsigned char>(s.front())) == 0 &&
+           std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isalnum(c) != 0 || c == '_'; });
+  }
+
+  /// Counts the time spent working and not waiting, so a busy machine does not fail functions.
+  static void limitProcessorTime(unsigned seconds) {
+    itimerval budget = {};
+    budget.it_value.tv_sec = seconds;
+    setitimer(ITIMER_PROF, &budget, nullptr);
   }
 
   bool handleDecompile() {
@@ -291,18 +297,6 @@ private:
 
       if (fd == nullptr) {
         payload = "No function registered at requested entry address.";
-  static bool isIdentifier(const std::string &s) {
-    return !s.empty() && std::isdigit(static_cast<unsigned char>(s.front())) == 0 &&
-           std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isalnum(c) != 0 || c == '_'; });
-  }
-
-  /// Counts the time spent working and not waiting, so a busy machine does not fail functions.
-  static void limitProcessorTime(unsigned seconds) {
-    itimerval budget = {};
-    budget.it_value.tv_sec = seconds;
-    setitimer(ITIMER_PROF, &budget, nullptr);
-  }
-
       } else {
         arch_->clearAnalysis(fd);
         ghidra::Action *act = arch_->allacts.getCurrent();

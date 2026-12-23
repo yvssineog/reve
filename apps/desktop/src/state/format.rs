@@ -128,6 +128,7 @@ mod tests {
         Signature {
             thunk,
             noreturn: false,
+            declared: false,
             return_type: return_type.map(str::to_owned),
             convention,
             parameters: parameters.map(|items| ParameterList {

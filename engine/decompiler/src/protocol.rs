@@ -156,8 +156,9 @@ impl WorkerPayload {
         let noreturn = signature.is_some_and(|s| s.noreturn);
         let thunk = signature.is_some_and(|s| s.thunk);
         let thiscall = signature.is_some_and(|s| s.convention == Some(CallingConvention::Thiscall));
-        let prototype =
-            signature.filter(|s| s.thunk && (s.return_type.is_some() || s.parameters.is_some()));
+        let prototype = signature.filter(|s| {
+            (s.thunk || s.declared) && (s.return_type.is_some() || s.parameters.is_some())
+        });
         let parameters = prototype.and_then(|s| s.parameters.as_ref());
         let varargs = parameters.is_some_and(|list| list.varargs);
         let flags = [
@@ -272,6 +273,7 @@ mod tests {
         let unknown = Signature {
             thunk: true,
             noreturn: false,
+            declared: false,
             return_type: None,
             convention: None,
             parameters: None,

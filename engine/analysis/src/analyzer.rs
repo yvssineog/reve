@@ -89,9 +89,12 @@ impl<'a> FunctionAnalyzer<'a> {
         decoded.drop_padding(switches.cases.iter().map(|case| case.to.0), |insn| {
             self.decoder.falls_through(insn)
         });
-        let (plate, signature) = self
-            .signatures
-            .build(&discovered, decoded.body(), is_noreturn);
+        let (plate, mut signature) =
+            self.signatures
+                .build(&discovered, decoded.body(), is_noreturn);
+        if let Some(declaration) = self.elf.declarations.get(&discovered.entry) {
+            declaration.apply_to(&mut signature);
+        }
 
         let mut formatter = InstructionFormatter::new();
         let mut instructions = Vec::with_capacity(decoded.instructions().len());

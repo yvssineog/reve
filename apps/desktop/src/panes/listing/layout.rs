@@ -235,6 +235,7 @@ mod tests {
         program.functions[1].signature = Some(Signature {
             thunk: false,
             noreturn: false,
+            declared: false,
             return_type: Some("void".into()),
             convention: None,
             parameters: None,
