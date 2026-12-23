@@ -6,9 +6,10 @@ import { GithubLogoIcon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { factor } from "@/lib/ghidra";
 import { repo } from "@/lib/links";
 
-const facts = ["Opens Linux ELF x86-64", "Runs on macOS and Linux", "MIT license"];
+const facts = ["Opens Linux ELF x86-64", "Runs on macOS and Linux"];
 ---
 
 <section
@@ -36,6 +37,9 @@ const facts = ["Opens Linux ELF x86-64", "Runs on macOS and Linux", "MIT license
         <a href="#build" class={buttonVariants({ variant: "secondary", size: "xl" })}>Build steps</a>
       </div>
       <ul class="mt-8 flex flex-col gap-1.5 text-caption text-ink-2">
+        <li>
+          <a href="#speed" class="relative text-ink underline decoration-ink/35 decoration-1 underline-offset-[0.18em] transition-[text-decoration-color] duration-150 before:absolute before:-inset-x-2 before:-inset-y-3 before:content-[''] hover:decoration-ink">{factor}× faster than Ghidra</a>
+        </li>
         {facts.map((fact) => <li>{fact}</li>)}
       </ul>
     </div>

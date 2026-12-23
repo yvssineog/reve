@@ -3,6 +3,7 @@ import Layout from "@/layouts/Layout.astro";
 import Header from "@/sections/Header.astro";
 import Hero from "@/sections/Hero.astro";
 import About from "@/sections/About.astro";
+import Speed from "@/sections/Speed.astro";
 import { ListingDecompile } from "@/sections/ListingDecompile";
 import Symbols from "@/sections/Symbols.astro";
 import Engine from "@/sections/Engine.astro";
@@ -51,11 +52,12 @@ const schema = {
     <Hero />
     <div class="relative z-10 flex flex-col gap-(--gap-tile) bg-page px-(--gap-tile) pb-(--gap-tile)">
       <About />
+      <Speed />
+      <Engine />
       <section id="panes" class="scroll-mt-16">
         <ListingDecompile client:visible />
       </section>
       <Symbols />
-      <Engine />
       <Features />
       <Questions />
       <Build />

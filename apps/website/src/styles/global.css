@@ -254,6 +254,37 @@
     var(--tile);
 }
 
+/* A row of a chart: a name, a track over quarter lines, and a value on the right line. */
+@utility race-row {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr) 3.5rem;
+  align-items: center;
+  column-gap: 1rem;
+  @media (width < 40rem) {
+    grid-template-columns: minmax(0, 1fr) 3rem;
+  }
+}
+@utility race-track {
+  height: 0.5rem;
+  border-right: 1px solid var(--rule);
+  background: linear-gradient(90deg, var(--rule) 1px, transparent 1px) 0 0 / 25% 100%, oklch(0.93 0.003 17.4 / 0.04);
+}
+@utility race-bar {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 0 2px 2px 0;
+  transform-origin: left;
+  @media (prefers-reduced-motion: no-preference) {
+    .js [data-reveal]:not(.is-shown) & {
+      scale: 0 1;
+    }
+    .is-shown & {
+      transition: scale var(--for) linear;
+    }
+  }
+}
+
 /* A window: the app's own frame, a hairline and a soft drop. */
 @utility window-shadow {
   outline: 1px solid oklch(1 0 0 / 0.1);

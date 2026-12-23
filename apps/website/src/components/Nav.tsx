@@ -6,6 +6,7 @@ import {
 } from "@/components/ui/navigation-menu"
 
 const links = [
+  { href: "#speed", label: "Speed" },
   { href: "#panes", label: "Panes" },
   { href: "#features", label: "Features" },
   { href: "#build", label: "Build" },
