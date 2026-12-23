@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include <unistd.h>
+#include <sys/time.h>
 
 #include "architecture.hh"
 #include "capability.hh"
@@ -251,8 +251,8 @@ private:
     std::vector<std::pair<uint32_t, uint64_t>> op_addrs;
     uint8_t status = STATUS_ERR;
 
-    // SIGALRM's default action ends the worker; the host reports the function as timed out.
-    alarm(budget_seconds_);
+    // SIGPROF's default action ends the worker; the host reports the function as timed out.
+    limitProcessorTime(budget_seconds_);
     try {
       ghidra::Funcdata *fd = nullptr;
       auto it = func_map_.find(entry);
@@ -264,6 +264,18 @@ private:
 
       if (fd == nullptr) {
         payload = "No function registered at requested entry address.";
+  static bool isIdentifier(const std::string &s) {
+    return !s.empty() && std::isdigit(static_cast<unsigned char>(s.front())) == 0 &&
+           std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isalnum(c) != 0 || c == '_'; });
+  }
+
+  /// Counts the time spent working and not waiting, so a busy machine does not fail functions.
+  static void limitProcessorTime(unsigned seconds) {
+    itimerval budget = {};
+    budget.it_value.tv_sec = seconds;
+    setitimer(ITIMER_PROF, &budget, nullptr);
+  }
+
       } else {
         arch_->clearAnalysis(fd);
         ghidra::Action *act = arch_->allacts.getCurrent();
@@ -306,7 +318,7 @@ private:
     } catch (const std::exception &e) {
       payload = e.what();
     }
-    alarm(0);
+    limitProcessorTime(0);
 
     if (!channel_.writeU8(status) || !channel_.writeString(payload)) return false;
     if (!channel_.writeU32(static_cast<uint32_t>(op_addrs.size()))) return false;

@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(windows, ignore = "the worker is not built on Windows")]
-    fn a_worker_ended_by_its_alarm_reports_a_timeout_and_is_replaced() {
+    fn a_worker_out_of_time_reports_that_and_is_replaced() {
         let dir = tempdir().unwrap();
         let Some(engine) = test_engine(dir.path()) else {
             return;
@@ -330,7 +330,7 @@ mod tests {
         } = engine.open(SAMPLE_ELF).unwrap();
         let (mix, main) = (entry(&program, "mix"), entry(&program, "main"));
         session.edit(&rename(mix, "blend")).expect("rename");
-        signal_edit_worker(&session, "ALRM");
+        signal_edit_worker(&session, "PROF");
 
         let [timed_out, next] = <[FunctionChange; 2]>::try_from(session.redecompile(&[mix, main]))
             .expect("both functions");

@@ -149,7 +149,7 @@ impl WorkerProcess {
 
     fn reap(&mut self, err: io::Error) -> io::Error {
         let _ = self.child.kill();
-        if self.child.wait().is_ok_and(died_of_alarm) {
+        if self.child.wait().is_ok_and(ran_out_of_time) {
             io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!("Decompilation timed out after {} s.", self.budget_secs),
@@ -168,13 +168,13 @@ impl Drop for WorkerProcess {
 }
 
 #[cfg(unix)]
-fn died_of_alarm(status: ExitStatus) -> bool {
+fn ran_out_of_time(status: ExitStatus) -> bool {
     use std::os::unix::process::ExitStatusExt;
-    const SIGALRM: i32 = 14;
-    status.signal() == Some(SIGALRM)
+    const SIGPROF: i32 = 27;
+    status.signal() == Some(SIGPROF)
 }
 
 #[cfg(not(unix))]
-fn died_of_alarm(_: ExitStatus) -> bool {
+fn ran_out_of_time(_: ExitStatus) -> bool {
     false
 }
