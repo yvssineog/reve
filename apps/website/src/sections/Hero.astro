@@ -8,31 +8,34 @@ import { buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { repo } from "@/lib/links";
 
-const facts = ["Linux ELF x86-64", "Native C++ SLEIGH", "MIT license"];
+const facts = ["Opens Linux ELF x86-64", "Runs on macOS and Linux", "MIT license"];
 ---
 
 <section
   id="top"
   class="grid gap-(--gap-tile) p-(--gap-tile) lg:sticky lg:top-0 lg:h-svh lg:min-h-[36rem] lg:grid-cols-[minmax(22rem,2fr)_5fr]"
 >
-  <Card className="justify-end px-(--inset) pt-16 pb-10 max-lg:pt-10 lg:pb-16 lg:pl-[65px] lg:pr-6">
+  <Card className="justify-end px-(--inset) pt-16 pb-10 max-lg:pt-10 lg:pr-6 lg:pb-(--inset)">
     <div data-reveal>
       <img src={logo} alt="" width="64" height="64" class="size-16" />
       <h1 class="mt-[2.4rem] max-w-[12.5em] text-display font-normal">
         <span class="block">rêve</span>
         <span class="block text-ink-muted">Reverse Engineering Visual Environment</span>
       </h1>
+      <p class="mt-5 max-w-[24em] text-item text-balance text-ink-2">
+        Read a Linux program as disassembly and decompiled C, side by side.
+      </p>
       <div class="mt-7 flex flex-wrap items-center gap-[0.65rem]">
         <a href={repo} class={cn(buttonVariants({ size: "xl" }), "pl-[0.3em] hover:opacity-100")}>
           <span class="relative grid size-[1.2em] place-items-center">
-            <span class="absolute inset-0 scale-50 rounded-full bg-page opacity-0 transition-[scale,opacity] duration-[320ms] ease-drawer group-hover/button:scale-100 group-hover/button:opacity-100 motion-reduce:transition-none"></span>
+            <span class="absolute inset-0 scale-50 rounded-full bg-page opacity-0 transition-[scale,opacity] duration-200 ease-drawer group-hover/button:scale-100 group-hover/button:opacity-100 motion-reduce:transition-none"></span>
             <GithubLogoIcon weight="fill" aria-hidden className="relative size-[0.8em] transition-colors duration-200 group-hover/button:text-lavender" />
           </span>
-          <span class="transition-transform duration-[320ms] ease-drawer group-hover/button:translate-x-[0.12em] motion-reduce:transition-none">GitHub</span>
+          <span class="transition-transform duration-200 ease-drawer group-hover/button:translate-x-[0.12em] motion-reduce:transition-none">GitHub</span>
         </a>
         <a href="#build" class={buttonVariants({ variant: "secondary", size: "xl" })}>Build steps</a>
       </div>
-      <ul class="mt-8 flex flex-wrap gap-x-5 gap-y-2 text-caption text-ink-2">
+      <ul class="mt-8 flex flex-col gap-1.5 text-caption text-ink-2">
         {facts.map((fact) => <li>{fact}</li>)}
       </ul>
     </div>

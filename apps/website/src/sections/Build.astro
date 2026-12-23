@@ -24,16 +24,16 @@ const commands = [
       <a href={readme} class={buttonVariants({ variant: "secondary", size: "xl" })}>README</a>
       <a href={repo} class={cn(buttonVariants({ size: "xl" }), "pl-[0.3em] hover:opacity-100")}>
         <span class="relative grid size-[1.2em] place-items-center">
-          <span class="absolute inset-0 scale-50 rounded-full bg-page opacity-0 transition-[scale,opacity] duration-[320ms] ease-drawer group-hover/button:scale-100 group-hover/button:opacity-100 motion-reduce:transition-none"></span>
+          <span class="absolute inset-0 scale-50 rounded-full bg-page opacity-0 transition-[scale,opacity] duration-200 ease-drawer group-hover/button:scale-100 group-hover/button:opacity-100 motion-reduce:transition-none"></span>
           <GithubLogoIcon weight="fill" aria-hidden className="relative size-[0.8em] transition-colors duration-200 group-hover/button:text-lavender" />
         </span>
-        <span class="transition-transform duration-[320ms] ease-drawer group-hover/button:translate-x-[0.12em] motion-reduce:transition-none">GitHub</span>
+        <span class="transition-transform duration-200 ease-drawer group-hover/button:translate-x-[0.12em] motion-reduce:transition-none">GitHub</span>
       </a>
     </div>
   </div>
 
   <div class="mt-12 grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:pl-[calc(77px+1.4rem)]">
-    <div class="relative rounded-[10px] border border-transparent [background:linear-gradient(var(--tile-raised),var(--tile-raised))_padding-box,linear-gradient(var(--rule),oklch(0.93_0.003_17.4/0.05))_border-box]">
+    <div class="relative self-start rounded-[10px] border border-transparent [background:linear-gradient(var(--tile-raised),var(--tile-raised))_padding-box,linear-gradient(var(--rule),oklch(0.93_0.003_17.4/0.05))_border-box]">
       <pre class="overflow-x-auto py-[0.9rem] pr-14 pl-4 font-mono text-code"><code>{commands.map((command) => <span class="block"><span class="text-ink-faint select-none">$ </span>{command}</span>)}</code></pre>
       <div class="absolute top-1/2 right-2 -translate-y-1/2">
         <CopyButton client:visible text={commands.join("\n")} />
@@ -41,8 +41,8 @@ const commands = [
     </div>
     <div class="max-w-[30rem] text-item text-ink-muted">
       <p>
-        Needs Python 3.9 or newer. <code class="font-mono text-[0.88em] text-ink">bootstrap.py</code> extracts
-        the native C++ SLEIGH decompiler sources and x86 processor specs under
+        Needs Rust, a C++ compiler and Python 3.9 or newer. <code class="font-mono text-[0.88em] text-ink">bootstrap.py</code> extracts
+        the native C++ SLEIGH decompiler sources and x86 processor specs under{" "}
         <code class="font-mono text-[0.88em] text-ink">.tools/sleigh/</code>. No Java is needed.
       </p>
       <p class="mt-3">Then press <Kbd className="align-[0.1em]">I</Kbd> on the empty screen to pick a binary.</p>
