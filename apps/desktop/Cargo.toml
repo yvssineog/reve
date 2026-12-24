@@ -6,7 +6,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-gpui-kit = "0.12.0"
+gpui-kit = "1.1.0"
 # GPUI already builds these. The logo uses the first two, open-file events the third.
 image = { version = "0.25", default-features = false }
 resvg = { version = "0.49", default-features = false }
